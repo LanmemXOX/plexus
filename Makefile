@@ -1,0 +1,107 @@
+# Plexus build entry point.
+#
+#   make debug    build libplexus.so, plexusd, procTX and procRX
+#   make release  build libplexus.so and plexusd (no demos)
+#   make clean    remove the complete build tree
+#
+# Override CC, CFLAGS, LDFLAGS or LDLIBS on the command line when needed.
+# No generated source, configure step or external build-system dependency.
+
+CC ?= cc
+BUILD_DIR := build
+LIB_DIR := $(BUILD_DIR)/lib
+BIN_DIR := $(BUILD_DIR)/bin
+OBJ_DIR := $(BUILD_DIR)/obj
+
+CPPFLAGS ?=
+CPPFLAGS += -Iinc -D_POSIX_C_SOURCE=200809L
+CFLAGS ?= -O2
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
+LDFLAGS ?=
+LDLIBS ?=
+
+LIB_NAME := libplexus.so
+LIB_SONAME := $(LIB_NAME).0
+LIB_VERSION := $(LIB_SONAME).0.0
+LIB := $(LIB_DIR)/$(LIB_VERSION)
+LIB_ABI := $(LIB_DIR)/$(LIB_SONAME)
+LIB_DEV := $(LIB_DIR)/$(LIB_NAME)
+DAEMON := $(BIN_DIR)/plexusd
+DEMOS := $(BIN_DIR)/procTX $(BIN_DIR)/procRX
+
+LIB_SRCS := $(sort $(wildcard src/lib/*.c))
+DAEMON_SRCS := $(sort $(wildcard src/daemon/*.c))
+PROCTX_SRCS := $(sort $(wildcard demo/procTX/*.c))
+PROCRX_SRCS := $(sort $(wildcard demo/procRX/*.c))
+
+LIB_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(LIB_SRCS))
+DAEMON_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(DAEMON_SRCS))
+PROCTX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCTX_SRCS))
+PROCRX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCRX_SRCS))
+OBJS := $(LIB_OBJS) $(DAEMON_OBJS) $(PROCTX_OBJS) $(PROCRX_OBJS)
+DEPS := $(OBJS:.o=.d)
+
+RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
+LIB_LINK := -L$(LIB_DIR) -lplexus
+COMMON_LIBS := $(LIB_LINK) -pthread -lrt
+
+.PHONY: all debug release clean
+.DELETE_ON_ERROR:
+
+all: debug
+
+debug: CFLAGS := $(filter-out -O%,$(CFLAGS)) -O0 -g3
+debug: CPPFLAGS += -DPLEXUS_DEBUG=1
+debug: $(LIB_DEV) $(DAEMON) $(DEMOS)
+	@printf 'Debug artifacts: %s %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)' '(includes procTX and procRX)'
+
+release: CFLAGS := $(filter-out -O%,$(CFLAGS)) -O2 -DNDEBUG
+release: CPPFLAGS += -DPLEXUS_RELEASE=1
+release: $(LIB_DEV) $(DAEMON)
+	@printf 'Release artifacts: %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)'
+
+$(LIB): $(LIB_OBJS) | $(LIB_DIR)
+	@test -n '$(LIB_SRCS)' || { \
+		printf 'error: no C sources in src/lib; add the library implementation first.\n' >&2; \
+		exit 1; \
+	}
+	$(CC) -shared -Wl,-soname,$(LIB_SONAME) $(LDFLAGS) -o $@ $(LIB_OBJS) $(LDLIBS) -pthread -lrt
+
+$(LIB_ABI): $(LIB)
+	ln -sfn $(LIB_VERSION) $@
+
+$(LIB_DEV): $(LIB_ABI)
+	ln -sfn $(LIB_SONAME) $@
+
+$(DAEMON): $(DAEMON_OBJS) $(LIB_DEV) | $(BIN_DIR)
+	@test -n '$(DAEMON_SRCS)' || { \
+		printf 'error: no C sources in src/daemon; add the plexusd implementation first.\n' >&2; \
+		exit 1; \
+	}
+	$(CC) $(LDFLAGS) -o $@ $(DAEMON_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
+
+$(BIN_DIR)/procTX: $(PROCTX_OBJS) $(LIB_DEV) | $(BIN_DIR)
+	@test -n '$(PROCTX_SRCS)' || { \
+		printf 'error: no C sources in demo/procTX; add the sender demo first.\n' >&2; \
+		exit 1; \
+	}
+	$(CC) $(LDFLAGS) -o $@ $(PROCTX_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
+
+$(BIN_DIR)/procRX: $(PROCRX_OBJS) $(LIB_DEV) | $(BIN_DIR)
+	@test -n '$(PROCRX_SRCS)' || { \
+		printf 'error: no C sources in demo/procRX; add the receiver demo first.\n' >&2; \
+		exit 1; \
+	}
+	$(CC) $(LDFLAGS) -o $@ $(PROCRX_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
+
+$(OBJ_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(LIB_DIR) $(BIN_DIR):
+	@mkdir -p $@
+
+clean:
+	rm -rf -- $(BUILD_DIR)
+
+-include $(DEPS)
