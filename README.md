@@ -56,6 +56,10 @@ make clean
 
 > `build/` 是两种模式共用的目录，**切换模式或修改编译选项前请先 `make clean`**，避免复用旧模式的对象文件。构建骨架尚未在真实 Linux 工具链上执行验证，不能据此宣称产物已生成或 demo 已通过。
 
+## 持续集成
+
+[Debug Build 工作流](.github/workflows/debug.yml) 在每次 `push` 时于 `ubuntu-latest` 使用 GCC 执行 Debug 构建，也支持手动触发。C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`，因此任何警告或错误都会使任务失败；构建后还会检查共享库、两个符号链接和三个可执行文件是否存在。
+
 ## 开始开发
 
 先阅读 [开发指导](doc/development-guide.md)，确认其中的首版边界和开放问题，再按阶段 0 补齐公共 API 草案和实现源文件。

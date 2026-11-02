@@ -1,0 +1,34 @@
+name: Debug Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    name: GCC Debug (warnings as errors)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Debug
+        run: |
+          make clean
+          make debug \
+            CC=gcc \
+            CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
+            LDFLAGS="-Wl,--fatal-warnings"
+
+      - name: Verify Debug artifacts
+        run: |
+          test -f build/lib/libplexus.so.0.0.0
+          test -L build/lib/libplexus.so.0
+          test -L build/lib/libplexus.so
+          test -x build/bin/plexusd
+          test -x build/bin/procTX
+          test -x build/bin/procRX
