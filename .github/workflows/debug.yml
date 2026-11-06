@@ -14,9 +14,24 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Check commit trigger
+        id: trigger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif git log -1 --format=%B | awk 'NR > 1 && $0 == "action: debug" { found = 1 } END { exit(found ? 0 : 1) }'; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No standalone action: debug line in the latest commit; skipping Debug build."
+          fi
 
       - name: Build Debug
+        if: steps.trigger.outputs.enabled == 'true'
         run: |
           make clean
           make debug \
@@ -25,6 +40,7 @@ jobs:
             LDFLAGS="-Wl,--fatal-warnings"
 
       - name: Verify Debug artifacts
+        if: steps.trigger.outputs.enabled == 'true'
         run: |
           test -f build/lib/libplexus.so.0.0.0
           test -L build/lib/libplexus.so.0

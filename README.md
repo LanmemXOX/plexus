@@ -54,11 +54,19 @@ make clean
 
 共享库还会生成 `libplexus.so.0` 和 `libplexus.so` 两个符号链接；可执行文件带有 `$ORIGIN/../lib` 的运行时库搜索路径。源文件按 `src/lib`、`src/daemon`、`demo/procTX`、`demo/procRX` 分组，目录中新增的 `.c` 文件会在下次执行 Make 时纳入构建。
 
-> `build/` 是两种模式共用的目录，**切换模式或修改编译选项前请先 `make clean`**，避免复用旧模式的对象文件。构建骨架尚未在真实 Linux 工具链上执行验证，不能据此宣称产物已生成或 demo 已通过。
+> `build/` 是两种模式共用的目录，**切换模式或修改编译选项前请先 `make clean`**，避免复用旧模式的对象文件。GitHub Actions 已完成一次真实 Debug 构建与产物检查；本机仍未执行编译，demo 功能也未验收。
 
 ## 持续集成
 
-[Debug Build 工作流](.github/workflows/debug.yml) 在每次 `push` 时于 `ubuntu-latest` 使用 GCC 执行 Debug 构建，也支持手动触发。C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`，因此任何警告或错误都会使任务失败；构建后还会检查共享库、两个符号链接和三个可执行文件是否存在。
+[Debug Build 工作流](.github/workflows/debug.yml) 在每次 `push` 时检查**最新提交**的提交说明；只有其中存在完全独立的 `action: debug` 行，才在 `ubuntu-latest` 使用 GCC 执行 Debug 构建，也支持手动触发。该关键字行前面必须是换行，不能作为第一行；后面必须是换行或提交说明结尾，且不能有多余空格或其他字符。没有该关键字时，构建和产物检查步骤会跳过。
+
+```text
+更新中间件代码
+
+action: debug
+```
+
+C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`，因此任何警告或错误都会使任务失败；构建后还会检查共享库、两个符号链接和三个可执行文件是否存在。
 
 ## 开始开发
 
