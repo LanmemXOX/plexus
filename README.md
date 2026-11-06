@@ -1,83 +1,109 @@
 # Plexus
 
-Plexus 是一个处于初版开发准备阶段的 C 语言通信中间件项目。长期方向是在 Linux 节点内提供基于共享内存的发布/订阅通信，并在后续版本扩展到跨节点通信；当前仓库包含最小 Hello World 示例和构建入口，**尚无中间件业务实现**。
+Plexus 是一个 Linux C11 通信中间件项目。当前仓库实现的是**最简本机直接发布/订阅 demo**：`procTX` 和 `procRX` 只调用 `libplexus.so`，由订阅回调完成原始字节通信。
 
-## 首版目标
+本版本不使用共享内存，不包含业务域行为，不要求启动 `plexusd`，也没有 daemon 注册或数据中转。
 
-首个开发迭代完成同节点、两进程、单发布者对单订阅者的 raw bytes 消息闭环，并用可重复的 demo 验证正确性、容量边界及进程退出行为。这个范围是后续开发的起点，不代表完整 MVP 或跨节点产品已经交付。
+## 初版范围
 
-跨节点转发、plexusd 完整能力、keyed state、自动发现、可靠传输、分片/聚合、通用 RPC 和语言绑定均不属于首版范围。
-
-## 仓库状态
-
-- 已建立：目录骨架、单一 `Makefile` 构建入口、三种构建目标、接口与编码约定、demo 验收目标。
-- 已提供：一个临时公共函数、`plexusd` 与两个 demo 的 Hello World 入口，以及最小脚本示例；这些代码只用于保持目录完整和打通构建链路，不代表发布/订阅功能。
-- 构建过程不生成占位源码，也不需要 CMake 或其他外部构建系统；Make 会编译各源码目录中的 `.c` 文件。**尚未执行编译或运行验证。**
-- 历史项目的实验代码和性能结果不会直接作为本仓库实现或验收依据。
+- `procTX` 是发布端，`procRX` 是订阅端，二者通过 lib 直接通信。
+- lib 使用 Linux `epoll` 等待本机事件，并在调用 `plx_poll` 的线程中同步执行订阅回调。
+- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。
+- topic 只做普通字符串完全相等匹配，不支持通配符、前缀或正则。
+- 数据按原始字节发送；topic 最长 64 字节，payload 最长 4096 字节。
+- 暂不实现共享内存、跨节点、业务域、QoS、持久化、消息借用和正式状态面。
 
 ## 目录
 
 ```text
 Plexus/
-├── doc/            项目说明、开发指导
-├── inc/plexus/     对外 C 头文件（当前仅含临时 Hello World 接口）
+├── doc/development-guide.md  当前实现边界与开发说明
+├── inc/plexus/plexus.h       最小公共 C API
 ├── src/
-│   ├── lib/        库实现 -> libplexus.so
-│   └── daemon/     每节点常驻专有进程 -> plexusd
+│   ├── lib/plexus.c         直接发布、订阅和 epoll 回调实现
+│   └── daemon/main.c        仅保留构建目标的占位程序，demo 不使用
 ├── demo/
-│   ├── procTX/     发送端 demo 进程 -> procTX
-│   └── procRX/     接收端 demo 进程 -> procRX
-├── script/         构建、检查与 demo 运行入口
-└── Makefile        唯一构建入口
+│   ├── procTX/main.c        发布端，调用 open/pub/close
+│   └── procRX/main.c        订阅端，调用 open/subscribe/poll/unsubscribe/close
+├── script/run_demo.sh       两进程 demo 入口
+├── Makefile                 唯一构建入口
+└── .github/workflows/       Debug 编译检查
 ```
+
+## 公共接口
+
+接口形式参考原方案，但这里只实现最简子集，不宣称完整实现或冻结正式 ABI：
+
+```c
+plx_ctx_t *plx_open(const plx_config_t *cfg);
+void plx_close(plx_ctx_t *plx);
+int plx_pub(plx_ctx_t *plx, const char *topic,
+            const void *data, size_t len);
+plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
+                           plx_cb_t cb, void *ud);
+int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
+int plx_poll(plx_ctx_t *plx, int timeout_ms);
+```
+
+`procTX` 和 `procRX` 合计调用全部六个公共接口，并逐段注释用途。当前 `plx_open(NULL)` 使用默认上下文，每个上下文最多一个订阅；没有独立的 `plx_receive` 或内部接收线程。`plx_msg_t` 的 topic/data 只在当次回调内有效。
 
 ## 构建
 
-在 Linux 上安装 GNU Make 和 GCC 或 Clang 即可，无需 CMake。默认使用 `cc`、C11 和严格警告；可在命令行覆盖 `CC`、`CFLAGS`、`CPPFLAGS`、`LDFLAGS` 或 `LDLIBS`。
+只需要 GNU Make 和支持 C11/POSIX/Linux API 的 GCC 或 Clang，无需 CMake 或第三方库。
 
 | 命令 | 产物 |
 | --- | --- |
-| `make debug` 或 `make` | `build/lib/libplexus.so.0.0.0`、`build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX` |
-| `make release` | `build/lib/libplexus.so.0.0.0`、`build/bin/plexusd`，不含 demo |
-| `make clean` | 删除整个 `build/` 树及其中所有产物 |
+| `make debug` 或 `make` | `libplexus.so.0.0.0`、`plexusd`、`procTX`、`procRX` |
+| `make release` | `libplexus.so.0.0.0`、`plexusd`，不含 demo |
+| `make clean` | 删除整个 `build/` 目录 |
 
 ```sh
-# debug：共享库 + 专有进程 + 两个 demo 进程
-make debug
-
-# release：共享库 + 专有进程，不含 demo
-make release
-
-# 清除全部构建产物
 make clean
+make debug
 ```
 
-共享库还会生成 `libplexus.so.0` 和 `libplexus.so` 两个符号链接；可执行文件带有 `$ORIGIN/../lib` 的运行时库搜索路径。源文件按 `src/lib`、`src/daemon`、`demo/procTX`、`demo/procRX` 分组，目录中新增的 `.c` 文件会在下次执行 Make 时纳入构建。
+库文件位于 `build/lib/`，可执行文件位于 `build/bin/`；共享库同时生成 `libplexus.so.0` 和 `libplexus.so` 符号链接。两种模式共用 `build/`，切换模式或编译选项前应先执行 `make clean`。
 
-> `build/` 是两种模式共用的目录，**切换模式或修改编译选项前请先 `make clean`**，避免复用旧模式的对象文件。GitHub Actions 已完成一次真实 Debug 构建与产物检查；本机仍未执行编译，demo 功能也未验收。
+## 运行 demo
+
+```sh
+# 先启动 RX 并确认订阅就绪，再运行 TX；脚本不启动 plexusd。
+sh script/run_demo.sh
+```
+
+脚本等待 RX 完成订阅后启动 TX。RX 在 `plx_poll` 中收到事件并执行回调，校验 topic、长度和原始字节；随后退订并退出。成功时脚本输出 `Plexus direct-delivery demo passed.`，日志保存在 `build/procRX.log` 和 `build/procTX.log`。
+
+也可以手动依次运行：
+
+```sh
+./build/bin/procRX
+# 另一个终端：
+./build/bin/procTX
+```
+
+必须先让 RX 完成订阅再发布；当前没有历史消息缓存，提前发布的数据不会在订阅后补收。
+
+**本次只完成代码编写和静态检查，未在本机执行编译或 demo；真实编译由提交后的 GitHub Action 完成。**
 
 ## 持续集成
 
-[Debug Build 工作流](.github/workflows/debug.yml) 在每次 `push` 时检查**最新提交**的提交说明；只有其中存在完全独立的 `action: debug` 行，才在 `ubuntu-latest` 使用 GCC 执行 Debug 构建，也支持手动触发。该关键字行前面必须是换行，不能作为第一行；后面必须是换行或提交说明结尾，且不能有多余空格或其他字符。没有该关键字时，构建和产物检查步骤会跳过。
+[Debug Build 工作流](.github/workflows/debug.yml) 在每次 `push` 时检查**最新提交**的提交说明；只有其中存在完全独立的 `action: debug` 行，才在 `ubuntu-latest` 使用 GCC 执行 Debug 构建，也支持手动触发。
+
+该关键字行前面必须是换行，不能作为第一行；后面必须是换行或提交说明结尾，且不能有多余空格或其他字符。例如：
 
 ```text
-更新中间件代码
+实现直接发布订阅和回调 demo
 
 action: debug
 ```
 
-C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`，因此任何警告或错误都会使任务失败；构建后还会检查共享库、两个符号链接和三个可执行文件是否存在。
-
-## 开始开发
-
-先阅读 [开发指导](doc/development-guide.md)，确认其中的首版边界和开放问题，再按阶段 0 补齐公共 API 草案和实现源文件。
+C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`。构建后检查共享库、两个符号链接以及 `plexusd`、`procTX`、`procRX` 是否存在；当前 Action 不自动运行两进程 demo。
 
 ## 基本约定
 
-- 首版面向 Linux，核心代码使用 C11；公开符号使用 `plx_` / `PLX_` 前缀。
-- 共享内存布局不暴露宿主指针，热路径不做隐式内存分配。
-- 错误通过明确返回值传递，不在库内直接终止调用进程。
+- 核心代码使用 C11，公开符号使用 `plx_` / `PLX_` 前缀。
+- 错误通过明确返回值传递，lib 不直接终止调用进程。
+- 当前 `AF_UNIX` 实现只是无共享内存的初版验证载体；后续共享内存与 eventfd 实现应替换 lib 内部数据面，而不是恢复 daemon 中转。
 - 未执行、环境不支持或跳过均不得记为通过。
-- 每次提交同步更新相关文档和未决项状态。
 
-详细范围、模块职责、接口约定及开发步骤见 [doc/development-guide.md](doc/development-guide.md)。
+详细实现和限制见 [doc/development-guide.md](doc/development-guide.md)。

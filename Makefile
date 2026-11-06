@@ -4,7 +4,8 @@
 #   make release  build libplexus.so and plexusd (no demos)
 #   make clean    remove the complete build tree
 #
-# Override CC, CFLAGS, LDFLAGS or LDLIBS on the command line when needed.
+# CC/CFLAGS/CPPFLAGS/LDFLAGS/LDLIBS accept caller flags; mandatory project
+# flags stay in internal variables so command-line overrides cannot drop them.
 # No generated source, configure step or external build-system dependency.
 
 CC ?= cc
@@ -14,11 +15,14 @@ BIN_DIR := $(BUILD_DIR)/bin
 OBJ_DIR := $(BUILD_DIR)/obj
 
 CPPFLAGS ?=
-CPPFLAGS += -Iinc -D_POSIX_C_SOURCE=200809L
 CFLAGS ?= -O2
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
 LDFLAGS ?=
 LDLIBS ?=
+
+PLEXUS_CPPFLAGS := -Iinc -D_POSIX_C_SOURCE=200809L
+PLEXUS_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
+PLEXUS_MODE_CPPFLAGS :=
+PLEXUS_MODE_CFLAGS :=
 
 LIB_NAME := libplexus.so
 LIB_SONAME := $(LIB_NAME).0
@@ -50,13 +54,13 @@ COMMON_LIBS := $(LIB_LINK) -pthread -lrt
 
 all: debug
 
-debug: CFLAGS := $(filter-out -O%,$(CFLAGS)) -O0 -g3
-debug: CPPFLAGS += -DPLEXUS_DEBUG=1
+debug: PLEXUS_MODE_CFLAGS += -O0 -g3
+debug: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_DEBUG=1
 debug: $(LIB_DEV) $(DAEMON) $(DEMOS)
 	@printf 'Debug artifacts: %s %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)' '(includes procTX and procRX)'
 
-release: CFLAGS := $(filter-out -O%,$(CFLAGS)) -O2 -DNDEBUG
-release: CPPFLAGS += -DPLEXUS_RELEASE=1
+release: PLEXUS_MODE_CFLAGS += -O2 -DNDEBUG
+release: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_RELEASE=1
 release: $(LIB_DEV) $(DAEMON)
 	@printf 'Release artifacts: %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)'
 
@@ -82,21 +86,22 @@ $(DAEMON): $(DAEMON_OBJS) $(LIB_DEV) | $(BIN_DIR)
 
 $(BIN_DIR)/procTX: $(PROCTX_OBJS) $(LIB_DEV) | $(BIN_DIR)
 	@test -n '$(PROCTX_SRCS)' || { \
-		printf 'error: no C sources in demo/procTX; add the sender demo first.\n' >&2; \
+		printf 'error: no C sources in demo/procTX; add the publisher demo first.\n' >&2; \
 		exit 1; \
 	}
 	$(CC) $(LDFLAGS) -o $@ $(PROCTX_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
 
 $(BIN_DIR)/procRX: $(PROCRX_OBJS) $(LIB_DEV) | $(BIN_DIR)
 	@test -n '$(PROCRX_SRCS)' || { \
-		printf 'error: no C sources in demo/procRX; add the receiver demo first.\n' >&2; \
+		printf 'error: no C sources in demo/procRX; add the subscriber demo first.\n' >&2; \
 		exit 1; \
 	}
 	$(CC) $(LDFLAGS) -o $@ $(PROCRX_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
 
 $(OBJ_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) $(PLEXUS_CPPFLAGS) $(PLEXUS_MODE_CPPFLAGS) \
+		$(CFLAGS) $(PLEXUS_CFLAGS) $(PLEXUS_MODE_CFLAGS) -MMD -MP -c $< -o $@
 
 $(LIB_DIR) $(BIN_DIR):
 	@mkdir -p $@
