@@ -47,49 +47,60 @@ enum {
 };
 
 /*
- * 创建独立上下文。
- * 参数: cfg 为 NULL 时使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
- * 返回: 成功返回上下文指针，失败返回 NULL。
+ * 功能：创建独立上下文。
+ * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
+ * 返回值：成功返回上下文指针；失败返回 NULL。
+ * 备注：上下文使用 plx_close 释放；本版本不接入 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
 /*
- * 释放上下文。
- * 参数: plx 可以为 NULL；非 NULL 时若仍有订阅会先尝试退订。
- * 返回: 无。
+ * 功能：释放上下文及其持有的订阅资源。
+ * 入参 plx：上下文，可以为 NULL。
+ * 返回值：无。
+ * 备注：非 NULL 且仍有订阅时，会先尝试退订再释放。
  */
 void plx_close(plx_ctx_t *plx);
 
 /*
- * 一步发布原始字节。
- * 参数: plx 非空；topic 长度 1..64；len 不超过 PLX_MAX_PAYLOAD；
- *       data 仅在 len 为 0 时可为 NULL。
- * 返回: PLX_OK 表示发送路径完成；没有订阅者时仍返回 PLX_OK；
- *       参数或发送路径失败返回负数。
+ * 功能：一步发布原始字节。
+ * 入参 plx：上下文，不得为空。
+ * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
+ * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
+ * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码。
+ * 备注：没有订阅者时仍返回 PLX_OK；本调用不保存消息副本。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
 /*
- * 为上下文注册一个订阅。
- * 参数: plx 非空；pattern 为 1..64 字节的完整 topic 字符串；cb 非空；ud 原样传给回调。
- * 返回: 成功返回正数订阅 ID（当前恒为 1），失败返回负数错误码。
+ * 功能：为上下文注册一个订阅。
+ * 入参 plx：上下文，不得为空且当前不得已有订阅。
+ * 入参 pattern：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 cb：消息回调，不得为空。
+ * 入参 ud：回调用户数据，可为 NULL，原样传给回调。
+ * 返回值：成功返回订阅 ID（当前恒为 1）；失败返回 PLX_ERR_* 负数错误码。
+ * 备注：每个上下文当前最多只能有一个订阅。
  */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
 
 /*
- * 取消订阅并清理本机端点。
- * 参数: plx 可以为 NULL（此时返回 PLX_ERR_NOTFOUND）；id 必须为 plx_subscribe 返回的订阅 ID。
- * 返回: 成功返回 PLX_OK；ID 无效或当前无订阅返回 PLX_ERR_NOTFOUND；清理失败返回
- *       PLX_ERR_IO。
+ * 功能：取消当前订阅并清理本机端点。
+ * 入参 plx：上下文，可以为 NULL（此时返回 PLX_ERR_NOTFOUND）。
+ * 入参 id：plx_subscribe 返回的订阅 ID。
+ * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
+ *         清理失败返回 PLX_ERR_IO。
+ * 备注：清理失败仍会继续释放后续资源，避免泄漏。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 
 /*
- * 等待并处理一个本机事件。
- * 参数: plx 非空且已有订阅；timeout_ms 大于 0 表示等待毫秒数，
- *       0 表示立即检查，-1 表示持续等待。
- * 返回: 处理到一个事件返回 1；超时返回 0；失败返回明确的 PLX_ERR_* 负数错误码。
+ * 功能：等待并同步处理一个本机订阅事件。
+ * 入参 plx：上下文，不得为空且必须已有订阅。
+ * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
+ * 返回值：处理到事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
+ * 备注：一次调用最多处理一个事件，回调在调用线程内同步执行。
  */
 int plx_poll(plx_ctx_t *plx, int timeout_ms);
 

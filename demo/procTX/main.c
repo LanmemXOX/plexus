@@ -12,6 +12,12 @@
 
 #define DEMO_TOPIC "demo.basic"
 
+/*
+ * 功能：发布端 demo 入口，向 demo.basic 发送固定 payload。
+ * 入参：无。
+ * 返回值：0 表示发布成功；1 表示上下文创建或发布失败。
+ * 备注：不启动 daemon，不申请消息对象。
+ */
 int main(void)
 {
     static const uint8_t payload[] = {'h', 'e', 'l', 'l', 'o'};

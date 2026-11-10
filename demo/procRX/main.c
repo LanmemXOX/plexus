@@ -71,6 +71,12 @@ out:
     return;
 }
 
+/*
+ * 功能：订阅端 demo 入口，订阅 demo.basic 并等待校验一条消息。
+ * 入参：无。
+ * 返回值：0 表示收到并校验通过；1 表示超时、错误或校验失败。
+ * 备注：回调在 plx_poll 的调用线程内同步执行。
+ */
 int main(void)
 {
     struct demo_state_s state;

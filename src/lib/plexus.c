@@ -3,6 +3,7 @@
  * 功能: Plexus 最小本机发布/订阅库的本机直接收发实现。
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一命名、声明位置、返回值检查和单一出口。
+ *   2026-11-10 按新版规范补充分阶段 goto 清理和公共接口块注释。
  */
 
 #include <plexus/plexus.h>
@@ -41,7 +42,7 @@ struct plx_ctx_s {
 
 /*
  * 校验 topic 长度。
- * 参数: topic 可为 NULL。
+ * 参数: topic 为已由外层检查过的非空字符串。
  * 返回: 长度在 1..PLX_MAX_TOPIC 时返回 true，否则返回 false。
  */
 static bool plx_is_valid_topic(const char *topic)
@@ -49,14 +50,10 @@ static bool plx_is_valid_topic(const char *topic)
     size_t len = 0u;
     bool valid = false;
 
-    if (topic == NULL) {
-        goto out;
-    }
     len = strnlen(topic, PLX_MAX_TOPIC + 1u);
     if ((len > 0u) && (len <= PLX_MAX_TOPIC)) {
         valid = true;
     }
-out:
     return valid;
 }
 
@@ -176,9 +173,13 @@ static int plx_create_socket(void)
     }
     rv = fcntl(fd, F_SETFD, FD_CLOEXEC);
     if (rv < 0) {
-        (void)close(fd); /* 创建失败后 fd 即将丢弃，关闭失败不影响返回值 */
-        fd = -1;
+        goto fcntl_fail;
     }
+    goto out;
+
+fcntl_fail:
+    (void)close(fd); /* 创建失败后 fd 即将丢弃，关闭失败不影响返回值 */
+    fd = -1;
 out:
     return fd;
 }
@@ -193,30 +194,37 @@ static int plx_ensure_socket(plx_ctx_t *plx)
     int fd = -1;
     int result = PLX_OK;
 
-    if (plx->fd >= 0) {
-        goto out;
+    if (plx->fd < 0) {
+        fd = plx_create_socket();
+        if (fd < 0) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        plx->fd = fd;
     }
-    fd = plx_create_socket();
-    if (fd < 0) {
-        result = PLX_ERR_IO;
-        goto out;
-    }
-    plx->fd = fd;
 out:
     return result;
 }
 
+/*
+ * 功能：创建独立上下文。
+ * 入参 cfg：配置；NULL 表示默认配置，非 NULL 时 size 必须等于 sizeof(plx_config_t)。
+ * 返回值：成功返回上下文指针，失败返回 NULL。
+ * 备注：失败时按申请顺序的逆序释放已创建的 epoll 和 socket。
+ */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
     plx_ctx_t *plx = NULL;
     int rv = 0;
 
+    /* 入参检查：失败时尚未申请资源，直接进入返回处理。 */
     if (cfg != NULL) {
         if (cfg->size != sizeof(*cfg)) {
             goto out;
         }
     }
 
+    /* 申请上下文。 */
     plx = calloc(1u, sizeof(*plx));
     if (plx == NULL) {
         goto out;
@@ -224,37 +232,96 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
     plx->fd = -1;
     plx->epoll_fd = -1;
 
+    /* 申请 epoll 实例。 */
     rv = epoll_create1(0);
     if (rv < 0) {
-        plx_close(plx);
-        plx = NULL;
-        goto out;
+        goto ctx_fail;
     }
     plx->epoll_fd = rv;
 
     rv = fcntl(plx->epoll_fd, F_SETFD, FD_CLOEXEC);
     if (rv < 0) {
-        plx_close(plx);
-        plx = NULL;
-        goto out;
+        goto epoll_fail;
     }
 
+    /* 创建发送/订阅共用的 socket。 */
     rv = plx_ensure_socket(plx);
     if (rv != PLX_OK) {
-        plx_close(plx);
-        plx = NULL;
+        goto socket_fail;
     }
+    goto out;
+
+socket_fail:
+    /* 先释放最后申请的 socket，再落入 epoll 清理。 */
+    if (plx->fd >= 0) {
+        (void)close(plx->fd);
+        plx->fd = -1;
+    }
+    /* fall through */
+epoll_fail:
+    /* 释放 epoll，再落入上下文清理。 */
+    if (plx->epoll_fd >= 0) {
+        (void)close(plx->epoll_fd);
+        plx->epoll_fd = -1;
+    }
+    /* fall through */
+ctx_fail:
+    free(plx);
+    plx = NULL;
 out:
     return plx;
 }
 
+/*
+ * 释放当前订阅持有的 epoll 注册、端点和 socket，顺序与申请相反。
+ * 参数: plx 为非空且 subscribed 为 true 的上下文。
+ * 返回: PLX_OK 或 PLX_ERR_IO。
+ */
+static int plx_release_subscription(plx_ctx_t *plx)
+{
+    int result = PLX_OK;
+    int rv = 0;
+
+    rv = epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
+    if (rv < 0) {
+        if (errno != ENOENT) {
+            result = PLX_ERR_IO;
+        }
+    }
+    rv = unlink(plx->endpoint);
+    if (rv < 0) {
+        if (errno != ENOENT) {
+            result = PLX_ERR_IO;
+        }
+    }
+
+    /* close 才真正解除 AF_UNIX bind；下一次发布或订阅会按需新建 socket。 */
+    rv = close(plx->fd);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+    }
+    plx->fd = -1;
+    plx->topic[0] = '\0';
+    plx->endpoint[0] = '\0';
+    plx->callback = NULL;
+    plx->user_data = NULL;
+    plx->subscribed = false;
+    return result;
+}
+
+/*
+ * 功能：释放上下文及其持有的订阅、socket 和 epoll 资源。
+ * 入参 plx：上下文，可以为 NULL。
+ * 返回值：无。
+ * 备注：若仍有订阅，先尝试退订；清理失败不改变调用方的流程。
+ */
 void plx_close(plx_ctx_t *plx)
 {
     if (plx == NULL) {
         goto out;
     }
     if (plx->subscribed == true) {
-        (void)plx_unsubscribe(plx, 1); /* 关闭路径继续释放资源，退订失败不阻断 */
+        (void)plx_release_subscription(plx); /* 关闭路径继续释放资源，清理失败不阻断 */
     }
     if (plx->fd >= 0) {
         (void)close(plx->fd); /* 已进入关闭路径，close 失败无法再补救 */
@@ -270,6 +337,15 @@ out:
     return;
 }
 
+/*
+ * 功能：一步发布原始字节到本机 topic 端点。
+ * 入参 plx：上下文，不得为空。
+ * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
+ * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
+ * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码。
+ * 备注：没有订阅者时仍返回 PLX_OK；目录在本函数末尾统一关闭。
+ */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {
     uint8_t frame[PLX_FRAME_SIZE];
@@ -287,7 +363,12 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
     int name_cmp = 0;
     bool topic_valid = false;
 
+    /* 入参检查：失败时尚未持有目录资源，直接进入返回处理。 */
     if (plx == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    if (topic == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -305,12 +386,14 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
         goto out;
     }
 
+    /* 创建或复用发送 socket。 */
     rv = plx_ensure_socket(plx);
     if (rv != PLX_OK) {
         result = PLX_ERR_IO;
         goto out;
     }
 
+    /* 组装 [topic 长度][topic][payload] 数据报。 */
     topic_len = strlen(topic);
     header_len = 1u + topic_len;
     frame_len = header_len + len;
@@ -320,6 +403,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
         (void)memcpy(frame + header_len, data, len); /* 返回值仅为目标指针，无需检查 */
     }
 
+    /* 定位 topic 目录；目录不存在等价于当前没有订阅者。 */
     rv = plx_build_topic_dir(directory, sizeof(directory), topic);
     if (rv != PLX_OK) {
         result = rv;
@@ -336,6 +420,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
         goto out;
     }
 
+    /* 逐个端点发送；单个端点失败不阻断其余端点。 */
     for (;;) {
         errno = 0;
         entry = readdir(dir);
@@ -383,7 +468,10 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
             }
         }
     }
-out:
+    goto dir_fail;
+
+dir_fail:
+    /* 目录是本函数唯一持有的资源，关闭失败不覆盖已确定的错误码。 */
     if (dir != NULL) {
         rv = closedir(dir);
         dir = NULL;
@@ -394,9 +482,19 @@ out:
             }
         }
     }
+out:
     return result;
 }
 
+/*
+ * 功能：为上下文注册一个订阅。
+ * 入参 plx：上下文，不得为空，且当前不得已有订阅。
+ * 入参 pattern：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 cb：消息回调，不得为空。
+ * 入参 ud：回调用户数据，可为 NULL，原样传给回调。
+ * 返回值：成功返回订阅 ID（当前恒为 1）；失败返回 PLX_ERR_* 负数错误码。
+ * 备注：失败时按 epoll 注册、端点文件和 socket 的逆序清理。
+ */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud)
 {
@@ -409,10 +507,8 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
     int result = PLX_ERR_INVAL;
     int rv = 0;
     bool topic_valid = false;
-    bool cleanup = false;
-    bool bound = false;
-    bool epoll_added = false;
 
+    /* 入参检查：失败时尚未申请资源，直接进入返回处理。 */
     if (plx == NULL) {
         goto out;
     }
@@ -422,119 +518,132 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
     if (plx->subscribed == true) {
         goto out;
     }
+    if (pattern == NULL) {
+        goto out;
+    }
     topic_valid = plx_is_valid_topic(pattern);
     if (topic_valid != true) {
         goto out;
     }
 
+    /* 申请 socket；此后失败按 socket 阶段清理。 */
     rv = plx_ensure_socket(plx);
     if (rv != PLX_OK) {
         result = PLX_ERR_IO;
         goto out;
     }
-    cleanup = true;
 
+    /* 计算并创建 topic 目录。 */
     rv = plx_build_topic_dir(directory, sizeof(directory), pattern);
     if (rv != PLX_OK) {
         result = rv;
-        goto out;
+        goto socket_fail;
     }
     rv = plx_make_topic_dir(directory);
     if (rv != PLX_OK) {
         result = rv;
-        goto out;
+        goto socket_fail;
     }
 
+    /* 生成本次订阅的端点路径。 */
     (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标指针，无需检查 */
     address.sun_family = AF_UNIX;
     written = snprintf(name, sizeof(name), "%ld-%p", (long)getpid(), (void *)plx);
     if (written < 0) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto socket_fail;
     }
     written_size = (size_t)written;
     if (written_size >= sizeof(name)) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto socket_fail;
     }
 
     rv = plx_join_path(address.sun_path, sizeof(address.sun_path), directory, name);
     if (rv != PLX_OK) {
         result = rv;
-        goto out;
+        goto socket_fail;
     }
 
     written = snprintf(plx->endpoint, sizeof(plx->endpoint), "%s", address.sun_path);
     if (written < 0) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto socket_fail;
     }
     written_size = (size_t)written;
     if (written_size >= sizeof(plx->endpoint)) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto socket_fail;
     }
 
+    /* bind 端点；此后失败需要删除端点文件。 */
     rv = bind(plx->fd, (struct sockaddr *)&address, sizeof(address));
     if (rv < 0) {
         result = PLX_ERR_IO;
-        goto out;
+        goto socket_fail;
     }
-    bound = true;
 
+    /* 注册 epoll；此后失败需要先撤销 epoll 注册。 */
     (void)memset(&event, 0, sizeof(event)); /* 返回值仅为目标指针，无需检查 */
     event.events = EPOLLIN;
     event.data.fd = plx->fd;
     rv = epoll_ctl(plx->epoll_fd, EPOLL_CTL_ADD, plx->fd, &event);
     if (rv < 0) {
         result = PLX_ERR_IO;
-        goto out;
+        goto bind_fail;
     }
-    epoll_added = true;
 
+    /* 保存完整 topic 和回调，成功后直接进入返回处理。 */
     written = snprintf(plx->topic, sizeof(plx->topic), "%s", pattern);
     if (written < 0) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto epoll_fail;
     }
     written_size = (size_t)written;
     if (written_size >= sizeof(plx->topic)) {
         result = PLX_ERR_LIMIT;
-        goto out;
+        goto epoll_fail;
     }
 
     plx->callback = cb;
     plx->user_data = ud;
     plx->subscribed = true;
     result = 1;
+    goto out;
+
+epoll_fail:
+    (void)epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
+    /* epoll 注册已移除，随后落入端点清理 */
+    /* fall through */
+bind_fail:
+    (void)unlink(plx->endpoint);
+    /* 端点文件已删除，随后落入 socket 清理 */
+    /* fall through */
+socket_fail:
+    (void)close(plx->fd);
+    plx->fd = -1;
+    plx->endpoint[0] = '\0';
+    plx->topic[0] = '\0';
+    plx->callback = NULL;
+    plx->user_data = NULL;
+    plx->subscribed = false;
 out:
-    if (result != 1) {
-        if (epoll_added == true) {
-            (void)epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
-            /* fd 随后关闭，清理失败不覆盖已经确定的错误码 */
-        }
-        if (bound == true) {
-            (void)unlink(plx->endpoint);
-            /* 端点随后关闭，清理失败不覆盖已经确定的错误码 */
-        }
-        if (cleanup == true) {
-            (void)close(plx->fd); /* 订阅失败后重建 socket，关闭失败不覆盖错误码 */
-            plx->fd = -1;
-            plx->endpoint[0] = '\0';
-            plx->topic[0] = '\0';
-            plx->callback = NULL;
-            plx->user_data = NULL;
-            plx->subscribed = false;
-        }
-    }
     return result;
 }
 
+/*
+ * 功能：取消当前订阅，清理本机端点并关闭订阅 socket。
+ * 入参 plx：上下文，可以为 NULL。
+ * 入参 id：plx_subscribe 返回的订阅 ID。
+ * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
+ *         清理失败返回 PLX_ERR_IO。
+ * 备注：清理失败仍继续完成后续释放，避免资源泄漏。
+ */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
 {
     int result = PLX_OK;
-    int rv = 0;
 
+    /* 入参检查：失败时尚未修改资源状态，直接进入返回处理。 */
     if (plx == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
@@ -548,34 +657,18 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         goto out;
     }
 
-    rv = epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
-    if (rv < 0) {
-        if (errno != ENOENT) {
-            result = PLX_ERR_IO;
-        }
-    }
-    rv = unlink(plx->endpoint);
-    if (rv < 0) {
-        if (errno != ENOENT) {
-            result = PLX_ERR_IO;
-        }
-    }
-
-    /* close 才真正解除 AF_UNIX bind；下一次发布或订阅会按需新建 socket。 */
-    rv = close(plx->fd);
-    if (rv < 0) {
-        result = PLX_ERR_IO;
-    }
-    plx->fd = -1;
-    plx->topic[0] = '\0';
-    plx->endpoint[0] = '\0';
-    plx->callback = NULL;
-    plx->user_data = NULL;
-    plx->subscribed = false;
+    result = plx_release_subscription(plx);
 out:
     return result;
 }
 
+/*
+ * 功能：等待并同步处理一个本机订阅事件。
+ * 入参 plx：上下文，不得为空且必须已有订阅。
+ * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
+ * 返回值：处理到事件返回 1；超时返回 0；参数或运行错误返回 PLX_ERR_* 负数错误码。
+ * 备注：一次调用最多处理一个事件；回调在当前线程内同步执行。
+ */
 int plx_poll(plx_ctx_t *plx, int timeout_ms)
 {
     uint8_t frame[PLX_FRAME_SIZE];
@@ -591,6 +684,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
     int result = PLX_OK;
     int cmp_result = 0;
 
+    /* 入参检查：失败时尚未产生资源，直接进入返回处理。 */
     if (plx == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
@@ -608,6 +702,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
         goto out;
     }
 
+    /* 等待可读事件；被信号打断时重试。 */
     (void)memset(&event, 0, sizeof(event)); /* 返回值仅为目标指针，无需检查 */
     (void)memset(&message, 0, sizeof(message)); /* 返回值仅为目标指针，无需检查 */
     do {
@@ -626,6 +721,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
         goto out;
     }
 
+    /* 读取一个数据报；被信号打断时重试。 */
     do {
         received = recv(plx->fd, frame, sizeof(frame), MSG_DONTWAIT);
     } while ((received < 0) && (errno == EINTR));
@@ -642,6 +738,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
         goto out;
     }
 
+    /* 解析并校验帧长度，再与当前订阅 topic 精确匹配。 */
     received_size = (size_t)received;
     topic_len = frame[0];
     if (topic_len == 0u) {
