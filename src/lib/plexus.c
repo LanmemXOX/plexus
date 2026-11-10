@@ -1,9 +1,17 @@
+/*
+ * 创建日期: 2026-11-09
+ * 功能: Plexus 最小本机发布/订阅库的本机直接收发实现。
+ * 历史:
+ *   2026-11-10 按 doc/coding-standards.md 统一命名、声明位置、返回值检查和单一出口。
+ */
+
 #include <plexus/plexus.h>
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,186 +26,373 @@
 #define MSG_NOSIGNAL 0
 #endif
 
-#define PLX_FRAME_SIZE (1u + PLX_MAX_TOPIC + PLX_MAX_PAYLOAD)
+#define PLX_FRAME_SIZE (1u + (PLX_MAX_TOPIC + PLX_MAX_PAYLOAD))
+#define PLX_ENDPOINT_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
 
-struct plx_ctx {
+struct plx_ctx_s {
     int fd;
     int epoll_fd;
-    int subscribed;
+    bool subscribed;
     char topic[PLX_MAX_TOPIC + 1u];
-    char endpoint[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char endpoint[PLX_ENDPOINT_MAX];
     plx_cb_t callback;
     void *user_data;
 };
 
-static int valid_topic(const char *topic)
+/*
+ * 校验 topic 长度。
+ * 参数: topic 可为 NULL。
+ * 返回: 长度在 1..PLX_MAX_TOPIC 时返回 true，否则返回 false。
+ */
+static bool plx_is_valid_topic(const char *topic)
 {
-    size_t len = topic == NULL ? 0u : strnlen(topic, PLX_MAX_TOPIC + 1u);
-    return len > 0u && len <= PLX_MAX_TOPIC;
+    size_t len = 0u;
+    bool valid = false;
+
+    if (topic == NULL) {
+        goto out;
+    }
+    len = strnlen(topic, PLX_MAX_TOPIC + 1u);
+    if ((len > 0u) && (len <= PLX_MAX_TOPIC)) {
+        valid = true;
+    }
+out:
+    return valid;
 }
 
-/* 目录只用于发现本机端点，不注册进程；报文仍携带完整 topic 防止哈希碰撞。 */
-static int topic_dir(char *out, size_t out_size, const char *topic)
+/*
+ * 计算 topic 的 FNV-1a 64 位哈希目录。
+ * 参数: out 为输出缓冲；out_size 为缓冲长度；topic 为已校验的非空 topic。
+ * 返回: PLX_OK 或 PLX_ERR_LIMIT。
+ */
+static int plx_build_topic_dir(char *out, size_t out_size, const char *topic)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
-    const unsigned char *p = (const unsigned char *)topic;
-    int written;
+    const unsigned char *cursor = (const unsigned char *)topic;
+    size_t written_size = 0u;
+    int written = 0;
+    int result = PLX_OK;
 
-    while (*p != '\0') {
-        hash ^= *p++;
+    while (*cursor != '\0') {
+        hash ^= *cursor;
+        cursor++;
         hash *= UINT64_C(1099511628211);
     }
+
     written = snprintf(out, out_size, "/tmp/plx-%lu/%016" PRIx64,
                        (unsigned long)getuid(), hash);
-    return written >= 0 && (size_t)written < out_size ? PLX_OK : PLX_ERR_LIMIT;
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    written_size = (size_t)written;
+    if (written_size >= out_size) {
+        result = PLX_ERR_LIMIT;
+    }
+out:
+    return result;
 }
 
-static int make_topic_dir(const char *directory)
+/*
+ * 创建根目录和 topic 目录。
+ * 参数: directory 为已计算出的 topic 目录。
+ * 返回: PLX_OK 或 PLX_ERR_IO。
+ */
+static int plx_make_topic_dir(const char *directory)
 {
     char root[40];
+    size_t written_size = 0u;
+    int written = 0;
+    int result = PLX_OK;
+    int rv = 0;
 
-    (void)snprintf(root, sizeof(root), "/tmp/plx-%lu", (unsigned long)getuid());
-    if (mkdir(root, 0700) < 0 && errno != EEXIST) {
-        return PLX_ERR_IO;
+    written = snprintf(root, sizeof(root), "/tmp/plx-%lu", (unsigned long)getuid());
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
     }
-    if (mkdir(directory, 0700) < 0 && errno != EEXIST) {
-        return PLX_ERR_IO;
+    written_size = (size_t)written;
+    if (written_size >= sizeof(root)) {
+        result = PLX_ERR_LIMIT;
+        goto out;
     }
-    return PLX_OK;
+
+    rv = mkdir(root, 0700);
+    if (rv < 0) {
+        if (errno != EEXIST) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
+    rv = mkdir(directory, 0700);
+    if (rv < 0) {
+        if (errno != EEXIST) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
+out:
+    return result;
 }
 
-static int join_path(char *out, size_t out_size,
-                     const char *directory, const char *name)
+/*
+ * 拼接目录和端点名。
+ * 参数: out/out_size 为输出缓冲与长度；directory/name 为已校验的输入。
+ * 返回: PLX_OK 或 PLX_ERR_LIMIT。
+ */
+static int plx_join_path(char *out, size_t out_size,
+                         const char *directory, const char *name)
 {
-    int written = snprintf(out, out_size, "%s/%s", directory, name);
-    return written >= 0 && (size_t)written < out_size ? PLX_OK : PLX_ERR_LIMIT;
+    size_t written_size = 0u;
+    int written = 0;
+    int result = PLX_OK;
+
+    written = snprintf(out, out_size, "%s/%s", directory, name);
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    written_size = (size_t)written;
+    if (written_size >= out_size) {
+        result = PLX_ERR_LIMIT;
+    }
+out:
+    return result;
 }
 
-static int create_socket(void)
+/*
+ * 创建 AF_UNIX datagram socket，并设置 close-on-exec。
+ * 参数: 无。
+ * 返回: 成功返回 fd，失败返回 -1。
+ */
+static int plx_create_socket(void)
 {
-    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    int fd = -1;
+    int rv = 0;
 
-    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
-        (void)close(fd);
-        return -1;
+    fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        goto out;
     }
+    rv = fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (rv < 0) {
+        (void)close(fd); /* 创建失败后 fd 即将丢弃，关闭失败不影响返回值 */
+        fd = -1;
+    }
+out:
     return fd;
 }
 
-static int ensure_socket(plx_ctx_t *plx)
+/*
+ * 确保上下文已有可用的发送/订阅 socket。
+ * 参数: plx 为已通过外层非空检查的上下文。
+ * 返回: PLX_OK 或 PLX_ERR_IO。
+ */
+static int plx_ensure_socket(plx_ctx_t *plx)
 {
-    if (plx->fd < 0) {
-        plx->fd = create_socket();
+    int fd = -1;
+    int result = PLX_OK;
+
+    if (plx->fd >= 0) {
+        goto out;
     }
-    return plx->fd >= 0 ? PLX_OK : PLX_ERR_IO;
+    fd = plx_create_socket();
+    if (fd < 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    plx->fd = fd;
+out:
+    return result;
 }
 
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
-    plx_ctx_t *plx;
+    plx_ctx_t *plx = NULL;
+    int rv = 0;
 
-    if (cfg != NULL && cfg->size != sizeof(*cfg)) {
-        return NULL;
+    if (cfg != NULL) {
+        if (cfg->size != sizeof(*cfg)) {
+            goto out;
+        }
     }
+
     plx = calloc(1u, sizeof(*plx));
     if (plx == NULL) {
-        return NULL;
+        goto out;
     }
     plx->fd = -1;
-    plx->epoll_fd = epoll_create1(0);
-    if (plx->epoll_fd < 0 ||
-        fcntl(plx->epoll_fd, F_SETFD, FD_CLOEXEC) < 0 ||
-        ensure_socket(plx) != PLX_OK) {
+    plx->epoll_fd = -1;
+
+    rv = epoll_create1(0);
+    if (rv < 0) {
         plx_close(plx);
-        return NULL;
+        plx = NULL;
+        goto out;
     }
+    plx->epoll_fd = rv;
+
+    rv = fcntl(plx->epoll_fd, F_SETFD, FD_CLOEXEC);
+    if (rv < 0) {
+        plx_close(plx);
+        plx = NULL;
+        goto out;
+    }
+
+    rv = plx_ensure_socket(plx);
+    if (rv != PLX_OK) {
+        plx_close(plx);
+        plx = NULL;
+    }
+out:
     return plx;
 }
 
 void plx_close(plx_ctx_t *plx)
 {
     if (plx == NULL) {
-        return;
+        goto out;
     }
-    if (plx->subscribed) {
-        (void)plx_unsubscribe(plx, 1);
+    if (plx->subscribed == true) {
+        (void)plx_unsubscribe(plx, 1); /* 关闭路径继续释放资源，退订失败不阻断 */
     }
     if (plx->fd >= 0) {
-        (void)close(plx->fd);
+        (void)close(plx->fd); /* 已进入关闭路径，close 失败无法再补救 */
+        plx->fd = -1;
     }
     if (plx->epoll_fd >= 0) {
-        (void)close(plx->epoll_fd);
+        (void)close(plx->epoll_fd); /* 同上，释放顺序由 close 保证 */
+        plx->epoll_fd = -1;
     }
     free(plx);
+    plx = NULL;
+out:
+    return;
 }
 
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {
-    unsigned char frame[PLX_FRAME_SIZE];
+    uint8_t frame[PLX_FRAME_SIZE];
     char directory[64];
-    DIR *dir;
-    struct dirent *entry;
-    size_t topic_len;
+    DIR *dir = NULL;
+    struct dirent *entry = NULL;
+    struct sockaddr_un address;
+    size_t topic_len = 0u;
+    size_t header_len = 0u;
+    size_t frame_len = 0u;
+    ssize_t written = 0;
+    int path_status = PLX_OK;
     int result = PLX_OK;
+    int rv = 0;
+    int name_cmp = 0;
+    bool topic_valid = false;
 
-    if (plx == NULL || !valid_topic(topic) ||
-        len > PLX_MAX_PAYLOAD || (len > 0u && data == NULL)) {
-        return PLX_ERR_INVAL;
+    if (plx == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
     }
-    if (ensure_socket(plx) != PLX_OK) {
-        return PLX_ERR_IO;
+    topic_valid = plx_is_valid_topic(topic);
+    if (topic_valid != true) {
+        result = PLX_ERR_INVAL;
+        goto out;
     }
+    if (len > PLX_MAX_PAYLOAD) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    if ((len > 0u) && (data == NULL)) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+
+    rv = plx_ensure_socket(plx);
+    if (rv != PLX_OK) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+
     topic_len = strlen(topic);
-    frame[0] = (unsigned char)topic_len;
-    memcpy(frame + 1u, topic, topic_len);
+    header_len = 1u + topic_len;
+    frame_len = header_len + len;
+    frame[0] = (uint8_t)topic_len;
+    (void)memcpy(frame + 1u, topic, topic_len); /* 返回值仅为目标指针，无需检查 */
     if (len > 0u) {
-        memcpy(frame + 1u + topic_len, data, len);
+        (void)memcpy(frame + header_len, data, len); /* 返回值仅为目标指针，无需检查 */
     }
-    result = topic_dir(directory, sizeof(directory), topic);
-    if (result != PLX_OK) {
-        return result;
+
+    rv = plx_build_topic_dir(directory, sizeof(directory), topic);
+    if (rv != PLX_OK) {
+        result = rv;
+        goto out;
     }
 
     dir = opendir(directory);
     if (dir == NULL) {
-        return errno == ENOENT ? PLX_OK : PLX_ERR_IO;
+        if (errno == ENOENT) {
+            result = PLX_OK;
+        } else {
+            result = PLX_ERR_IO;
+        }
+        goto out;
     }
-    for (;;) {
-        struct sockaddr_un address;
-        ssize_t written;
-        int path_status;
 
+    for (;;) {
         errno = 0;
         entry = readdir(dir);
         if (entry == NULL) {
-            if (errno != 0 && result == PLX_OK) {
+            if ((errno != 0) && (result == PLX_OK)) {
                 result = PLX_ERR_IO;
             }
             break;
         }
-        if (strcmp(entry->d_name, ".") == 0 ||
-            strcmp(entry->d_name, "..") == 0) {
+
+        name_cmp = strcmp(entry->d_name, ".");
+        if (name_cmp == 0) {
             continue;
         }
-        memset(&address, 0, sizeof(address));
+        name_cmp = strcmp(entry->d_name, "..");
+        if (name_cmp == 0) {
+            continue;
+        }
+
+        (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标指针，无需检查 */
         address.sun_family = AF_UNIX;
-        path_status = join_path(address.sun_path, sizeof(address.sun_path),
-                                directory, entry->d_name);
+        path_status = plx_join_path(address.sun_path, sizeof(address.sun_path),
+                                    directory, entry->d_name);
         if (path_status != PLX_OK) {
             if (result == PLX_OK) {
                 result = path_status;
             }
             continue;
         }
-        written = sendto(plx->fd, frame, 1u + topic_len + len, MSG_NOSIGNAL,
+
+        written = sendto(plx->fd, frame, frame_len, MSG_NOSIGNAL,
                          (struct sockaddr *)&address, sizeof(address));
-        if (written < 0 && errno != ENOENT && errno != ECONNREFUSED &&
-            result == PLX_OK) {
-            result = PLX_ERR_IO;
+        if (written < 0) {
+            if (errno != ENOENT) {
+                if (errno != ECONNREFUSED) {
+                    if (result == PLX_OK) {
+                        result = PLX_ERR_IO;
+                    }
+                }
+            }
+        } else if ((size_t)written != frame_len) {
+            /* datagram 不应出现短写；出现时按发送失败处理。 */
+            if (result == PLX_OK) {
+                result = PLX_ERR_IO;
+            }
         }
     }
-    if (closedir(dir) < 0 && result == PLX_OK) {
-        result = PLX_ERR_IO;
+out:
+    if (dir != NULL) {
+        rv = closedir(dir);
+        dir = NULL;
+        entry = NULL;
+        if (rv < 0) {
+            if (result == PLX_OK) {
+                result = PLX_ERR_IO;
+            }
+        }
     }
     return result;
 }
@@ -209,129 +404,274 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
     struct epoll_event event;
     char directory[64];
     char name[64];
-    int result;
+    size_t written_size = 0u;
+    int written = 0;
+    int result = PLX_ERR_INVAL;
+    int rv = 0;
+    bool topic_valid = false;
+    bool cleanup = false;
+    bool bound = false;
+    bool epoll_added = false;
 
-    if (plx == NULL || cb == NULL || plx->subscribed || !valid_topic(pattern)) {
-        return PLX_ERR_INVAL;
+    if (plx == NULL) {
+        goto out;
     }
-    if (ensure_socket(plx) != PLX_OK) {
-        return PLX_ERR_IO;
+    if (cb == NULL) {
+        goto out;
     }
-    result = topic_dir(directory, sizeof(directory), pattern);
-    if (result == PLX_OK) {
-        result = make_topic_dir(directory);
+    if (plx->subscribed == true) {
+        goto out;
     }
-    if (result != PLX_OK) {
-        return result;
+    topic_valid = plx_is_valid_topic(pattern);
+    if (topic_valid != true) {
+        goto out;
     }
 
-    memset(&address, 0, sizeof(address));
+    rv = plx_ensure_socket(plx);
+    if (rv != PLX_OK) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    cleanup = true;
+
+    rv = plx_build_topic_dir(directory, sizeof(directory), pattern);
+    if (rv != PLX_OK) {
+        result = rv;
+        goto out;
+    }
+    rv = plx_make_topic_dir(directory);
+    if (rv != PLX_OK) {
+        result = rv;
+        goto out;
+    }
+
+    (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标指针，无需检查 */
     address.sun_family = AF_UNIX;
-    (void)snprintf(name, sizeof(name), "%ld-%p", (long)getpid(), (void *)plx);
-    result = join_path(address.sun_path, sizeof(address.sun_path), directory, name);
-    if (result != PLX_OK) {
-        return result;
+    written = snprintf(name, sizeof(name), "%ld-%p", (long)getpid(), (void *)plx);
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
     }
-    if (bind(plx->fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        (void)close(plx->fd);
-        plx->fd = -1;
-        return PLX_ERR_IO;
+    written_size = (size_t)written;
+    if (written_size >= sizeof(name)) {
+        result = PLX_ERR_LIMIT;
+        goto out;
     }
 
-    memset(&event, 0, sizeof(event));
+    rv = plx_join_path(address.sun_path, sizeof(address.sun_path), directory, name);
+    if (rv != PLX_OK) {
+        result = rv;
+        goto out;
+    }
+
+    written = snprintf(plx->endpoint, sizeof(plx->endpoint), "%s", address.sun_path);
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    written_size = (size_t)written;
+    if (written_size >= sizeof(plx->endpoint)) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+
+    rv = bind(plx->fd, (struct sockaddr *)&address, sizeof(address));
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    bound = true;
+
+    (void)memset(&event, 0, sizeof(event)); /* 返回值仅为目标指针，无需检查 */
     event.events = EPOLLIN;
     event.data.fd = plx->fd;
-    if (epoll_ctl(plx->epoll_fd, EPOLL_CTL_ADD, plx->fd, &event) < 0) {
-        (void)unlink(address.sun_path);
-        (void)close(plx->fd);
-        plx->fd = -1;
-        return PLX_ERR_IO;
+    rv = epoll_ctl(plx->epoll_fd, EPOLL_CTL_ADD, plx->fd, &event);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto out;
     }
-    strcpy(plx->topic, pattern);
-    strcpy(plx->endpoint, address.sun_path);
+    epoll_added = true;
+
+    written = snprintf(plx->topic, sizeof(plx->topic), "%s", pattern);
+    if (written < 0) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    written_size = (size_t)written;
+    if (written_size >= sizeof(plx->topic)) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+
     plx->callback = cb;
     plx->user_data = ud;
-    plx->subscribed = 1;
-    return 1;
+    plx->subscribed = true;
+    result = 1;
+out:
+    if (result != 1) {
+        if (epoll_added == true) {
+            (void)epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
+            /* fd 随后关闭，清理失败不覆盖已经确定的错误码 */
+        }
+        if (bound == true) {
+            (void)unlink(plx->endpoint);
+            /* 端点随后关闭，清理失败不覆盖已经确定的错误码 */
+        }
+        if (cleanup == true) {
+            (void)close(plx->fd); /* 订阅失败后重建 socket，关闭失败不覆盖错误码 */
+            plx->fd = -1;
+            plx->endpoint[0] = '\0';
+            plx->topic[0] = '\0';
+            plx->callback = NULL;
+            plx->user_data = NULL;
+            plx->subscribed = false;
+        }
+    }
+    return result;
 }
 
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
 {
     int result = PLX_OK;
+    int rv = 0;
 
-    if (plx == NULL || id != 1 || !plx->subscribed) {
-        return PLX_ERR_NOTFOUND;
+    if (plx == NULL) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
     }
-    if (epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL) < 0 &&
-        errno != ENOENT) {
-        result = PLX_ERR_IO;
+    if (id != 1) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
     }
-    if (unlink(plx->endpoint) < 0 && errno != ENOENT) {
-        result = PLX_ERR_IO;
+    if (plx->subscribed != true) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
     }
-    if (result != PLX_OK) {
-        return result;
+
+    rv = epoll_ctl(plx->epoll_fd, EPOLL_CTL_DEL, plx->fd, NULL);
+    if (rv < 0) {
+        if (errno != ENOENT) {
+            result = PLX_ERR_IO;
+        }
+    }
+    rv = unlink(plx->endpoint);
+    if (rv < 0) {
+        if (errno != ENOENT) {
+            result = PLX_ERR_IO;
+        }
     }
 
     /* close 才真正解除 AF_UNIX bind；下一次发布或订阅会按需新建 socket。 */
-    (void)close(plx->fd);
+    rv = close(plx->fd);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+    }
     plx->fd = -1;
+    plx->topic[0] = '\0';
     plx->endpoint[0] = '\0';
     plx->callback = NULL;
     plx->user_data = NULL;
-    plx->subscribed = 0;
-    return PLX_OK;
+    plx->subscribed = false;
+out:
+    return result;
 }
 
 int plx_poll(plx_ctx_t *plx, int timeout_ms)
 {
-    struct epoll_event event;
-    unsigned char frame[PLX_FRAME_SIZE];
+    uint8_t frame[PLX_FRAME_SIZE];
     char topic[PLX_MAX_TOPIC + 1u];
+    struct epoll_event event;
     plx_msg_t message;
-    size_t topic_len;
-    ssize_t received;
-    int ready;
+    size_t topic_len = 0u;
+    size_t header_len = 0u;
+    size_t received_size = 0u;
+    size_t payload_len = 0u;
+    ssize_t received = 0;
+    int ready = 0;
+    int result = PLX_OK;
+    int cmp_result = 0;
 
-    if (plx == NULL || !plx->subscribed || timeout_ms < -1) {
-        return PLX_ERR_INVAL;
+    if (plx == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
     }
+    if (plx->subscribed != true) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    if (plx->callback == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    if (timeout_ms < -1) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+
+    (void)memset(&event, 0, sizeof(event)); /* 返回值仅为目标指针，无需检查 */
+    (void)memset(&message, 0, sizeof(message)); /* 返回值仅为目标指针，无需检查 */
     do {
         ready = epoll_wait(plx->epoll_fd, &event, 1, timeout_ms);
-    } while (ready < 0 && errno == EINTR);
+    } while ((ready < 0) && (errno == EINTR));
     if (ready < 0) {
-        return PLX_ERR_IO;
+        result = PLX_ERR_IO;
+        goto out;
     }
     if (ready == 0) {
-        return 0;
+        result = 0;
+        goto out;
     }
     if ((event.events & (EPOLLERR | EPOLLHUP)) != 0u) {
-        return PLX_ERR_IO;
+        result = PLX_ERR_IO;
+        goto out;
     }
 
     do {
         received = recv(plx->fd, frame, sizeof(frame), MSG_DONTWAIT);
-    } while (received < 0 && errno == EINTR);
+    } while ((received < 0) && (errno == EINTR));
     if (received < 0) {
-        return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : PLX_ERR_IO;
+        if (errno == EAGAIN) {
+            result = 0;
+        } else {
+            result = PLX_ERR_IO;
+        }
+        goto out;
     }
     if (received < 1) {
-        return PLX_ERR_PROTO;
-    }
-    topic_len = frame[0];
-    if (topic_len == 0u || topic_len > PLX_MAX_TOPIC ||
-        (size_t)received < 1u + topic_len) {
-        return PLX_ERR_PROTO;
-    }
-    memcpy(topic, frame + 1u, topic_len);
-    topic[topic_len] = '\0';
-    if (strcmp(topic, plx->topic) != 0) {
-        return 1;
+        result = PLX_ERR_PROTO;
+        goto out;
     }
 
+    received_size = (size_t)received;
+    topic_len = frame[0];
+    if (topic_len == 0u) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    if (topic_len > PLX_MAX_TOPIC) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    header_len = 1u + topic_len;
+    if (received_size < header_len) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+
+    (void)memcpy(topic, frame + 1u, topic_len); /* 返回值仅为目标指针，无需检查 */
+    topic[topic_len] = '\0';
+    cmp_result = strcmp(topic, plx->topic);
+    if (cmp_result != 0) {
+        result = 1;
+        goto out;
+    }
+
+    payload_len = received_size - header_len;
     message.topic = topic;
-    message.data = frame + 1u + topic_len;
-    message.len = (size_t)received - 1u - topic_len;
+    message.data = frame + header_len;
+    message.len = payload_len;
     plx->callback(&message, plx->user_data);
-    return 1;
+    result = 1;
+out:
+    return result;
 }

@@ -17,7 +17,10 @@ Plexus 是一个 Linux C11 通信中间件项目。当前仓库实现的是**最
 
 ```text
 Plexus/
-├── doc/development-guide.md  当前实现边界与开发说明
+├── doc/
+│   ├── api-usage.md          公共 API 用法与最小示例
+│   ├── coding-standards.md   编码规范
+│   └── development-guide.md  当前实现边界与开发说明
 ├── inc/plexus/plexus.h       最小公共 C API
 ├── src/
 │   ├── lib/plexus.c         直接发布、订阅和 epoll 回调实现
@@ -83,7 +86,7 @@ sh script/run_demo.sh
 
 必须先让 RX 完成订阅再发布；当前没有历史消息缓存，提前发布的数据不会在订阅后补收。
 
-**本次只完成代码编写和静态检查，未在本机执行编译或 demo；真实编译由提交后的 GitHub Action 完成。**
+本仓库已在 Linux 本机通过 `make debug` 和 `sh script/run_demo.sh` 验证。
 
 ## 持续集成
 
@@ -105,5 +108,6 @@ C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`。构建后检查�
 - 错误通过明确返回值传递，lib 不直接终止调用进程。
 - 当前 `AF_UNIX` 实现只是无共享内存的初版验证载体；后续共享内存与 eventfd 实现应替换 lib 内部数据面，而不是恢复 daemon 中转。
 - 未执行、环境不支持或跳过均不得记为通过。
+- C 代码的命名、格式、注释、变量声明、函数单一出口和返回值检查以 [doc/coding-standards.md](doc/coding-standards.md) 为准。
 
-详细实现和限制见 [doc/development-guide.md](doc/development-guide.md)。
+详细实现和限制见 [doc/development-guide.md](doc/development-guide.md)；公共 API 的用法和示例见 [doc/api-usage.md](doc/api-usage.md)；编码规范见 [doc/coding-standards.md](doc/coding-standards.md)。

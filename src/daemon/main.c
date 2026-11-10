@@ -1,3 +1,10 @@
+/*
+ * 创建日期: 2026-11-09
+ * 功能: plexusd 占位程序，不参与本机直接发布/订阅 demo。
+ * 历史:
+ *   2026-11-10 按 doc/coding-standards.md 统一单一出口和返回值检查。
+ */
+
 #include <stdio.h>
 
 /*
@@ -6,6 +13,12 @@
  */
 int main(void)
 {
-    puts("plexusd: no role in the local direct-delivery demo");
-    return 0;
+    int puts_status = 0;
+    int result = 0;
+
+    puts_status = puts("plexusd: no role in the local direct-delivery demo");
+    if (puts_status < 0) {
+        result = 1;
+    }
+    return result;
 }
