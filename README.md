@@ -8,7 +8,7 @@ Plexus 是一个 Linux C11 通信中间件项目。当前仓库实现的是**最
 
 - `procTX` 是发布端，`procRX` 是订阅端，二者通过 lib 直接通信。
 - lib 提供 `epoll`（默认）和原生 Linux `io_uring` 两种可选后端，都在调用 `plx_poll` 的线程中同步执行订阅回调。
-- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。
+- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。发布端按目录元数据缓存已发现的端点，订阅变化时自动重建。
 - topic 只做普通字符串完全相等匹配，不支持通配符、前缀或正则。
 - 数据按原始字节发送；topic 最长 64 字节，payload 最长 4096 字节。
 - 暂不实现共享内存、跨节点、业务域、QoS、持久化、消息借用和正式状态面。
@@ -33,6 +33,7 @@ Plexus/
 │   ├── procTX/main.c        发布端，调用 open/pub/close
 │   └── procRX/main.c        订阅端，调用 open/subscribe/poll/unsubscribe/close
 ├── script/run_demo.sh       两进程 demo 入口
+├── perf/                    独立的本机延迟与吞吐对比 demo（见 perf/README.md）
 ├── Makefile                 唯一构建入口
 └── .github/workflows/       Debug 编译检查
 ```

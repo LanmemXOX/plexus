@@ -15,6 +15,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/un.h>
 
 #ifndef MSG_NOSIGNAL
@@ -24,6 +26,12 @@
 #define PLX_FRAME_SIZE (1u + (PLX_MAX_TOPIC + PLX_MAX_PAYLOAD))
 #define PLX_ENDPOINT_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
 
+struct plx_endpoint_list_s {
+    struct sockaddr_un *items;
+    size_t count;
+    size_t capacity;
+};
+
 struct plx_ctx_s {
     int fd;
     void *backend_state;
@@ -32,6 +40,10 @@ struct plx_ctx_s {
     char endpoint[PLX_ENDPOINT_MAX];
     plx_cb_t callback;
     void *user_data;
+    char cache_dir[160];
+    struct stat cache_info;
+    struct plx_endpoint_list_s cache;
+    bool cache_valid;
 };
 
 /*

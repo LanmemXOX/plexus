@@ -4,6 +4,8 @@
  * 历史:
  *   2026-11-11 增加无 liburing 依赖的 SENDMSG/RECVMSG A/B 实现。
  *   2026-11-11 发布等待发送 CQE，有限接收使用链式超时并回收全部请求。
+ *   2026-11-11 发送改用 IORING_OP_SEND 携带端点地址，规避内核 SENDMSG
+ *              路径偶发 0 字节完成。
  */
 
 #include "internal.h"
@@ -51,8 +53,6 @@ typedef struct plx_uring_s {
 
 typedef struct plx_uring_send_request_s {
     struct sockaddr_un address;
-    struct msghdr msg;
-    struct iovec iov;
     uint8_t frame[PLX_FRAME_SIZE];
 } plx_uring_send_request_t;
 
@@ -407,13 +407,15 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
 }
 
 /*
- * 功能：提交 SENDMSG 并阻塞等待对应 CQE，发送一个完整数据报。
+ * 功能：提交 SEND（携带目标端点，等价 sendto）并阻塞等待对应 CQE，
+ *       发送一个完整数据报。
  * 入参 plx：已持有有效 socket 的上下文。
  * 入参 address：目标 AF_UNIX 端点地址。
  * 入参 frame：完整发送帧。
  * 入参 frame_len：发送帧长度。
  * 返回值：成功或端点已消失返回 PLX_OK；其他发送失败返回 PLX_ERR_IO。
- * 备注：发送参数复制到私有堆请求存储，正常路径回收 CQE 后再复用。
+ * 备注：发送参数复制到私有堆请求存储，正常路径回收 CQE 后再复用；数据缓冲直接
+ *       由 SQE 引用，不经过内核 SENDMSG 的 msghdr 导入路径，规避其偶发 0 字节完成。
  */
 int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
                      const uint8_t *frame, size_t frame_len)
@@ -431,25 +433,31 @@ int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
         goto out;
     }
     request = &state->send;
+    if (frame_len > sizeof(request->frame)) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
     (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
-    (void)memcpy(&request->address, address, sizeof(request->address)); /* 返回值仅为目标地址，无需处理。 */
-    (void)memcpy(request->frame, frame, frame_len); /* 返回值仅为目标地址，无需处理。 */
-    request->iov.iov_base = request->frame;
-    request->iov.iov_len = frame_len;
-    request->msg.msg_name = &request->address;
-    request->msg.msg_namelen = (socklen_t)sizeof(request->address);
-    request->msg.msg_iov = &request->iov;
-    request->msg.msg_iovlen = 1u;
+    /* 以下 memcpy 返回值仅为目标地址，无需处理。 */
+    (void)memcpy(&request->address, address, sizeof(request->address));
+    (void)memcpy(request->frame, frame, frame_len);
 
     sqe = plx_uring_get_sqe(&state->ring);
     if (sqe == NULL) {
         result = plx_uring_fail(state);
         goto out;
     }
-    sqe->opcode = IORING_OP_SENDMSG;
+    /*
+     * 使用 IORING_OP_SEND 并以 addr2/addr_len 携带目标端点，等价于 sendto。
+     * 本环境实测内核 SENDMSG 请求路径（msghdr/iovec 导入与每环 netmsg 缓存复用）
+     * 会偶发以 res=0 完成并投递空数据报，空帧到收端被判定为 PLX_ERR_PROTO。
+     */
+    sqe->opcode = IORING_OP_SEND;
     sqe->fd = plx->fd;
-    sqe->addr = (uint64_t)(uintptr_t)&request->msg;
-    sqe->len = 1u;
+    sqe->addr = (uint64_t)(uintptr_t)request->frame;
+    sqe->len = (uint32_t)frame_len;
+    sqe->addr2 = (uint64_t)(uintptr_t)&request->address;
+    sqe->addr_len = (uint16_t)sizeof(request->address);
     sqe->msg_flags = MSG_NOSIGNAL;
     sqe->user_data = PLX_URING_SEND;
 

@@ -21,12 +21,13 @@ procTX ── plx_pub ── lib 后端 ── AF_UNIX datagram ── lib 后�
 - `src/lib/plexus.c`：公共 API、端点发现、发布订阅、报文校验和同步回调。
 - `src/lib/backend_config.h`：定义 `PLX_BACKEND_EPOLL` 和 `PLX_BACKEND_IO_URING`，默认选择前者。
 - `src/lib/backend_epoll.c`：epoll 等待和阻塞 `sendto` 后端。
-- `src/lib/backend_uring.c`：原生 io_uring 后端；发布等待 SENDMSG CQE，接收使用 RECVMSG，有限等待使用 LINK_TIMEOUT。
+- `src/lib/backend_uring.c`：原生 io_uring 后端；发布使用 `IORING_OP_SEND` 单次提交数据报并等待 CQE，接收使用 RECVMSG，有限等待使用 LINK_TIMEOUT。
 - `src/lib/internal.h`：公共上下文和后端内部接口，不属于公共 ABI。
 - `src/daemon/main.c`：占位程序，只维持构建产物；没有监听、注册或转发逻辑。
 - `demo/procTX/main.c`：发布 `demo.basic` 的五字节 payload。
 - `demo/procRX/main.c`：订阅 `demo.basic`，轮询等待并在回调中校验消息。
 - `script/run_demo.sh`：启动 RX、确认订阅就绪、启动 TX、回收进程并输出日志。
+- `perf/`：独立的延迟与吞吐对比 demo，自带 Makefile；不修改根 `Makefile` 和上述两个 demo 进程，详见 [perf/README.md](../perf/README.md)。
 
 `AF_UNIX SOCK_DGRAM` 是这一阶段刻意选择的临时本机传输，避免共享内存和 daemon 中转。后续正式的共享内存与 eventfd 数据面应替换 lib 内部实现，而不是改变“发布端直接到订阅端”的职责划分。
 
@@ -39,6 +40,8 @@ procTX ── plx_pub ── lib 后端 ── AF_UNIX datagram ── lib 后�
 ```
 
 每个订阅上下文在目录中绑定一个独立 `AF_UNIX` datagram 端点。epoll 后端把 fd 加入事件集合；io_uring 后端在每次 `plx_poll` 中提交一次性接收请求。发布端打开对应 topic 目录，向其中的端点直接发送数据报；没有目录就表示当前没有订阅者。
+
+为避免每次发布都 `opendir`/`readdir`，发布上下文会缓存上一次扫描到的端点地址，并用目录的 `st_dev`、`st_ino`、`st_size`、`st_mtim`、`st_ctim` 判断是否需要重建：订阅创建或删除端点都会改动这些元数据，因此元数据未变时直接复用缓存，变化时重新扫描并整体替换。缓存只影响发现路径，不改变“没有订阅者仍返回 `PLX_OK`”和“topic 精确匹配”的语义。
 
 每个数据报只包含：
 
@@ -62,7 +65,7 @@ byte  payload[]             # 原始字节，可为空
 
 ### `plx_pub`
 
-一步发布原始字节，不创建 loan 或消息句柄。空 payload 允许，`data == NULL` 仅在 `len == 0` 时合法。参数非法返回 `PLX_ERR_INVAL`，发送路径失败返回 `PLX_ERR_IO`；没有订阅者时仍返回 `PLX_OK`，该返回值不表示接收回调已经执行，也不提供端到端 ACK。两个后端都保持阻塞发布：epoll 等待 `sendto` 返回，io_uring 等待 SENDMSG CQE 并回收后才返回，因此返回后不再引用调用方的 payload 和地址存储。io_uring 的提交或等待异常会关闭 ring、取消未竟请求并失效当前后端；为防止内核异步释放引用已失效内存，失败上下文的请求存储和 ring 映射会保留到进程退出，调用方应关闭并重新打开上下文。
+一步发布原始字节，不创建 loan 或消息句柄。空 payload 允许，`data == NULL` 仅在 `len == 0` 时合法。参数非法返回 `PLX_ERR_INVAL`，发送路径失败返回 `PLX_ERR_IO`；没有订阅者时仍返回 `PLX_OK`，该返回值不表示接收回调已经执行，也不提供端到端 ACK。两个后端都保持阻塞发布：epoll 等待 `sendto` 返回，io_uring 等待发送 CQE 并回收后才返回，因此返回后不再引用调用方的 payload 和地址存储。io_uring 的提交或等待异常会关闭 ring、取消未竟请求并失效当前后端；为防止内核异步释放引用已失效内存，失败上下文的请求存储和 ring 映射会保留到进程退出，调用方应关闭并重新打开上下文。
 
 ### `plx_poll`
 
@@ -119,7 +122,26 @@ sh script/run_demo.sh
 
 `make release` 只生成 lib 和 daemon 占位程序；`make clean` 删除整个 `build/`。切换模式或编译参数前必须先清理，避免复用旧对象文件。所有产物路径保持不变，后端切换直接覆盖同名库和可执行文件。
 
-默认 epoll 后端此前已在 Linux 本机完成直接发布、等待和回调闭环验证；本次 io_uring 后端未在当前 Windows 工作区编译或运行。提交说明中加入完全独立的 `action: debug` 行后，GitHub Action 会依次严格编译两个后端并检查同名产物；当前 Action 不自动运行两进程 demo，编译通过不能替代实机运行验收。
+两个后端都已在 Linux 本机完成直接发布、等待和回调闭环验证（`sh script/run_demo.sh` 均通过），并各自完成 1k 到 1M pps 的延迟与吞吐压测。提交说明中加入完全独立的 `action: debug` 行后，GitHub Action 会依次严格编译两个后端并检查同名产物；当前 Action 不自动运行两进程 demo，编译通过不能替代实机运行验收。
+
+### 性能对比 demo
+
+`perf/` 是独立的收发压测工具，构建与根工程隔离，产物在 `perf/build/`：
+
+```sh
+make -C perf
+sh perf/script/run_perf.sh --rate 200000 --size 32 --duration 5
+```
+
+默认 epoll 后端；要测 io_uring，先清理再传入宏：
+
+```sh
+make -C perf clean
+make -C perf CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"
+sh perf/script/run_perf.sh --no-build --rate 200000 --size 32 --duration 5
+```
+
+`run_perf.sh` 先启动 RX 并等待订阅就绪，再启动 TX；成功时打印两端 pps、吞吐、延迟分位和序列统计对比表并删除日志，失败时保留日志并返回非零。参数含义和报文格式见 [perf/README.md](../perf/README.md)。
 
 ## 8. 后续迭代顺序
 
