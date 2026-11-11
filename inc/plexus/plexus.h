@@ -3,6 +3,7 @@
  * 功能: Plexus 最小公共 C API 声明。
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一头文件保护、类型标签和接口注释。
+ *   2026-11-11 明确发布阻塞语义；接口和 ABI 保持不变。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -69,7 +70,7 @@ void plx_close(plx_ctx_t *plx);
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
  * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
  * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码。
- * 备注：没有订阅者时仍返回 PLX_OK；本调用不保存消息副本。
+ * 备注：没有订阅者时仍返回 PLX_OK；调用阻塞至发送路径完成，不保存消息副本。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 

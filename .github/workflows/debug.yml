@@ -30,7 +30,7 @@ jobs:
             echo "::notice::No standalone action: debug line in the latest commit; skipping Debug build."
           fi
 
-      - name: Build Debug
+      - name: Build Debug with epoll backend
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           make clean
@@ -39,7 +39,27 @@ jobs:
             CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
             LDFLAGS="-Wl,--fatal-warnings"
 
-      - name: Verify Debug artifacts
+      - name: Verify epoll Debug artifacts
+        if: steps.trigger.outputs.enabled == 'true'
+        run: |
+          test -f build/lib/libplexus.so.0.0.0
+          test -L build/lib/libplexus.so.0
+          test -L build/lib/libplexus.so
+          test -x build/bin/plexusd
+          test -x build/bin/procTX
+          test -x build/bin/procRX
+
+      - name: Build Debug with io_uring backend
+        if: steps.trigger.outputs.enabled == 'true'
+        run: |
+          make clean
+          make debug \
+            CC=gcc \
+            CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING" \
+            CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
+            LDFLAGS="-Wl,--fatal-warnings"
+
+      - name: Verify io_uring Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           test -f build/lib/libplexus.so.0.0.0

@@ -6,9 +6,10 @@
 
 ## 1. 适用范围与前置条件
 
-- 平台：Linux，C11，依赖 POSIX API、`epoll` 和 `AF_UNIX SOCK_DGRAM`。
+- 平台：Linux，C11，依赖 POSIX API 和 `AF_UNIX SOCK_DGRAM`；事件后端可选 `epoll` 或原生 `io_uring`。
 - 头文件：`#include <plexus/plexus.h>`，编译时加 `-Iinc`。
-- 构建：在仓库根目录执行 `make debug`，共享库位于 `build/lib/`。
+- 构建：在仓库根目录执行 `make debug`，共享库位于 `build/lib/`；默认后端为 epoll。
+- A/B 后端：执行 `make clean && make debug CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"` 可切换为 io_uring；无需修改 Makefile，也不链接 liburing。io_uring 需要内核 UAPI、`CONFIG_IO_URING` 和本实现使用的基础操作；其中 LINK_TIMEOUT 自 5.5 起提供，因此最低需要 5.5，建议受维护的 6.x LTS。
 - 链接：`-Lbuild/lib -lplexus`；运行前设置 `LD_LIBRARY_PATH=build/lib`，或把 `build/lib` 加入系统库搜索路径。
 - 当前每个 `plx_ctx_t` 最多一个订阅；没有历史消息，发布早于订阅的数据不会补投。
 - 当前实现未做跨线程同步，建议一个上下文只在一个线程中使用；回调在调用 `plx_poll` 的线程里执行。
@@ -31,7 +32,7 @@ plx_open(NULL)                    创建上下文
 - 一个上下文可以只发布、只订阅，也可以先订阅再发布；但订阅后同一上下文最多保留一个订阅。
 - 订阅端点按 `UID + topic` 哈希目录发现，发布端不需要先向任何 daemon 注册。
 - 回调使用的 `plx_msg_t` 只在本次回调期间有效，回调返回后不得继续持有 `topic`、`data` 指针。
-- `plx_pub` 返回 `PLX_OK` 只表示本机发送路径没有报错，不表示对端已经执行回调；当前没有 ACK。
+- `plx_pub` 是阻塞调用：epoll 等待 `sendto` 完成，io_uring 等待发送 CQE。返回 `PLX_OK` 只表示本机发送路径没有报错，不表示对端已经执行回调；当前没有 ACK。
 
 ## 3. 常量、类型与错误码
 
@@ -54,7 +55,7 @@ typedef struct plx_config_s {
 
 typedef struct plx_msg_s {
     const char *topic;                 /* 完整 topic，以 NUL 结尾 */
-    const void *data;                  /* payload 起始地址，可为 NULL（len 为 0） */
+    const void *data;                  /* payload 起始地址；len 为 0 时指向帧尾 */
     size_t len;                        /* payload 字节数 */
 } plx_msg_t;
 
@@ -71,7 +72,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 | `PLX_ERR_NOTFOUND` | -5 | 订阅 ID 不存在或当前没有订阅 |
 | `PLX_ERR_LIMIT` | -7 | 内部路径/名称长度不足 |
 | `PLX_ERR_PROTO` | -9 | 收到的数据报不符合帧格式 |
-| `PLX_ERR_IO` | -12 | 本机 socket、目录、epoll 或文件系统操作失败 |
+| `PLX_ERR_IO` | -12 | 本机 socket、目录、事件后端或文件系统操作失败 |
 
 除 `plx_poll` 的 `0` 表示超时外，其余接口返回负数均表示失败。`plx_open` 失败返回 `NULL`，`plx_close` 没有返回值。
 
@@ -88,7 +89,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg);
 - `cfg == NULL`：使用默认配置，等价于 `plx_open(NULL)`。
 - `cfg != NULL`：要求 `cfg->size == sizeof(plx_config_t)`，否则返回 `NULL`。
 - 成功返回上下文指针；失败返回 `NULL`。
-- 内部会同时创建 `epoll` 实例和 `AF_UNIX` 数据报 socket；退订会关闭 socket，之后再发布或订阅时按需重建。
+- 内部会创建所选后端的事件资源和 `AF_UNIX` 数据报 socket；退订会关闭 socket，之后再发布或订阅时按需重建。io_uring 后端直接创建和映射 ring，不依赖 liburing。
 
 ```c
 plx_ctx_t *ctx = plx_open(NULL);
@@ -106,7 +107,7 @@ void plx_close(plx_ctx_t *plx);
 
 释放上下文。`plx_close(NULL)` 是空操作。
 
-- 如果上下文仍有订阅，会先自动退订：删除 epoll 兴趣、移除本机端点文件并关闭 socket。
+- 如果上下文仍有订阅，会先自动退订：移除后端订阅兴趣和本机端点文件，并关闭 socket。
 - 关闭后不得再使用该上下文指针。
 - 正常退出和错误退出都应调用 `plx_close`，避免遗留端点文件。
 
@@ -137,7 +138,8 @@ int plx_pub(plx_ctx_t *plx, const char *topic,
 当前语义要点：
 
 - 发布端直接向匹配 topic 目录中的每个本机端点发送数据报，不经过 daemon。
-- 端点不存在或连接被拒绝（`ENOENT`/`ECONNREFUSED`）会被忽略；其他发送错误会记为 `PLX_ERR_IO`，但仍继续尝试其余端点。
+- 发布保持阻塞语义；io_uring 后端只有在发送 CQE 回收后才返回，返回后不再引用 `data` 或内部目标地址。若提交或等待过程发生无法安全回收的异常，后端会先关闭 ring 以取消请求，再将该上下文标记为失效，后续发布、订阅和轮询返回 `PLX_ERR_IO`，应关闭并重新打开上下文。
+- 端点不存在或连接被拒绝（`ENOENT`/`ECONNREFUSED`）会被忽略；其他发送错误会记为 `PLX_ERR_IO`。后端仍健康时继续尝试其余端点；后端已永久失效时停止枚举并返回错误。
 - 返回值不代表接收回调已经执行，也没有端到端确认。
 - 同一 topic 有多个订阅者时，每个订阅端点都会收到一份数据报。
 
@@ -191,13 +193,13 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 
 - 成功返回正数订阅 ID（当前实现恒为 `1`）。
 - `PLX_ERR_INVAL`：上下文、回调、topic 或订阅状态不合法。
-- `PLX_ERR_IO`：目录创建、`bind` 或 `epoll_ctl` 失败。
+- `PLX_ERR_IO`：目录创建、`bind` 或后端订阅登记失败。
 - `PLX_ERR_LIMIT`：内部路径或端点名称缓冲区不足。
 
 当前语义要点：
 
-- `plx_subscribe` 返回前已经完成目录创建、`bind` 和 `epoll_ctl`，因此成功返回后发布端即可发现该端点。
-- 端点位于 `/tmp/plx-<uid>/<topic-hash>/<pid>-<ctx>`，目录权限为 `0700`。
+- `plx_subscribe` 返回前已经完成目录创建、`bind` 和后端订阅登记，因此成功返回后发布端即可发现该端点。
+- 端点位于 `/tmp/plx-<uid>/<topic-hash>/<pid>-<sequence>`，目录权限为 `0700`。
 - 一个上下文只保留一个订阅；要订阅多个 topic，请创建多个上下文，或按业务需要拆分进程/线程。
 - 回调不会在 `plx_subscribe` 中执行，只会在后续 `plx_poll` 中执行。
 
@@ -267,9 +269,9 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 
 返回值：
 
-- `PLX_OK`：成功删除 epoll 兴趣、移除端点文件并关闭订阅 socket。
+- `PLX_OK`：成功移除后端订阅兴趣、删除端点文件并关闭订阅 socket。
 - `PLX_ERR_NOTFOUND`：`plx` 为空、ID 无效或当前没有订阅。
-- `PLX_ERR_IO`：`epoll_ctl`、`unlink` 或 `close` 出现非预期错误。
+- `PLX_ERR_IO`：后端清理或 `unlink` 出现非预期错误；仍会继续关闭 socket 并清除订阅状态。
 
 当前语义要点：
 
@@ -296,9 +298,10 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 - `1`：处理了一个事件。若完整 topic 与订阅 topic 全等，则回调已经执行；若不相等（例如哈希目录中混入其他 topic 的数据报），事件被消耗但回调不执行。
 - `0`：等待超时，没有事件。
-- `PLX_ERR_INVAL`：上下文为空、当前未订阅或超时参数非法。
-- `PLX_ERR_IO`：`epoll_wait` 或 `recv` 出现非预期错误，或收到 `EPOLLERR/EPOLLHUP`。
-- `PLX_ERR_PROTO`：数据报长度为 0、topic 长度字段非法，或帧长度不足。
+- `PLX_ERR_INVAL`：上下文为空或超时参数非法。
+- `PLX_ERR_INVAL`：当前没有有效订阅或回调。
+- `PLX_ERR_IO`：后端等待、接收或完成事件处理出现非预期错误。
+- `PLX_ERR_PROTO`：数据报截断或超长、topic 长度字段非法、帧长度不足，或 topic 中嵌入 NUL。
 
 当前语义要点：
 
@@ -306,6 +309,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - 回调在 `plx_poll` 的调用线程中执行，库不创建工作线程。
 - `plx_msg_t` 的 `topic` 是本次调用栈上的 topic 副本，`data` 指向本次调用的接收缓冲区；回调返回后立即失效。
 - 回调应尽快返回，不要阻塞；当前实现没有背压、重入保护或异步投递队列。
+- io_uring 后端的有限等待使用 RECVMSG + LINK_TIMEOUT，并在正常返回前回收接收和超时 CQE。发送和接收参数存放在独立的私有堆请求存储中；灾难性异常路径关闭 ring 并标记后端失效，相关请求存储和映射保留到进程退出，避免内核异步释放期间的悬空引用。
 - 当前没有“接收端就绪”事件或控制面消息，`plx_poll` 只处理 topic 数据报。
 
 完整接收循环示例：
