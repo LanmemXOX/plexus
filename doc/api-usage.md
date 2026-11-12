@@ -94,10 +94,37 @@ plx_ctx_t *plx_open(const plx_config_t *cfg);
 - 内部会创建所选后端的事件资源和 `AF_UNIX` 数据报 socket；退订会关闭 socket，之后再发布或订阅时按需重建。io_uring 后端直接创建和映射 ring，不依赖 liburing。
 
 ```c
-plx_ctx_t *ctx = plx_open(NULL);
-if (ctx == NULL) {
-    fprintf(stderr, "plx_open failed\n");
-    return 1;
+/*
+ * 文件：open_example.c
+ * 日期：2026-11-12
+ * 功能：演示使用默认配置创建并关闭一个 Plexus 上下文。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
+#include <plexus/plexus.h>
+#include <stdio.h>
+
+/*
+ * 功能：创建默认配置的上下文，成功后立即关闭。
+ * 入参：无。
+ * 返回值：0 表示成功；1 表示上下文创建失败。
+ * 备注：只演示生命周期，不发布或订阅消息。
+ */
+int main(void)
+{
+    plx_ctx_t *ctx = NULL;
+    int exit_status = 0;
+
+    ctx = plx_open(NULL);
+    if (ctx == NULL) {
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
+    }
+
+cleanup:
+    plx_close(ctx);
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
@@ -152,29 +179,49 @@ int plx_pub(plx_ctx_t *plx, const char *topic,
 示例：
 
 ```c
+/*
+ * 文件：publisher_example.c
+ * 日期：2026-11-12
+ * 功能：演示发布一条本机消息并关闭上下文。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
 #include <plexus/plexus.h>
+#include <stdint.h>
 #include <stdio.h>
 
+/*
+ * 功能：向 demo.basic 发布一条 5 字节消息。
+ * 入参：无。
+ * 返回值：0 表示成功；1 表示创建上下文或发布失败。
+ * 备注：没有订阅者时 plx_pub 也返回 PLX_OK。
+ */
 int main(void)
 {
-    static const unsigned char payload[] = {'h', 'e', 'l', 'l', 'o'};
-    plx_ctx_t *ctx = plx_open(NULL);
-    int rc;
+    static const uint8_t payload[] = {'h', 'e', 'l', 'l', 'o'};
+    plx_ctx_t *ctx = NULL;
+    int pub_status = PLX_OK;
+    int exit_status = 0;
 
+    ctx = plx_open(NULL);
     if (ctx == NULL) {
-        fprintf(stderr, "plx_open failed\n");
-        return 1;
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    rc = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
-    if (rc != PLX_OK) {
-        fprintf(stderr, "plx_pub failed: %d\n", rc);
-        plx_close(ctx);
-        return 1;
+    pub_status = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
+    if (pub_status != PLX_OK) {
+        (void)fprintf(stderr, "plx_pub failed: %d\n", pub_status); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
+    (void)printf("published %zu bytes\n", sizeof(payload)); /* 输出失败不影响流程。 */
+
+cleanup:
     plx_close(ctx);
-    return 0;
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
@@ -212,48 +259,60 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 示例：
 
 ```c
+/*
+ * 文件：subscribe_example.c
+ * 日期：2026-11-12
+ * 功能：演示订阅一个 topic，随后关闭上下文。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
 #include <plexus/plexus.h>
 #include <stdio.h>
 
-struct state {
-    int done;
-};
-
+/*
+ * 功能：订阅回调占位，本示例不处理收到的消息。
+ * 入参 message：本次收到的消息，可能为空。
+ * 入参 user_data：订阅时传入的用户数据，可能为空。
+ * 返回值：无。
+ * 备注：真实业务应在此校验并处理消息，或转交接收队列。
+ */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
-    struct state *state = user_data;
-
-    state->done = 1;
-    printf("recv topic=%s len=%zu\n", message->topic, message->len);
-    if (message->len > 0u) {
-        printf("data=%.*s\n", (int)message->len,
-               (const char *)message->data);
-    }
+    (void)message;   /* 示例不读取消息内容。 */
+    (void)user_data; /* 示例不使用回调用户数据。 */
 }
 
+/*
+ * 功能：订阅 demo.basic，成功后直接关闭上下文。
+ * 入参：无。
+ * 返回值：0 表示成功；1 表示创建上下文或订阅失败。
+ * 备注：plx_close 会自动退订；订阅成功后发布端才能发现本端点。
+ */
 int main(void)
 {
-    struct state state = {0};
-    plx_ctx_t *ctx = plx_open(NULL);
-    plx_sub_id_t id;
+    plx_ctx_t *ctx = NULL;
+    plx_sub_id_t sub_id = 0;
+    int exit_status = 0;
 
+    ctx = plx_open(NULL);
     if (ctx == NULL) {
-        fprintf(stderr, "plx_open failed\n");
-        return 1;
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    id = plx_subscribe(ctx, "demo.basic", demo_handle_message, &state);
-    if (id < 0) {
-        fprintf(stderr, "plx_subscribe failed: %d\n", id);
-        plx_close(ctx);
-        return 1;
+    sub_id = plx_subscribe(ctx, "demo.basic", demo_handle_message, NULL);
+    if (sub_id < 0) {
+        (void)fprintf(stderr, "plx_subscribe failed: %d\n", sub_id); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    /* 订阅成功后，发布端才能发现本端点。 */
-    printf("subscribed\n");
+    (void)printf("subscribed\n"); /* 输出失败不影响流程。 */
 
-    plx_close(ctx); /* 未退订时 close 会自动退订 */
-    return 0;
+cleanup:
+    plx_close(ctx);
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
@@ -320,166 +379,329 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 完整接收循环示例：
 
 ```c
+/*
+ * 文件：poll_example.c
+ * 日期：2026-11-12
+ * 功能：演示订阅、轮询接收一条消息并在退出前清理资源。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
 #include <plexus/plexus.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
-struct state {
-    int done;
-};
+/* 示例回调与主流程共享的接收状态。 */
+typedef struct demo_state_s {
+    bool done;  /* 已收到一条消息。 */
+    bool valid; /* 消息 topic 与 payload 均符合预期。 */
+} demo_state_t;
 
+/*
+ * 功能：校验收到的消息，并记录接收结果。
+ * 入参 message：本次收到的消息，可能为空。
+ * 入参 user_data：指向 demo_state_t 的接收状态，不得为空。
+ * 返回值：无。
+ * 备注：回调在 plx_poll 调用线程中执行，message 仅在本次回调内有效。
+ */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
-    struct state *state = user_data;
+    demo_state_t *state = NULL;
+    const char *expected = "hello";
+    const uint8_t *data = NULL;
+    size_t expected_len = 5u;
+    int compare_status = 0;
 
-    state->done = 1;
-    printf("recv topic=%s len=%zu\n", message->topic, message->len);
-    if (message->len > 0u) {
-        printf("data=%.*s\n", (int)message->len,
-               (const char *)message->data);
+    if (user_data == NULL) {
+        goto out;
     }
+    state = (demo_state_t *)user_data;
+    state->done = true;
+
+    if ((message == NULL) || (message->topic == NULL)) {
+        state->valid = false;
+        goto out;
+    }
+
+    (void)printf("recv topic=%s len=%zu\n", message->topic, message->len); /* 输出失败不影响流程。 */
+    if (message->len != expected_len) {
+        state->valid = false;
+        goto out;
+    }
+    if (message->data == NULL) {
+        state->valid = false;
+        goto out;
+    }
+
+    data = (const uint8_t *)message->data;
+    compare_status = memcmp(data, expected, expected_len);
+    if (compare_status != 0) {
+        state->valid = false;
+        goto out;
+    }
+
+    state->valid = true;
+    (void)printf("data=%.*s\n", (int)expected_len, expected); /* 输出失败不影响流程。 */
+
+out:
+    return;
 }
 
+/*
+ * 功能：订阅 demo.basic，轮询接收一条 hello 消息并校验内容。
+ * 入参：无。
+ * 返回值：0 表示收到且校验通过；1 表示创建、订阅、轮询或校验失败。
+ * 备注：plx_poll 超时为 3 s；plx_close 会自动退订。
+ */
 int main(void)
 {
-    struct state state = {0};
-    plx_ctx_t *ctx = plx_open(NULL);
-    plx_sub_id_t id;
-    int failed = 0;
+    demo_state_t state;
+    plx_ctx_t *ctx = NULL;
+    plx_sub_id_t sub_id = 0;
+    int poll_status = PLX_OK;
+    int unsubscribe_status = PLX_OK;
+    int exit_status = 0;
+    bool subscribed = false;
 
+    (void)memset(&state, 0, sizeof(state)); /* 返回值仅为目标地址，无需检查。 */
+
+    ctx = plx_open(NULL);
     if (ctx == NULL) {
-        fprintf(stderr, "plx_open failed\n");
-        return 1;
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    id = plx_subscribe(ctx, "demo.basic", demo_handle_message, &state);
-    if (id < 0) {
-        fprintf(stderr, "plx_subscribe failed: %d\n", id);
-        plx_close(ctx);
-        return 1;
+    sub_id = plx_subscribe(ctx, "demo.basic", demo_handle_message, &state);
+    if (sub_id < 0) {
+        (void)fprintf(stderr, "plx_subscribe failed: %d\n", sub_id); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
+    subscribed = true;
+    (void)printf("subscribed\n"); /* 输出失败不影响流程。 */
 
     while (!state.done) {
-        int poll_status = plx_poll(ctx, 3000);
-
+        poll_status = plx_poll(ctx, 3000);
         if (poll_status < 0) {
-            fprintf(stderr, "plx_poll failed: %d\n", poll_status);
-            failed = 1;
+            (void)fprintf(stderr, "plx_poll failed: %d\n", poll_status); /* 输出失败不影响流程。 */
+            exit_status = 1;
             break;
         }
         if (poll_status == 0) {
-            fprintf(stderr, "plx_poll timeout\n");
-            failed = 1;
+            (void)fprintf(stderr, "plx_poll timeout\n"); /* 输出失败不影响流程。 */
+            exit_status = 1;
             break;
         }
     }
 
-    if (plx_unsubscribe(ctx, id) != PLX_OK) {
-        fprintf(stderr, "plx_unsubscribe failed\n");
-        failed = 1;
+    if (!state.done || !state.valid) {
+        exit_status = 1;
+    }
+
+cleanup:
+    if (subscribed) {
+        unsubscribe_status = plx_unsubscribe(ctx, sub_id);
+        if (unsubscribe_status != PLX_OK) {
+            (void)fprintf(stderr, "plx_unsubscribe failed: %d\n",
+                           unsubscribe_status); /* 输出失败不影响流程。 */
+            exit_status = 1;
+        }
     }
     plx_close(ctx);
-    return failed || !state.done ? 1 : 0;
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
 ## 5. 最小可运行示例
 
-下面两个文件分别是最小发布端和订阅端。发布端发送 5 字节 `hello`，订阅端等待并打印收到的 topic、长度和 payload。
+下面两个文件分别是最小发布端和订阅端。发布端发送 5 字节 `hello`，订阅端等待并打印收到的 topic、长度和 payload。示例按 `doc/coding-standards.md` 编写：包含文件头、集中声明、单一出口和返回值检查。
 
 ### 5.1 `publisher.c`
 
 ```c
+/*
+ * 文件：publisher.c
+ * 日期：2026-11-12
+ * 功能：最小发布端，向 demo.basic 发布 5 字节 hello。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
 #include <plexus/plexus.h>
+#include <stdint.h>
 #include <stdio.h>
 
+/*
+ * 功能：创建上下文，发布一条 hello 消息并关闭上下文。
+ * 入参：无。
+ * 返回值：0 表示成功；1 表示创建上下文或发布失败。
+ * 备注：没有订阅者时 plx_pub 也返回 PLX_OK。
+ */
 int main(void)
 {
-    static const unsigned char payload[] = {'h', 'e', 'l', 'l', 'o'};
-    plx_ctx_t *ctx = plx_open(NULL);
-    int rc;
+    static const uint8_t payload[] = {'h', 'e', 'l', 'l', 'o'};
+    plx_ctx_t *ctx = NULL;
+    int pub_status = PLX_OK;
+    int exit_status = 0;
 
+    ctx = plx_open(NULL);
     if (ctx == NULL) {
-        fprintf(stderr, "plx_open failed\n");
-        return 1;
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    rc = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
-    if (rc != PLX_OK) {
-        fprintf(stderr, "plx_pub failed: %d\n", rc);
-        plx_close(ctx);
-        return 1;
+    pub_status = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
+    if (pub_status != PLX_OK) {
+        (void)fprintf(stderr, "plx_pub failed: %d\n", pub_status); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    printf("published %zu bytes\n", sizeof(payload));
+    (void)printf("published %zu bytes\n", sizeof(payload)); /* 输出失败不影响流程。 */
+
+cleanup:
     plx_close(ctx);
-    return 0;
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
 ### 5.2 `subscriber.c`
 
 ```c
+/*
+ * 文件：subscriber.c
+ * 日期：2026-11-12
+ * 功能：最小订阅端，订阅 demo.basic 并校验收到的 hello。
+ * 历史：2026-11-12 创建，按项目编码规范编写。
+ */
 #include <plexus/plexus.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
-struct state {
-    int done;
-};
+/* 示例回调与主流程共享的接收状态。 */
+typedef struct demo_state_s {
+    bool done;  /* 已收到一条消息。 */
+    bool valid; /* 消息 topic 与 payload 均符合预期。 */
+} demo_state_t;
 
+/*
+ * 功能：校验收到的消息，并记录接收结果。
+ * 入参 message：本次收到的消息，可能为空。
+ * 入参 user_data：指向 demo_state_t 的接收状态，不得为空。
+ * 返回值：无。
+ * 备注：回调在 plx_poll 调用线程中执行，message 仅在本次回调内有效。
+ */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
-    struct state *state = user_data;
+    demo_state_t *state = NULL;
+    const char *expected = "hello";
+    const uint8_t *data = NULL;
+    size_t expected_len = 5u;
+    int compare_status = 0;
 
-    state->done = 1;
-    printf("recv topic=%s len=%zu\n", message->topic, message->len);
-    if (message->len > 0u) {
-        printf("data=%.*s\n", (int)message->len,
-               (const char *)message->data);
+    if (user_data == NULL) {
+        goto out;
     }
+    state = (demo_state_t *)user_data;
+    state->done = true;
+
+    if ((message == NULL) || (message->topic == NULL)) {
+        state->valid = false;
+        goto out;
+    }
+
+    (void)printf("recv topic=%s len=%zu\n", message->topic, message->len); /* 输出失败不影响流程。 */
+    if (message->len != expected_len) {
+        state->valid = false;
+        goto out;
+    }
+    if (message->data == NULL) {
+        state->valid = false;
+        goto out;
+    }
+
+    data = (const uint8_t *)message->data;
+    compare_status = memcmp(data, expected, expected_len);
+    if (compare_status != 0) {
+        state->valid = false;
+        goto out;
+    }
+
+    state->valid = true;
+    (void)printf("data=%.*s\n", (int)expected_len, expected); /* 输出失败不影响流程。 */
+
+out:
+    return;
 }
 
+/*
+ * 功能：订阅 demo.basic，轮询接收一条 hello 消息并校验内容。
+ * 入参：无。
+ * 返回值：0 表示收到且校验通过；1 表示创建、订阅、轮询或校验失败。
+ * 备注：plx_poll 超时为 3 s；plx_close 会自动退订。
+ */
 int main(void)
 {
-    struct state state = {0};
-    plx_ctx_t *ctx = plx_open(NULL);
-    plx_sub_id_t id;
-    int failed = 0;
+    demo_state_t state;
+    plx_ctx_t *ctx = NULL;
+    plx_sub_id_t sub_id = 0;
+    int poll_status = PLX_OK;
+    int unsubscribe_status = PLX_OK;
+    int exit_status = 0;
+    bool subscribed = false;
 
+    (void)memset(&state, 0, sizeof(state)); /* 返回值仅为目标地址，无需检查。 */
+
+    ctx = plx_open(NULL);
     if (ctx == NULL) {
-        fprintf(stderr, "plx_open failed\n");
-        return 1;
+        (void)fprintf(stderr, "plx_open failed\n"); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
 
-    id = plx_subscribe(ctx, "demo.basic", demo_handle_message, &state);
-    if (id < 0) {
-        fprintf(stderr, "plx_subscribe failed: %d\n", id);
-        plx_close(ctx);
-        return 1;
+    sub_id = plx_subscribe(ctx, "demo.basic", demo_handle_message, &state);
+    if (sub_id < 0) {
+        (void)fprintf(stderr, "plx_subscribe failed: %d\n", sub_id); /* 输出失败不影响流程。 */
+        exit_status = 1;
+        goto cleanup;
     }
-
-    printf("subscribed\n");
+    subscribed = true;
+    (void)printf("subscribed\n"); /* 输出失败不影响流程。 */
 
     while (!state.done) {
-        int poll_status = plx_poll(ctx, 3000);
-
+        poll_status = plx_poll(ctx, 3000);
         if (poll_status < 0) {
-            fprintf(stderr, "plx_poll failed: %d\n", poll_status);
-            failed = 1;
+            (void)fprintf(stderr, "plx_poll failed: %d\n", poll_status); /* 输出失败不影响流程。 */
+            exit_status = 1;
             break;
         }
         if (poll_status == 0) {
-            fprintf(stderr, "plx_poll timeout\n");
-            failed = 1;
+            (void)fprintf(stderr, "plx_poll timeout\n"); /* 输出失败不影响流程。 */
+            exit_status = 1;
             break;
         }
     }
 
-    if (plx_unsubscribe(ctx, id) != PLX_OK) {
-        fprintf(stderr, "plx_unsubscribe failed\n");
-        failed = 1;
+    if (!state.done || !state.valid) {
+        exit_status = 1;
+    }
+
+cleanup:
+    if (subscribed) {
+        unsubscribe_status = plx_unsubscribe(ctx, sub_id);
+        if (unsubscribe_status != PLX_OK) {
+            (void)fprintf(stderr, "plx_unsubscribe failed: %d\n",
+                           unsubscribe_status); /* 输出失败不影响流程。 */
+            exit_status = 1;
+        }
     }
     plx_close(ctx);
-    return failed || !state.done ? 1 : 0;
+    ctx = NULL;
+    return exit_status;
 }
 ```
 
