@@ -44,6 +44,7 @@ enum {
     PLX_ERR_NOTFOUND = -5,
     PLX_ERR_LIMIT = -7,
     PLX_ERR_PROTO = -9,
+    PLX_ERR_AGAIN = -11,
     PLX_ERR_IO = -12
 };
 
@@ -69,8 +70,10 @@ void plx_close(plx_ctx_t *plx);
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
  * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
- * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码。
- * 备注：没有订阅者时仍返回 PLX_OK；调用阻塞至发送路径完成，不保存消息副本。
+ * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码；
+ *         至少一个端点队列已满返回 PLX_ERR_AGAIN，调用方可稍后重试。
+ * 备注：没有订阅者时仍返回 PLX_OK；发送路径不阻塞等待接收队列腾空，
+ *       不保存消息副本；部分端点已发送时的重试由调用方按业务语义决定。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
@@ -97,11 +100,12 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 
 /*
- * 功能：等待并同步处理一个本机订阅事件。
+ * 功能：等待并同步处理本机订阅事件。
  * 入参 plx：上下文，不得为空且必须已有订阅。
  * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
- * 返回值：处理到事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
- * 备注：一次调用最多处理一个事件，回调在调用线程内同步执行。
+ * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
+ * 备注：事件就绪后会继续把接收队列取干（单次调用上限为内部批量常量），
+ *       回调在调用线程内逐条同步执行。
  */
 int plx_poll(plx_ctx_t *plx, int timeout_ms);
 

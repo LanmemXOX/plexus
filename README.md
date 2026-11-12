@@ -8,7 +8,7 @@ Plexus 是一个 Linux C11 通信中间件项目。当前仓库实现的是**最
 
 - `procTX` 是发布端，`procRX` 是订阅端，二者通过 lib 直接通信。
 - lib 提供 `epoll`（默认）和原生 Linux `io_uring` 两种可选后端，都在调用 `plx_poll` 的线程中同步执行订阅回调。
-- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。发布端按目录元数据缓存已发现的端点，订阅变化时自动重建。
+- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。发布端按 topic 目录动态缓存已发现的端点，并用 inotify 监听目录变化；缓存命中时热路径不查目录，订阅增删会触发重建。
 - topic 只做普通字符串完全相等匹配，不支持通配符、前缀或正则。
 - 数据按原始字节发送；topic 最长 64 字节，payload 最长 4096 字节。
 - 暂不实现共享内存、跨节点、业务域、QoS、持久化、消息借用和正式状态面。
@@ -88,7 +88,7 @@ make debug CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"
 
 也可以直接修改 `src/lib/backend_config.h` 中的 `PLX_BACKEND` 默认值；头文件依赖会触发重编译。通过命令行覆盖宏时必须先 `make clean`，因为 Make 不会自动跟踪编译参数变化。两种后端都生成并直接覆盖同一组 `build/lib/` 和 `build/bin/` 产物。
 
-`io_uring` 后端使用原始 Linux 系统调用和内核 UAPI 头文件，要求内核提供 `SENDMSG/RECVMSG/LINK_TIMEOUT`（SENDMSG/RECVMSG 自 Linux 5.3 起提供，LINK_TIMEOUT 自 Linux 5.5 起提供，因此本实现最低需要 5.5），建议使用受维护的 6.x LTS。内核还必须启用 `CONFIG_IO_URING`，且不能被 `io_uring_disabled` 或 seccomp 禁止。`plx_pub` 在两个后端中都保持阻塞语义：io_uring 会等待发送 CQE 后才返回。发生无法安全回收请求的异常时，后端会关闭 ring、取消请求并失效该上下文；此时应重新调用 `plx_open`。
+`io_uring` 后端使用原始 Linux 系统调用和内核 UAPI 头文件，要求内核提供 `SENDMSG/RECVMSG/LINK_TIMEOUT`（SENDMSG/RECVMSG 自 Linux 5.3 起提供，LINK_TIMEOUT 自 Linux 5.5 起提供，因此本实现最低需要 5.5），建议使用受维护的 6.x LTS。内核还必须启用 `CONFIG_IO_URING`，且不能被 `io_uring_disabled` 或 seccomp 禁止。发送 socket 为非阻塞；`plx_pub` 在至少一个订阅端点队列满时返回 `PLX_ERR_AGAIN`（io_uring 仍会等待发送 CQE 后才返回）。发生无法安全回收请求的异常时，后端会关闭 ring、取消请求并失效该上下文；此时应重新调用 `plx_open`。
 
 ## 运行 demo
 

@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -89,9 +90,39 @@ out:
     return result;
 }
 
-/* 构造并校验 topic 目录；create=false 时只探测，不创建目录。 */
+/* 由 topic 直接构造目录路径，不触碰文件系统，供发布热路径使用。 */
+static int plx_build_topic_path(const char *topic, char *path, size_t path_size)
+{
+    int written = 0;
+    int result = PLX_OK;
+
+    written = snprintf(path, path_size, "/tmp/plx-%lu/%016" PRIx64,
+                       (unsigned long)getuid(), plx_topic_hash(topic));
+    if (written < 0 || (size_t)written >= path_size) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+
+out:
+    return result;
+}
+
+/*
+ * 功能：构造并校验 topic 目录；create=false 时只探测，不创建目录。
+ * 入参 topic：已通过长度校验的 topic。
+ * 入参 path：输出的 topic 目录路径缓冲区。
+ * 入参 path_size：路径缓冲区容量。
+ * 入参 create：true 创建目录，false 仅探测。
+ * 入参 runtime_ready：运行时根目录校验标记，非空时用于跨调用复用校验结果。
+ * 入参 dir_info：目录元数据快照输出，可为空。
+ * 入参 dir_exists：目录是否存在输出，可为空。
+ * 返回值：成功返回 PLX_OK；路径或权限异常返回 PLX_ERR_IO。
+ * 备注：运行时根目录在进程生命周期内身份稳定，首次校验成功后不再重复 lstat，
+ *       把发布热路径上的目录探测从两次系统调用降到一次。
+ */
 static int plx_prepare_topic_dir(const char *topic, char *path,
                                  size_t path_size, bool create,
+                                 bool *runtime_ready,
                                  struct stat *dir_info, bool *dir_exists)
 {
     char runtime_dir[64];
@@ -100,14 +131,19 @@ static int plx_prepare_topic_dir(const char *topic, char *path,
     int rv = 0;
     int result = PLX_OK;
     bool exists = false;
+    bool ready = false;
 
     (void)memset(runtime_dir, 0, sizeof(runtime_dir)); /* 返回值仅为目标地址，无需处理。 */
     (void)memset(&info, 0, sizeof(info)); /* 返回值仅为目标地址，无需处理。 */
+    if (runtime_ready != NULL) {
+        ready = *runtime_ready;
+    }
     if (create) {
         result = plx_prepare_runtime_dir(runtime_dir, sizeof(runtime_dir));
         if (result != PLX_OK) {
             goto out;
         }
+        ready = true;
     } else {
         written = snprintf(runtime_dir, sizeof(runtime_dir), "/tmp/plx-%lu",
                            (unsigned long)getuid());
@@ -115,18 +151,21 @@ static int plx_prepare_topic_dir(const char *topic, char *path,
             result = PLX_ERR_IO;
             goto out;
         }
-        rv = lstat(runtime_dir, &info);
-        if (rv < 0) {
-            if (errno == ENOENT) {
+        if (!ready) {
+            rv = lstat(runtime_dir, &info);
+            if (rv < 0) {
+                if (errno == ENOENT) {
+                    goto out;
+                }
+                result = PLX_ERR_IO;
                 goto out;
             }
-            result = PLX_ERR_IO;
-            goto out;
-        }
-        if (!S_ISDIR(info.st_mode) || info.st_uid != getuid() ||
-            (info.st_mode & 077) != 0) {
-            result = PLX_ERR_IO;
-            goto out;
+            if (!S_ISDIR(info.st_mode) || info.st_uid != getuid() ||
+                (info.st_mode & 077) != 0) {
+                result = PLX_ERR_IO;
+                goto out;
+            }
+            ready = true;
         }
     }
 
@@ -161,6 +200,9 @@ static int plx_prepare_topic_dir(const char *topic, char *path,
     exists = true;
 
 out:
+    if (runtime_ready != NULL && ready) {
+        *runtime_ready = true;
+    }
     if (dir_exists != NULL) {
         *dir_exists = exists;
     }
@@ -187,6 +229,13 @@ static int plx_ensure_socket(plx_ctx_t *plx)
         goto out;
     }
     rv = fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (rv < 0) {
+        (void)close(fd); /* 设置失败，关闭尚未交给上下文持有的 socket。 */
+        fd = -1;
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    rv = fcntl(fd, F_SETFL, O_NONBLOCK);
     if (rv < 0) {
         (void)close(fd); /* 设置失败，关闭尚未交给上下文持有的 socket。 */
         fd = -1;
@@ -228,16 +277,254 @@ out:
     return result;
 }
 
-/* 释放端点缓存并清空目录快照，使下一次发布重新扫描目录。 */
+/* 移除缓存槽对应的 inotify 监听；监听已失效时忽略错误。 */
+static void plx_cache_watch_remove(plx_ctx_t *plx,
+                                   struct plx_cache_slot_s *slot)
+{
+    int rv = 0;
+
+    if (slot->watch_active && plx->inotify_fd >= 0) {
+        rv = inotify_rm_watch(plx->inotify_fd, slot->watch_fd);
+        if (rv < 0 && errno != EINVAL && errno != EBADF) {
+            /* 监听句柄通常已经随目录删除而失效，这里只需继续清理。 */
+        }
+    }
+    slot->watch_fd = -1;
+    slot->watch_active = false;
+}
+
+/* 释放单个缓存槽的端点列表，并移除目录监听。 */
+static void plx_cache_slot_clear(plx_ctx_t *plx,
+                                 struct plx_cache_slot_s *slot)
+{
+    plx_cache_watch_remove(plx, slot);
+    free(slot->list.items);
+    (void)memset(slot, 0, sizeof(*slot)); /* 返回值仅为目标地址，无需处理。 */
+    slot->watch_fd = -1;
+}
+
+/* 释放全部端点缓存槽并关闭 inotify 句柄，使下一次发布重新扫描目录。 */
 static void plx_cache_reset(plx_ctx_t *plx)
 {
-    free(plx->cache.items);
-    plx->cache.items = NULL;
-    plx->cache.count = 0u;
-    plx->cache.capacity = 0u;
-    plx->cache_valid = false;
-    (void)memset(plx->cache_dir, 0, sizeof(plx->cache_dir)); /* 返回值仅为目标地址，无需处理。 */
-    (void)memset(&plx->cache_info, 0, sizeof(plx->cache_info)); /* 返回值仅为目标地址，无需处理。 */
+    size_t index = 0u;
+
+    if (plx->cache != NULL) {
+        for (index = 0u; index < plx->cache_capacity; index++) {
+            plx_cache_slot_clear(plx, &plx->cache[index]);
+        }
+        free(plx->cache);
+        plx->cache = NULL;
+    }
+    plx->cache_capacity = 0u;
+    plx->cache_clock = 0u;
+    if (plx->inotify_fd >= 0) {
+        (void)close(plx->inotify_fd); /* 关闭监听句柄会释放其全部 watch。 */
+        plx->inotify_fd = -1;
+    }
+}
+
+/* 判断目录元数据快照是否与缓存记录一致，一致时可跳过目录重扫。 */
+static bool plx_cache_match(const struct stat *cached, const struct stat *current)
+{
+    return cached->st_dev == current->st_dev &&
+           cached->st_ino == current->st_ino &&
+           cached->st_size == current->st_size &&
+           cached->st_mtim.tv_sec == current->st_mtim.tv_sec &&
+           cached->st_mtim.tv_nsec == current->st_mtim.tv_nsec &&
+           cached->st_ctim.tv_sec == current->st_ctim.tv_sec &&
+           cached->st_ctim.tv_nsec == current->st_ctim.tv_nsec;
+}
+
+/* 创建非阻塞 inotify 句柄；失败时缓存仍可用，但后续需回退到目录元数据检查。 */
+static int plx_cache_watch_init(plx_ctx_t *plx)
+{
+    int fd = -1;
+    int result = PLX_OK;
+
+    if (plx->inotify_fd >= 0) {
+        goto out;
+    }
+    fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    plx->inotify_fd = fd;
+
+out:
+    return result;
+}
+
+/* 为 topic 目录添加变更监听；监听失败只关闭该槽的 watch，不影响发布。 */
+static void plx_cache_watch_add(plx_ctx_t *plx,
+                                struct plx_cache_slot_s *slot,
+                                const char *topic_dir)
+{
+    int watch_fd = -1;
+    int result = PLX_OK;
+
+    if (slot->watch_active) {
+        goto out;
+    }
+    result = plx_cache_watch_init(plx);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    watch_fd = inotify_add_watch(plx->inotify_fd, topic_dir,
+                                 IN_CREATE | IN_DELETE | IN_MOVED_FROM |
+                                 IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF |
+                                 IN_MOVE_SELF);
+    if (watch_fd < 0) {
+        goto out;
+    }
+    slot->watch_fd = watch_fd;
+    slot->watch_active = true;
+
+out:
+    return;
+}
+
+/* 清空全部缓存槽，用于 inotify 事件队列溢出等无法精确定位的异常。 */
+static void plx_cache_invalidate_all(plx_ctx_t *plx)
+{
+    size_t index = 0u;
+
+    for (index = 0u; index < plx->cache_capacity; index++) {
+        plx_cache_slot_clear(plx, &plx->cache[index]);
+    }
+}
+
+/*
+ * 功能：读取 inotify 事件并清空受影响的缓存槽。
+ * 入参 plx：持有缓存与监听句柄的上下文。
+ * 入参 watched_fd：正在重建的槽位 watch；-1 表示不追踪单个槽。
+ * 出参 watched_changed：正在重建的槽位收到变更时写回 true。
+ * 返回值：至少一个事件导致缓存失效返回 true。
+ * 备注：事件在扫描目录前读取一次、扫描后再读一次，避免扫描窗口内漏掉变化。
+ */
+static bool plx_cache_drain_events(plx_ctx_t *plx, int watched_fd,
+                                   bool *watched_changed)
+{
+    union {
+        char buffer[4096];
+        struct inotify_event align;
+    } events;
+    const struct inotify_event *event = NULL;
+    ssize_t length = 0;
+    size_t offset = 0u;
+    size_t index = 0u;
+    bool changed = false;
+    bool overflow = false;
+
+    (void)memset(&events, 0, sizeof(events)); /* 返回值仅为目标地址，无需处理。 */
+    if (plx->inotify_fd < 0) {
+        goto out;
+    }
+
+    for (;;) {
+        length = read(plx->inotify_fd, events.buffer, sizeof(events.buffer));
+        if (length < 0) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                overflow = true;
+            }
+            break;
+        }
+        if (length == 0) {
+            break;
+        }
+
+        for (offset = 0u; offset < (size_t)length;
+             offset += sizeof(*event) + event->len) {
+            event = (const struct inotify_event *)(events.buffer + offset);
+            if ((event->mask & IN_Q_OVERFLOW) != 0) {
+                overflow = true;
+                break;
+            }
+            for (index = 0u; index < plx->cache_capacity; index++) {
+                if (!plx->cache[index].watch_active ||
+                    plx->cache[index].watch_fd != event->wd) {
+                    continue;
+                }
+                if (event->wd == watched_fd && watched_changed != NULL) {
+                    *watched_changed = true;
+                }
+                plx_cache_slot_clear(plx, &plx->cache[index]);
+                changed = true;
+            }
+        }
+        if (overflow) {
+            break;
+        }
+    }
+
+    if (overflow) {
+        plx_cache_invalidate_all(plx);
+        if (watched_changed != NULL) {
+            *watched_changed = true;
+        }
+        changed = true;
+    }
+
+out:
+    return changed;
+}
+
+/* 查找与 topic 目录精确匹配的缓存槽；未缓存时返回 NULL。 */
+static struct plx_cache_slot_s *plx_cache_find(plx_ctx_t *plx,
+                                               const char *topic_dir)
+{
+    struct plx_cache_slot_s *slot = NULL;
+    size_t index = 0u;
+
+    for (index = 0u; index < plx->cache_capacity; index++) {
+        if (plx->cache[index].valid &&
+            strcmp(plx->cache[index].dir, topic_dir) == 0) {
+            slot = &plx->cache[index];
+            break;
+        }
+    }
+    return slot;
+}
+
+/*
+ * 功能：选取可写入的缓存槽；优先复用空闲槽，全部占用时按需扩容。
+ * 入参 plx：持有动态缓存数组的上下文。
+ * 返回值：可用槽位；内存不足返回 NULL。
+ * 备注：不再淘汰旧 topic，单个上下文可缓存任意多个 topic，避免高基数场景反复重扫。
+ */
+static struct plx_cache_slot_s *plx_cache_select(plx_ctx_t *plx)
+{
+    struct plx_cache_slot_s *grown = NULL;
+    struct plx_cache_slot_s *victim = NULL;
+    size_t old_capacity = plx->cache_capacity;
+    size_t new_capacity = 0u;
+    size_t index = 0u;
+
+    for (index = 0u; index < old_capacity; index++) {
+        if (!plx->cache[index].valid) {
+            victim = &plx->cache[index];
+            goto out;
+        }
+    }
+
+    new_capacity = old_capacity == 0u ? PLX_CACHE_INITIAL_SLOTS
+                                      : old_capacity * 2u;
+    if (new_capacity <= old_capacity ||
+        new_capacity > SIZE_MAX / sizeof(*grown)) {
+        goto out;
+    }
+    grown = realloc(plx->cache, new_capacity * sizeof(*grown));
+    if (grown == NULL) {
+        goto out;
+    }
+    (void)memset(grown + old_capacity, 0,
+                 (new_capacity - old_capacity) * sizeof(*grown)); /* 初始化新增槽。 */
+    plx->cache = grown;
+    plx->cache_capacity = new_capacity;
+    victim = &plx->cache[old_capacity];
+
+out:
+    return victim;
 }
 
 /* 向临时列表追加一个端点地址，容量不足时按倍数扩容。 */
@@ -276,22 +563,40 @@ out:
     return result;
 }
 
-/* 扫描 topic 目录并把端点列表整体替换进缓存；目录消失时清空缓存。 */
-static int plx_cache_rebuild(plx_ctx_t *plx, const char *topic_dir,
-                             const struct stat *dir_info)
+/*
+ * 功能：扫描 topic 目录并把端点列表整体替换进指定缓存槽。
+ * 入参 plx：持有 inotify 句柄和缓存数组的上下文。
+ * 入参 slot：目标缓存槽，函数接管其原有列表的释放。
+ * 入参 topic_dir：topic 目录路径。
+ * 入参 dir_info：本次目录元数据快照，供监听不可用时回退判定。
+ * 入参 stamp：本次写入的使用序号，供统计记录。
+ * 返回值：成功或目录已消失返回 PLX_OK；扫描失败返回 PLX_ERR_IO 或 PLX_ERR_NOMEM。
+ * 备注：先登记监听再扫描，扫描后补读事件，避免扫描窗口内新增/删除订阅者被漏掉。
+ */
+static int plx_cache_rebuild(plx_ctx_t *plx, struct plx_cache_slot_s *slot,
+                             const char *topic_dir,
+                             const struct stat *dir_info, uint64_t stamp)
 {
     DIR *dir = NULL;
     struct dirent *entry = NULL;
     struct plx_endpoint_list_s fresh;
+    bool watched_changed = false;
+    int watched_fd = -1;
     int saved_errno = 0;
     int rv = 0;
     int result = PLX_OK;
 
     (void)memset(&fresh, 0, sizeof(fresh)); /* 返回值仅为目标地址，无需处理。 */
+    plx_cache_drain_events(plx, -1, NULL);
+    plx_cache_watch_add(plx, slot, topic_dir);
+    if (slot->watch_active) {
+        watched_fd = slot->watch_fd;
+    }
+
     dir = opendir(topic_dir);
     if (dir == NULL) {
         if (errno == ENOENT) {
-            plx_cache_reset(plx);
+            plx_cache_slot_clear(plx, slot);
             goto out;
         }
         result = PLX_ERR_IO;
@@ -324,15 +629,25 @@ dir_cleanup:
     if (result != PLX_OK) {
         free(fresh.items);
         fresh.items = NULL;
+        plx_cache_slot_clear(plx, slot);
         goto out;
     }
 
-    free(plx->cache.items);
-    plx->cache = fresh;
-    (void)memset(plx->cache_dir, 0, sizeof(plx->cache_dir)); /* 返回值仅为目标地址，无需处理。 */
-    (void)snprintf(plx->cache_dir, sizeof(plx->cache_dir), "%s", topic_dir);
-    plx->cache_info = *dir_info;
-    plx->cache_valid = true;
+    if (watched_fd >= 0) {
+        plx_cache_drain_events(plx, watched_fd, &watched_changed);
+        if (watched_changed) {
+            free(fresh.items);
+            fresh.items = NULL;
+            goto out;
+        }
+    }
+
+    free(slot->list.items);
+    slot->list = fresh;
+    (void)snprintf(slot->dir, sizeof(slot->dir), "%s", topic_dir);
+    slot->info = *dir_info;
+    slot->valid = true;
+    slot->last_used = stamp;
 
 out:
     return result;
@@ -425,6 +740,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
         goto out;
     }
     plx->fd = -1;
+    plx->inotify_fd = -1;
 
     result = plx_backend_init(plx);
     if (result != PLX_OK) {
@@ -489,6 +805,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
     char topic_dir[160];
     uint8_t frame[PLX_FRAME_SIZE];
     struct stat dir_info;
+    struct plx_cache_slot_s *slot = NULL;
     size_t topic_len = 0;
     size_t index = 0u;
     bool dir_exists = false;
@@ -517,13 +834,59 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
     if (result != PLX_OK) {
         goto out;
     }
-    result = plx_prepare_topic_dir(topic, topic_dir, sizeof(topic_dir), false,
-                                   &dir_info, &dir_exists);
+    result = plx_build_topic_path(topic, topic_dir, sizeof(topic_dir));
     if (result != PLX_OK) {
         goto out;
     }
-    if (!dir_exists) {
-        plx_cache_reset(plx);
+
+    /* 监听可用时直接查缓存，不再对 topic 目录执行 lstat。 */
+    (void)plx_cache_drain_events(plx, -1, NULL);
+    slot = plx_cache_find(plx, topic_dir);
+    if (slot != NULL && slot->watch_active) {
+        cache_hit = true;
+    }
+
+    if (!cache_hit) {
+        result = plx_prepare_topic_dir(topic, topic_dir, sizeof(topic_dir),
+                                       false, &plx->runtime_ready, &dir_info,
+                                       &dir_exists);
+        if (result != PLX_OK) {
+            goto out;
+        }
+        if (!dir_exists) {
+            slot = plx_cache_find(plx, topic_dir);
+            if (slot != NULL) {
+                plx_cache_slot_clear(plx, slot);
+            }
+            result = PLX_OK;
+            goto out;
+        }
+
+        slot = plx_cache_find(plx, topic_dir);
+        if (slot != NULL) {
+            if (slot->watch_active) {
+                cache_hit = true;
+            } else {
+                cache_hit = plx_cache_match(&slot->info, &dir_info);
+            }
+        }
+        if (!cache_hit) {
+            slot = plx_cache_select(plx);
+            if (slot == NULL) {
+                result = PLX_ERR_NOMEM;
+                goto out;
+            }
+            plx->cache_clock++;
+            result = plx_cache_rebuild(plx, slot, topic_dir, &dir_info,
+                                       plx->cache_clock);
+            if (result != PLX_OK) {
+                goto out;
+            }
+        }
+    }
+
+    if (slot == NULL || !slot->valid) {
+        result = PLX_OK;
         goto out;
     }
 
@@ -533,31 +896,12 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
     if (len > 0u) {
         (void)memcpy(frame + 1u + topic_len, data, len); /* 返回值仅为目标地址，无需处理。 */
     }
-
-    /* 目录元数据未变时直接复用上次扫描到的端点，跳过 opendir/readdir。 */
-    if (plx->cache_valid) {
-        cache_hit = strcmp(plx->cache_dir, topic_dir) == 0 &&
-                    plx->cache_info.st_dev == dir_info.st_dev &&
-                    plx->cache_info.st_ino == dir_info.st_ino &&
-                    plx->cache_info.st_size == dir_info.st_size &&
-                    plx->cache_info.st_mtim.tv_sec == dir_info.st_mtim.tv_sec &&
-                    plx->cache_info.st_mtim.tv_nsec == dir_info.st_mtim.tv_nsec &&
-                    plx->cache_info.st_ctim.tv_sec == dir_info.st_ctim.tv_sec &&
-                    plx->cache_info.st_ctim.tv_nsec == dir_info.st_ctim.tv_nsec;
-    }
-    if (!cache_hit) {
-        result = plx_cache_rebuild(plx, topic_dir, &dir_info);
-        if (result != PLX_OK) {
-            goto out;
-        }
-        if (!plx->cache_valid) {
-            goto out;
-        }
-    }
+    plx->cache_clock++;
+    slot->last_used = plx->cache_clock;
 
     /* 逐端点发送；保留首个错误，后端失效时提前结束。 */
-    while (index < plx->cache.count) {
-        send_status = plx_backend_send(plx, &plx->cache.items[index], frame,
+    while (index < slot->list.count) {
+        send_status = plx_backend_send(plx, &slot->list.items[index], frame,
                                        1u + topic_len + len);
         if (send_status != PLX_OK) {
             if (result == PLX_OK) {
@@ -608,7 +952,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
         goto out;
     }
     result = plx_prepare_topic_dir(pattern, topic_dir, sizeof(topic_dir), true,
-                                   NULL, NULL);
+                                   &plx->runtime_ready, NULL, NULL);
     if (result != PLX_OK) {
         goto out;
     }

@@ -26,24 +26,46 @@
 #define PLX_FRAME_SIZE (1u + (PLX_MAX_TOPIC + PLX_MAX_PAYLOAD))
 #define PLX_ENDPOINT_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
 
+/* 端点缓存初始槽位数：按需扩容，单个上下文可缓存任意多个 topic 的端点名单。 */
+#define PLX_CACHE_INITIAL_SLOTS 8u
+
+/* 单次 plx_poll 最多取走的数据报数，避免突发流量下反复回到事件等待。 */
+#define PLX_POLL_BATCH 32u
+
 struct plx_endpoint_list_s {
     struct sockaddr_un *items;
     size_t count;
     size_t capacity;
 };
 
+/*
+ * 单个 topic 的端点发现缓存。
+ * dir/info 记录目录身份与元数据快照；watch_fd 为该目录的 inotify 监听句柄。
+ * 监听有效时无需在发布热路径重复 stat；收到目录事件后清空槽位并重新扫描。
+ */
+struct plx_cache_slot_s {
+    char dir[160];
+    struct stat info;
+    struct plx_endpoint_list_s list;
+    int watch_fd;
+    bool valid;
+    bool watch_active;
+    uint64_t last_used;
+};
+
 struct plx_ctx_s {
     int fd;
+    int inotify_fd;
     void *backend_state;
     bool subscribed;
+    bool runtime_ready;
     char topic[PLX_MAX_TOPIC + 1u];
     char endpoint[PLX_ENDPOINT_MAX];
     plx_cb_t callback;
     void *user_data;
-    char cache_dir[160];
-    struct stat cache_info;
-    struct plx_endpoint_list_s cache;
-    bool cache_valid;
+    struct plx_cache_slot_s *cache;
+    size_t cache_capacity;
+    uint64_t cache_clock;
 };
 
 /*

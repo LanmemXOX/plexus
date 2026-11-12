@@ -5,6 +5,8 @@
  *   2026-11-11 从公共实现拆分为默认可选后端，保持阻塞发布语义。
  */
 
+#define _GNU_SOURCE 1
+
 #include "internal.h"
 
 #if PLX_BACKEND == PLX_BACKEND_EPOLL
@@ -230,13 +232,14 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
 }
 
 /*
- * 功能：使用阻塞 sendto 向一个本机端点发送完整数据报。
+ * 功能：使用非阻塞 sendto 向一个本机端点发送完整数据报。
  * 入参 plx：已持有有效 socket 的上下文。
  * 入参 address：目标 AF_UNIX 端点地址。
  * 入参 frame：完整发送帧。
  * 入参 frame_len：发送帧长度。
- * 返回值：成功或端点已消失返回 PLX_OK；其他发送失败返回 PLX_ERR_IO。
- * 备注：EINTR 自动重试，返回时不保留调用方缓冲区引用。
+ * 返回值：成功或端点已消失返回 PLX_OK；接收队列已满返回 PLX_ERR_AGAIN；
+ *         其他发送失败返回 PLX_ERR_IO。
+ * 备注：EINTR 自动重试；不等待接收端腾空队列，背压由调用方处理。
  */
 int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
                      const uint8_t *frame, size_t frame_len)
@@ -246,13 +249,15 @@ int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
     int result = PLX_OK;
 
     do {
-        sent = sendto(plx->fd, frame, frame_len, MSG_NOSIGNAL,
+        sent = sendto(plx->fd, frame, frame_len, MSG_NOSIGNAL | MSG_DONTWAIT,
                       (const struct sockaddr *)address, sizeof(*address));
     } while (sent < 0 && errno == EINTR);
 
     if (sent < 0) {
         saved_errno = errno;
-        if (saved_errno != ENOENT && saved_errno != ECONNREFUSED) {
+        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+            result = PLX_ERR_AGAIN;
+        } else if (saved_errno != ENOENT && saved_errno != ECONNREFUSED) {
             result = PLX_ERR_IO;
         }
         goto out;
@@ -266,27 +271,44 @@ out:
 }
 
 /*
- * 功能：等待一个 epoll 可读事件，接收数据报并同步执行回调。
+ * 功能：等待一个 epoll 可读事件，批量接收数据报并同步执行回调。
  * 入参 plx：已完成公共参数和订阅状态检查的上下文。
  * 入参 timeout_ms：大于 0 为有限等待，0 为立即检查，-1 为持续等待。
- * 返回值：处理一个事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数。
- * 备注：有限等待使用单调时钟截止点，EINTR 不会重新计满超时。
+ * 返回值：处理一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数。
+ * 备注：就绪后用 recvmmsg 一次收取多个数据报，直到 EAGAIN；单次调用最多处理
+ *       PLX_POLL_BATCH 个数据报，减少突发流量下的 recv/epoll 唤醒次数。
  */
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
     plx_epoll_state_t *state = plx->backend_state;
     struct epoll_event event;
     struct timespec deadline;
-    uint8_t frame[PLX_FRAME_SIZE];
+    struct mmsghdr messages[8];
+    struct iovec iovs[8];
+    uint8_t frames[8][PLX_FRAME_SIZE];
     bool has_deadline = timeout_ms > 0;
+    bool drained = false;
     int remaining_ms = timeout_ms;
     int ready = -1;
     ssize_t received = -1;
+    uint32_t handled = 0u;
+    unsigned int message_count = 0u;
+    unsigned int message_index = 0u;
+    unsigned int buffer_index = 0u;
+    int handle_status = PLX_OK;
     int result = PLX_OK;
 
     (void)memset(&event, 0, sizeof(event)); /* 返回值仅为目标地址，无需处理。 */
     (void)memset(&deadline, 0, sizeof(deadline)); /* 返回值仅为目标地址，无需处理。 */
-    (void)memset(frame, 0, sizeof(frame)); /* 返回值仅为目标地址，无需处理。 */
+    (void)memset(messages, 0, sizeof(messages)); /* 返回值仅为目标地址，无需处理。 */
+    (void)memset(iovs, 0, sizeof(iovs)); /* 返回值仅为目标地址，无需处理。 */
+    (void)memset(frames, 0, sizeof(frames)); /* 返回值仅为目标地址，无需处理。 */
+    for (buffer_index = 0u; buffer_index < 8u; buffer_index++) {
+        iovs[buffer_index].iov_base = frames[buffer_index];
+        iovs[buffer_index].iov_len = sizeof(frames[buffer_index]);
+        messages[buffer_index].msg_hdr.msg_iov = &iovs[buffer_index];
+        messages[buffer_index].msg_hdr.msg_iovlen = 1u;
+    }
     if (has_deadline) {
         result = plx_epoll_set_deadline(&deadline, timeout_ms);
         if (result != PLX_OK) {
@@ -302,7 +324,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
         if (ready == 0) {
-            result = 0;
+            result = handled > 0u ? 1 : 0;
             goto out;
         }
         if ((event.events & (EPOLLERR | EPOLLHUP)) != 0u) {
@@ -314,17 +336,51 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
 
-        do {
-            received = recv(plx->fd, frame, sizeof(frame),
-                            MSG_DONTWAIT | MSG_TRUNC);
-        } while (received < 0 && errno == EINTR);
-        if (received >= 0) {
-            break;
+        /* 把 socket 接收队列取干，减少每包一次事件等待与线程唤醒。 */
+        drained = false;
+        while (handled < PLX_POLL_BATCH) {
+            do {
+                received = recvmmsg(plx->fd, messages, 8u,
+                                    MSG_DONTWAIT | MSG_TRUNC, NULL);
+            } while (received < 0 && errno == EINTR);
+            if (received < 0) {
+                drained = (errno == EAGAIN || errno == EWOULDBLOCK);
+                break;
+            }
+            message_count = (unsigned int)received;
+            if (message_count == 0u) {
+                drained = true;
+                break;
+            }
+            for (message_index = 0u; message_index < message_count;
+                 message_index++) {
+                handle_status = plx_internal_handle_frame(
+                    plx, frames[message_index],
+                    (size_t)messages[message_index].msg_len);
+                if (handle_status < 0) {
+                    result = handle_status;
+                    goto out;
+                }
+                handled++;
+                if (handled >= PLX_POLL_BATCH) {
+                    break;
+                }
+            }
         }
-        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (handled >= PLX_POLL_BATCH) {
+            result = 1;
+            goto out;
+        }
+        if (!drained) {
             result = PLX_ERR_IO;
             goto out;
         }
+        if (handled > 0u) {
+            result = 1;
+            goto out;
+        }
+
+        /* 事件被消费但未取到数据报：继续按原截止点等待或立即返回。 */
         if (timeout_ms == 0) {
             result = 0;
             goto out;
@@ -341,8 +397,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             }
         }
     }
-
-    result = plx_internal_handle_frame(plx, frame, (size_t)received);
 
 out:
     return result;

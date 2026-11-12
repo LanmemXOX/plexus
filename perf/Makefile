@@ -35,7 +35,9 @@ $(BIN_DIR)/perfRX: $(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/perf_common.o \
 		-L$(LIB_DIR) -lplexus -Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) \
 		$(PERF_LDLIBS)
 
-$(OBJ_DIR)/lib/%.o: ../src/lib/%.c | $(OBJ_DIR)
+LIB_HDRS := $(wildcard ../src/lib/*.h) ../inc/plexus/plexus.h
+
+$(OBJ_DIR)/lib/%.o: ../src/lib/%.c $(LIB_HDRS) | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(PERF_CFLAGS) $(PERF_CPPFLAGS) -c $< -o $@
 

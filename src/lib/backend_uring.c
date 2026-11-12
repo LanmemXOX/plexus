@@ -22,7 +22,9 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#define PLX_URING_ENTRIES 2u
+#define PLX_URING_ENTRIES 16u
+#define PLX_URING_RECV_BATCH 8u
+#define PLX_URING_RECV_BATCH_BASE UINT64_C(100)
 #define PLX_URING_SEND UINT64_C(1)
 #define PLX_URING_RECV UINT64_C(2)
 #define PLX_URING_TIMEOUT UINT64_C(3)
@@ -67,6 +69,7 @@ typedef struct plx_uring_state_s {
     plx_uring_t ring;
     plx_uring_send_request_t send;
     plx_uring_receive_request_t receive;
+    plx_uring_receive_request_t receive_batch[PLX_URING_RECV_BATCH];
     bool failed;
 } plx_uring_state_t;
 
@@ -407,13 +410,14 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
 }
 
 /*
- * 功能：提交 SEND（携带目标端点，等价 sendto）并阻塞等待对应 CQE，
+ * 功能：提交 SEND（携带目标端点，等价非阻塞 sendto）并等待对应 CQE，
  *       发送一个完整数据报。
  * 入参 plx：已持有有效 socket 的上下文。
  * 入参 address：目标 AF_UNIX 端点地址。
  * 入参 frame：完整发送帧。
  * 入参 frame_len：发送帧长度。
- * 返回值：成功或端点已消失返回 PLX_OK；其他发送失败返回 PLX_ERR_IO。
+ * 返回值：成功或端点已消失返回 PLX_OK；接收队列已满返回 PLX_ERR_AGAIN；
+ *         其他发送失败返回 PLX_ERR_IO。
  * 备注：发送参数复制到私有堆请求存储，正常路径回收 CQE 后再复用；数据缓冲直接
  *       由 SQE 引用，不经过内核 SENDMSG 的 msghdr 导入路径，规避其偶发 0 字节完成。
  */
@@ -458,7 +462,7 @@ int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
     sqe->len = (uint32_t)frame_len;
     sqe->addr2 = (uint64_t)(uintptr_t)&request->address;
     sqe->addr_len = (uint16_t)sizeof(request->address);
-    sqe->msg_flags = MSG_NOSIGNAL;
+    sqe->msg_flags = MSG_NOSIGNAL | MSG_DONTWAIT;
     sqe->user_data = PLX_URING_SEND;
 
     result = plx_uring_submit(&state->ring);
@@ -478,7 +482,9 @@ int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
 
     if (completion.res < 0) {
         send_error = -completion.res;
-        if (send_error != ENOENT && send_error != ECONNREFUSED) {
+        if (send_error == EAGAIN || send_error == EWOULDBLOCK) {
+            result = PLX_ERR_AGAIN;
+        } else if (send_error != ENOENT && send_error != ECONNREFUSED) {
             result = PLX_ERR_IO;
         }
         goto out;
@@ -492,20 +498,23 @@ out:
 }
 
 /*
- * 功能：提交 RECVMSG，必要时链接超时请求，并同步执行一个消息回调。
- * 入参 plx：已完成公共参数和订阅状态检查的上下文。
- * 入参 timeout_ms：大于 0 为有限等待，0 为立即检查，-1 为持续等待。
- * 返回值：处理一个事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数。
- * 备注：有限等待会回收接收与超时两个 CQE；请求使用独立堆存储，不与发送共享。
+ * 功能：提交一次 RECVMSG 并回收该请求的完成结果。
+ * 入参 state：已初始化的 io_uring 后端状态。
+ * 入参 plx：持有订阅 socket 的上下文。
+ * 入参 timeout_ms：大于等于 0 时链接超时请求；-1 表示持续等待。
+ * 入参 drain：true 时不等待，仅在数据已到达时收取（MSG_DONTWAIT）。
+ * 出参 received：收到数据报时写回字节数，未收到时写回 -1。
+ * 返回值：收到一个数据报返回 1；超时或暂无数据返回 0；失败返回 PLX_ERR_* 负数。
+ * 备注：请求存储复用状态内的单一接收缓冲区，调用方须在下一个请求前完成帧处理。
  */
-int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
+static int plx_uring_receive_once(plx_uring_state_t *state, plx_ctx_t *plx,
+                                  int timeout_ms, bool drain, ssize_t *received)
 {
-    plx_uring_state_t *state = plx->backend_state;
-    plx_uring_receive_request_t *request = NULL;
+    plx_uring_receive_request_t *request = &state->receive;
     struct io_uring_sqe *receive_sqe = NULL;
     struct io_uring_sqe *timeout_sqe = NULL;
     struct io_uring_cqe completion;
-    bool use_timeout = timeout_ms >= 0;
+    bool use_timeout = (timeout_ms >= 0) && !drain;
     bool receive_done = false;
     bool timeout_done = false;
     int expected = use_timeout ? 2 : 1;
@@ -515,11 +524,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     int result = PLX_OK;
 
     (void)memset(&completion, 0, sizeof(completion)); /* 返回值仅为目标地址，无需处理。 */
-    if (state->failed) {
-        result = PLX_ERR_IO;
-        goto out;
-    }
-    request = &state->receive;
     (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
     request->iov.iov_base = request->frame;
     request->iov.iov_len = sizeof(request->frame);
@@ -536,7 +540,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     receive_sqe->fd = plx->fd;
     receive_sqe->addr = (uint64_t)(uintptr_t)&request->msg;
     receive_sqe->len = 1u;
-    receive_sqe->msg_flags = MSG_TRUNC;
+    receive_sqe->msg_flags = drain ? (MSG_TRUNC | MSG_DONTWAIT) : MSG_TRUNC;
     receive_sqe->user_data = PLX_URING_RECV;
 
     if (use_timeout) {
@@ -587,12 +591,17 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     }
 
     if (receive_result >= 0) {
-        result = plx_internal_handle_frame(plx, request->frame,
-                                           (size_t)receive_result);
+        *received = (ssize_t)receive_result;
+        result = 1;
         goto out;
     }
+    *received = -1;
     if (use_timeout && receive_result == -ECANCELED &&
         timeout_result == -ETIME) {
+        result = 0;
+        goto out;
+    }
+    if (!use_timeout && receive_result == -EAGAIN) {
         result = 0;
         goto out;
     }
@@ -601,6 +610,164 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         goto out;
     }
     result = PLX_ERR_IO;
+
+out:
+    return result;
+}
+
+/*
+ * 功能：提交一批非阻塞 RECVMSG，回收全部完成结果并同步执行回调。
+ * 入参 state：已初始化的 io_uring 后端状态。
+ * 入参 plx：持有订阅 socket 的上下文。
+ * 入参 limit：本次最多提交的接收请求数，内部上限为 PLX_URING_RECV_BATCH。
+ * 出参 handled：本次实际处理的数据报数量。
+ * 返回值：成功返回 PLX_OK；失败返回 PLX_ERR_* 负数。
+ * 备注：所有请求都带 MSG_DONTWAIT，提交后在同一个 enter 批次内回收 CQE；
+ *       队列为空时各请求以 EAGAIN 完成，不阻塞调用线程。
+ */
+static int plx_uring_receive_batch(plx_uring_state_t *state, plx_ctx_t *plx,
+                                   uint32_t limit, uint32_t *handled)
+{
+    plx_uring_receive_request_t *request = NULL;
+    struct io_uring_sqe *receive_sqe = NULL;
+    struct io_uring_cqe completion;
+    uint32_t submitted = 0u;
+    uint32_t completed = 0u;
+    uint32_t index = 0u;
+    int handle_status = PLX_OK;
+    int result = PLX_OK;
+
+    if (handled == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    *handled = 0u;
+    if (limit > PLX_URING_RECV_BATCH) {
+        limit = PLX_URING_RECV_BATCH;
+    }
+    if (limit == 0u) {
+        goto out;
+    }
+    (void)memset(&completion, 0, sizeof(completion)); /* 返回值仅为目标地址，无需处理。 */
+
+    for (index = 0u; index < limit; index++) {
+        request = &state->receive_batch[index];
+        (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
+        request->iov.iov_base = request->frame;
+        request->iov.iov_len = sizeof(request->frame);
+        request->msg.msg_iov = &request->iov;
+        request->msg.msg_iovlen = 1u;
+        receive_sqe = plx_uring_get_sqe(&state->ring);
+        if (receive_sqe == NULL) {
+            result = plx_uring_fail(state);
+            goto out;
+        }
+        receive_sqe->opcode = IORING_OP_RECVMSG;
+        receive_sqe->fd = plx->fd;
+        receive_sqe->addr = (uint64_t)(uintptr_t)&request->msg;
+        receive_sqe->len = 1u;
+        receive_sqe->msg_flags = MSG_TRUNC | MSG_DONTWAIT;
+        receive_sqe->user_data = PLX_URING_RECV_BATCH_BASE + index;
+        submitted++;
+    }
+
+    result = plx_uring_submit(&state->ring);
+    if (result != PLX_OK) {
+        result = plx_uring_fail(state);
+        goto out;
+    }
+
+    for (completed = 0u; completed < submitted; completed++) {
+        result = plx_uring_wait_cqe(&state->ring, &completion);
+        if (result != PLX_OK) {
+            result = plx_uring_fail(state);
+            goto out;
+        }
+        if ((completion.user_data < PLX_URING_RECV_BATCH_BASE) ||
+            (completion.user_data >=
+             (PLX_URING_RECV_BATCH_BASE + (uint64_t)limit))) {
+            result = plx_uring_fail(state);
+            goto out;
+        }
+        index = (uint32_t)(completion.user_data - PLX_URING_RECV_BATCH_BASE);
+        request = &state->receive_batch[index];
+        if (completion.res < 0) {
+            if ((completion.res == -EAGAIN) ||
+                (completion.res == -EWOULDBLOCK)) {
+                continue;
+            }
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        handle_status = plx_internal_handle_frame(plx, request->frame,
+                                                 (size_t)completion.res);
+        if (handle_status < 0) {
+            result = handle_status;
+            goto out;
+        }
+        (*handled)++;
+    }
+
+out:
+    return result;
+}
+
+/*
+ * 功能：等待数据报到达，批量接收并同步执行回调。
+ * 入参 plx：已完成公共参数和订阅状态检查的上下文。
+ * 入参 timeout_ms：大于 0 为有限等待，0 为立即检查，-1 为持续等待。
+ * 返回值：处理一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数。
+ * 备注：首个数据报按调用方超时等待，随后用 MSG_DONTWAIT 把队列取干，
+ *       单次调用最多处理 PLX_POLL_BATCH 个数据报，突发流量下减少提交与唤醒次数。
+ */
+int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
+{
+    plx_uring_state_t *state = plx->backend_state;
+    ssize_t received = -1;
+    uint32_t handled = 0u;
+    uint32_t batch_handled = 0u;
+    int handle_status = PLX_OK;
+    int poll_status = PLX_OK;
+    int result = PLX_OK;
+
+    if (state->failed) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+
+    poll_status = plx_uring_receive_once(state, plx, timeout_ms, false,
+                                         &received);
+    if (poll_status < 0) {
+        result = poll_status;
+        goto out;
+    }
+    if (poll_status == 0) {
+        result = 0;
+        goto out;
+    }
+    handle_status = plx_internal_handle_frame(plx, state->receive.frame,
+                                             (size_t)received);
+    if (handle_status < 0) {
+        result = handle_status;
+        goto out;
+    }
+    handled = 1u;
+
+    /* 队列取干：每批提交最多 8 个非阻塞 RECVMSG，队列空时立即停止。 */
+    while (handled < PLX_POLL_BATCH) {
+        batch_handled = 0u;
+        poll_status = plx_uring_receive_batch(
+            state, plx, (uint32_t)(PLX_POLL_BATCH - handled), &batch_handled);
+        if (poll_status != PLX_OK) {
+            result = poll_status;
+            goto out;
+        }
+        if (batch_handled == 0u) {
+            break;
+        }
+        handled += batch_handled;
+    }
+    result = 1;
 
 out:
     return result;
