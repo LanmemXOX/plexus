@@ -747,7 +747,7 @@ sh script/run_demo.sh
 - **持续接收要循环 poll**：一次 `plx_poll` 最多处理 `PLX_POLL_BATCH`（当前 32）个数据报，队列中还有数据时下一次调用立即返回。
 - **一个上下文一个订阅**：当前重复调用 `plx_subscribe` 会返回 `PLX_ERR_INVAL`。需要多个 topic 时创建多个上下文。
 - **topic 是精确匹配**：没有通配符、前缀、正则或大小写折叠；`demo.basic` 与 `demo.Basic` 是两个 topic。
-- **回调里不要做长时间阻塞操作**：回调在 `plx_poll` 调用线程中同步执行；也不要依赖回调重入或并发执行。
+- **回调里不要执行重入或生命周期操作**：回调在 `plx_poll` 调用线程中同步执行；当前批量实现下，不要调用 `plx_close()`、`plx_unsubscribe()` 或递归 `plx_poll()`，应在回调中设置标志，待 `plx_poll()` 返回后再处理。详见 [known-limitations.md](known-limitations.md)。
 - **正常清理**：显式 `plx_unsubscribe` 或直接 `plx_close` 都可以；异常崩溃可能遗留 `/tmp/plx-<uid>/...` 端点文件，当前版本不做完整的生命周期回收。
 - **单线程使用**：当前实现没有内部锁，建议一个上下文只在一个线程中使用。
 
@@ -759,4 +759,4 @@ sh script/run_demo.sh
 - `plexusd` 只是构建产物占位程序，不参与当前 demo 的运行路径。
 - 公共 API 仍是初版最小子集，后续可能调整，不构成冻结 ABI。
 
-更完整的实现边界和后续迭代顺序见 [development-guide.md](development-guide.md)；构建与仓库说明见 [README.md](../README.md)。
+更完整的实现边界和后续迭代顺序见 [development-guide.md](development-guide.md)；本次评审发现的问题见 [known-limitations.md](known-limitations.md)；构建与仓库说明见 [README.md](../README.md)。

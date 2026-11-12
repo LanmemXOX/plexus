@@ -20,7 +20,8 @@ Plexus/
 ├── doc/
 │   ├── api-usage.md          公共 API 用法与最小示例
 │   ├── coding-standards.md   编码规范
-│   └── development-guide.md  当前实现边界与开发说明
+│   ├── development-guide.md  当前实现边界与开发说明
+│   └── known-limitations.md  当前版本已知限制
 ├── inc/plexus/plexus.h       最小公共 C API
 ├── src/
 │   ├── lib/plexus.c         公共 API、端点发现、发布订阅与报文校验
@@ -132,4 +133,4 @@ C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`。Action 依次构
 - 未执行、环境不支持或跳过均不得记为通过。
 - C 代码的命名、格式、注释、变量声明、函数单一出口和返回值检查以 [doc/coding-standards.md](doc/coding-standards.md) 为准。
 
-详细实现和限制见 [doc/development-guide.md](doc/development-guide.md)；公共 API 的用法和示例见 [doc/api-usage.md](doc/api-usage.md)；编码规范见 [doc/coding-standards.md](doc/coding-standards.md)。
+详细实现和限制见 [doc/development-guide.md](doc/development-guide.md)；当前评审确认的边界问题见 [doc/known-limitations.md](doc/known-limitations.md)；公共 API 的用法和示例见 [doc/api-usage.md](doc/api-usage.md)；编码规范见 [doc/coding-standards.md](doc/coding-standards.md)。

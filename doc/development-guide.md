@@ -90,6 +90,7 @@ byte  payload[]             # 原始字节，可为空
 - 没有共享内存生命周期、offset 布局或 ABI 冻结，因为当前完全不使用共享内存。
 - 不实现 loan、批量发布、状态扫描、域、完整配置、INTERNAL 线程模式或 timer/fd 扩展接口。
 - `plexusd` 仍是占位产物，不属于本 demo 的运行路径。
+- 本次评审发现的问题见 [known-limitations.md](known-limitations.md)；当前阶段记录但暂不修复，其中规定的回调临时使用约束优先适用。
 - io_uring 后端要求 Linux 内核 UAPI 和 `CONFIG_IO_URING`；SENDMSG/RECVMSG 自 5.3 起提供，LINK_TIMEOUT 自 5.5 起提供，因此本实现最低需要 5.5，建议受维护的 6.x LTS。它不依赖 liburing，不启用 SQPOLL，也不改变 AF_UNIX 的内核拷贝和目录发现路径。
 
 ## 6. Demo 验收点
