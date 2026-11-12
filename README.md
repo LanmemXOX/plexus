@@ -7,8 +7,8 @@ Plexus 是一个 Linux C11 通信中间件项目。当前仓库实现的是**最
 ## 初版范围
 
 - `procTX` 是发布端，`procRX` 是订阅端，二者通过 lib 直接通信。
-- lib 使用 Linux `epoll` 等待本机事件，并在调用 `plx_poll` 的线程中同步执行订阅回调。
-- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。
+- lib 提供 `epoll`（默认）和原生 Linux `io_uring` 两种可选后端，都在调用 `plx_poll` 的线程中同步执行订阅回调。
+- 本机临时传输使用 `AF_UNIX SOCK_DGRAM`：订阅者创建端点，发布者直接发送到匹配的端点，不经过 daemon。发布端按 topic 目录动态缓存已发现的端点，并用 inotify 监听目录变化；缓存命中时热路径不查目录，订阅增删会触发重建。
 - topic 只做普通字符串完全相等匹配，不支持通配符、前缀或正则。
 - 数据按原始字节发送；topic 最长 64 字节，payload 最长 4096 字节。
 - 暂不实现共享内存、跨节点、业务域、QoS、持久化、消息借用和正式状态面。
@@ -23,7 +23,11 @@ Plexus/
 │   └── development-guide.md  当前实现边界与开发说明
 ├── inc/plexus/plexus.h       最小公共 C API
 ├── src/
-│   ├── lib/plexus.c         直接发布、订阅和 epoll 回调实现
+│   ├── lib/plexus.c         公共 API、端点发现、发布订阅与报文校验
+│   ├── lib/backend_config.h 后端选择宏，默认 epoll
+│   ├── lib/backend_epoll.c  epoll 后端
+│   ├── lib/backend_uring.c  原生 io_uring 后端，无 liburing 依赖
+│   ├── lib/internal.h       公共层与后端的内部契约
 │   └── daemon/main.c        仅保留构建目标的占位程序，demo 不使用
 ├── demo/
 │   ├── procTX/main.c        发布端，调用 open/pub/close
@@ -67,6 +71,24 @@ make debug
 
 库文件位于 `build/lib/`，可执行文件位于 `build/bin/`；共享库同时生成 `libplexus.so.0` 和 `libplexus.so` 符号链接。两种模式共用 `build/`，切换模式或编译选项前应先执行 `make clean`。
 
+### 后端 A/B 切换
+
+Makefile 保持不变，产物名称也不变。默认使用 `PLX_BACKEND_EPOLL`，可以用以下两种方式切换：
+
+```sh
+# 默认 epoll 后端
+make clean
+make debug
+
+# 原生 io_uring 后端：仅覆盖宏，不增加 -luring
+make clean
+make debug CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"
+```
+
+也可以直接修改 `src/lib/backend_config.h` 中的 `PLX_BACKEND` 默认值；头文件依赖会触发重编译。通过命令行覆盖宏时必须先 `make clean`，因为 Make 不会自动跟踪编译参数变化。两种后端都生成并直接覆盖同一组 `build/lib/` 和 `build/bin/` 产物。
+
+`io_uring` 后端使用原始 Linux 系统调用和内核 UAPI 头文件，要求内核提供 `SENDMSG/RECVMSG/LINK_TIMEOUT`（SENDMSG/RECVMSG 自 Linux 5.3 起提供，LINK_TIMEOUT 自 Linux 5.5 起提供，因此本实现最低需要 5.5），建议使用受维护的 6.x LTS。内核还必须启用 `CONFIG_IO_URING`，且不能被 `io_uring_disabled` 或 seccomp 禁止。发送 socket 为非阻塞；`plx_pub` 在至少一个订阅端点队列满时返回 `PLX_ERR_AGAIN`（io_uring 仍会等待发送 CQE 后才返回）。发生无法安全回收请求的异常时，后端会关闭 ring、取消请求并失效该上下文；此时应重新调用 `plx_open`。
+
 ## 运行 demo
 
 ```sh
@@ -86,7 +108,7 @@ sh script/run_demo.sh
 
 必须先让 RX 完成订阅再发布；当前没有历史消息缓存，提前发布的数据不会在订阅后补收。
 
-本仓库已在 Linux 本机通过 `make debug` 和 `sh script/run_demo.sh` 验证。
+默认 epoll 后端与 io_uring 后端均已在 Linux 本机通过 `make debug` 和 `sh script/run_demo.sh` 验证；切换后端前必须先执行 `make clean`，避免复用旧对象文件。
 
 ## 持续集成
 
@@ -100,7 +122,7 @@ sh script/run_demo.sh
 action: debug
 ```
 
-C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`。构建后检查共享库、两个符号链接以及 `plexusd`、`procTX`、`procRX` 是否存在；当前 Action 不自动运行两进程 demo。
+C 编译启用 `-Werror`，链接器启用 `--fatal-warnings`。Action 依次构建默认 epoll 和宏覆盖的 io_uring 后端，每次检查共享库、两个符号链接以及 `plexusd`、`procTX`、`procRX`；第二次构建直接覆盖同名产物。当前 Action 不自动运行两进程 demo。
 
 ## 基本约定
 
