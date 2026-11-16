@@ -49,7 +49,7 @@ jobs:
           test -x build/bin/procTX
           test -x build/bin/procRX
 
-      - name: Build Debug with io_uring backend
+      - name: Build Debug with shared-memory backend
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           make clean
@@ -59,7 +59,7 @@ jobs:
             CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
             LDFLAGS="-Wl,--fatal-warnings"
 
-      - name: Verify io_uring Debug artifacts
+      - name: Verify shared-memory Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           test -f build/lib/libplexus.so.0.0.0

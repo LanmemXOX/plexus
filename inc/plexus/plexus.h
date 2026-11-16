@@ -4,6 +4,7 @@
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一头文件保护、类型标签和接口注释。
  *   2026-11-11 明确发布阻塞语义；接口和 ABI 保持不变。
+ *   2026-11-13 新增 plx_topic_init，用固定 max_size 向 daemon 申请 topic 区域。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -52,7 +53,7 @@ enum {
  * 功能：创建独立上下文。
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
- * 备注：上下文使用 plx_close 释放；本版本不接入 daemon。
+ * 备注：上下文使用 plx_close 释放；shared memory 后端在 topic_init 时接入 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -63,6 +64,18 @@ plx_ctx_t *plx_open(const plx_config_t *cfg);
  * 备注：非 NULL 且仍有订阅时，会先尝试退订再释放。
  */
 void plx_close(plx_ctx_t *plx);
+
+/*
+ * 功能：初始化一个 topic 的固定写入区域。
+ * 入参 plx：已打开上下文，不得为空。
+ * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 max_size：该 topic 整个 ring 区域的总字节上限，必须大于 0。
+ * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
+ * 备注：shared memory 后端通过 daemon 按页分配一次，区域不动态扩容；
+ *       同一 topic 重复初始化必须使用相同 max_size，发布和订阅前必须先初始化。
+ *       epoll 后端不分配共享内存，此接口仅保留统一调用流程。
+ */
+int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
 /*
  * 功能：一步发布原始字节。
@@ -90,12 +103,12 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
 
 /*
- * 功能：取消当前订阅并清理本机端点。
+ * 功能：取消当前订阅并清理本机订阅资源。
  * 入参 plx：上下文，可以为 NULL（此时返回 PLX_ERR_NOTFOUND）。
  * 入参 id：plx_subscribe 返回的订阅 ID。
  * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
  *         清理失败返回 PLX_ERR_IO。
- * 备注：清理失败仍会继续释放后续资源，避免泄漏。
+ * 备注：清理失败保留订阅状态，可使用相同 ID 重试；close 仍会尽力清理。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 

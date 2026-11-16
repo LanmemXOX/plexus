@@ -1,26 +1,564 @@
 /*
  * 创建日期: 2026-11-09
- * 功能: plexusd 占位程序，不参与本机直接发布/订阅 demo。
+ * 功能: plexusd 全局共享 arena 与固定 topic 区域管理器。
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一单一出口和返回值检查。
+ *   2026-11-13 实现按页分配、topic_init 控制协议和 ring 初始化。
  */
+#define _GNU_SOURCE
+#include "lib/shm_protocol.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define PLXD_PATH_SIZE 128u
+#define PLXD_LISTEN_BACKLOG 16
+
+typedef struct plxd_topic_record_s {
+    char topic[PLX_MAX_TOPIC + 1u];
+    uint64_t requested_size;
+    uint64_t offset;
+    uint64_t region_size;
+    uint64_t capacity;
+} plxd_topic_record_t;
+
+typedef struct plxd_state_s {
+    int lock_fd;
+    int arena_fd;
+    int listen_fd;
+    size_t page_size;
+    uint64_t arena_used;
+    uint64_t mapped_size;
+    plxd_arena_header_t *mapping;
+    plxd_topic_record_t topics[PLXD_MAX_TOPICS];
+    size_t topic_count;
+    char arena_name[64];
+    char socket_path[PLXD_PATH_SIZE];
+    char lock_path[PLXD_PATH_SIZE];
+} plxd_state_t;
+
+static volatile sig_atomic_t plxd_stop = 0;
+
+/* 信号处理函数只设置退出标志。 */
+static void plxd_handle_signal(int signal_number)
+{
+    (void)signal_number;
+    plxd_stop = 1;
+}
+
+/* 格式化当前用户的 daemon 资源名称。 */
+static int plxd_format_paths(plxd_state_t *state)
+{
+    unsigned long uid = (unsigned long)getuid();
+    int written = 0;
+    int result = PLX_OK;
+
+    written = snprintf(state->arena_name, sizeof(state->arena_name),
+                       PLXD_SHM_NAME_FORMAT, uid);
+    if (written < 0 || (size_t)written >= sizeof(state->arena_name)) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    written = snprintf(state->socket_path, sizeof(state->socket_path),
+                       PLXD_SOCKET_PATH_FORMAT, uid);
+    if (written < 0 || (size_t)written >= sizeof(state->socket_path)) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    written = snprintf(state->lock_path, sizeof(state->lock_path),
+                       PLXD_LOCK_PATH_FORMAT, uid);
+    if (written < 0 || (size_t)written >= sizeof(state->lock_path)) {
+        result = PLX_ERR_IO;
+    }
+
+out:
+    return result;
+}
+
+/* 计算固定 topic 区域的页对齐大小与槽容量。 */
+static int plxd_region_layout(size_t max_size, size_t page_size,
+                              uint64_t *region_size, uint64_t *capacity)
+{
+    size_t minimum = sizeof(plx_shm_ring_t) +
+                     PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t);
+    size_t remainder = 0u;
+    size_t rounded = 0u;
+    int result = PLX_OK;
+
+    if (max_size < minimum || max_size > PLXD_MAX_ARENA_BYTES) {
+        result = max_size < minimum ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
+        goto out;
+    }
+    remainder = max_size % page_size;
+    rounded = max_size;
+    if (remainder != 0u) {
+        if (rounded > SIZE_MAX - (page_size - remainder)) {
+            result = PLX_ERR_NOMEM;
+            goto out;
+        }
+        rounded += page_size - remainder;
+    }
+    if (rounded > PLXD_MAX_ARENA_BYTES) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    *region_size = rounded;
+    *capacity = (rounded - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t);
+    if (*capacity < PLX_SHM_MIN_SLOTS || *capacity > UINT32_MAX) {
+        result = PLX_ERR_INVAL;
+    }
+
+out:
+    return result;
+}
+
+/* 计算用于 ring 元数据的稳定 FNV-1a 64 位哈希。 */
+static uint64_t plxd_topic_hash(const char *topic)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+
+    while (*topic != '\0') {
+        hash ^= (uint8_t)*topic;
+        hash *= UINT64_C(1099511628211);
+        topic++;
+    }
+    return hash;
+}
+
+/* 按精确 topic 查找 daemon 固定分配记录。 */
+static plxd_topic_record_t *plxd_find_topic(plxd_state_t *state,
+                                            const char *topic)
+{
+    plxd_topic_record_t *record = NULL;
+    size_t index = 0u;
+
+    for (index = 0u; index < state->topic_count; index++) {
+        if (strcmp(state->topics[index].topic, topic) == 0) {
+            record = &state->topics[index];
+            goto out;
+        }
+    }
+
+out:
+    return record;
+}
+
+/* 扩展 daemon 的全局映射；既有客户端映射不受 ftruncate 影响。 */
+static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
+{
+    off_t file_size = 0;
+    void *mapping = MAP_FAILED;
+    int rv = 0;
+    int result = PLX_OK;
+
+    if (new_size <= state->mapped_size) {
+        goto out;
+    }
+    if (new_size > PLXD_MAX_ARENA_BYTES || new_size > (uint64_t)INT64_MAX) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    file_size = (off_t)new_size;
+    if (file_size < 0 || (uint64_t)file_size != new_size) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    if (state->mapping != NULL) {
+        rv = munmap(state->mapping, (size_t)state->mapped_size);
+        if (rv < 0) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        state->mapping = NULL;
+        state->mapped_size = 0u;
+    }
+    do {
+        rv = ftruncate(state->arena_fd, file_size);
+    } while (rv < 0 && errno == EINTR);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    mapping = mmap(NULL, (size_t)new_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   state->arena_fd, 0);
+    if (mapping == MAP_FAILED) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    state->mapping = mapping;
+    state->mapped_size = new_size;
+    state->mapping->mapped_size = new_size;
+
+out:
+    return result;
+}
+
+/* 在新分配区域初始化 ring 元数据，不接触既有 topic。 */
+static void plxd_initialize_ring(plxd_state_t *state,
+                                 const plxd_topic_record_t *record)
+{
+    plx_shm_ring_t *ring = NULL;
+    plx_shm_slot_t *slots = NULL;
+    size_t index = 0u;
+
+    ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+    (void)memset(ring, 0, sizeof(*ring)); /* 返回值仅为目标地址。 */
+    ring->magic = PLX_SHM_PROTOCOL_MAGIC;
+    ring->version = PLX_SHM_PROTOCOL_VERSION;
+    ring->header_size = sizeof(*ring);
+    ring->capacity = (uint32_t)record->capacity;
+    ring->max_subscribers = PLX_SHM_MAX_SUBSCRIBERS;
+    ring->frame_capacity = PLX_SHM_FRAME_CAPACITY;
+    ring->mapping_size = record->region_size;
+    ring->topic_hash = plxd_topic_hash(record->topic);
+    (void)memcpy(ring->topic, record->topic, strlen(record->topic) + 1u); /* 返回值仅为目标地址。 */
+    atomic_init(&ring->state, 0u);
+    atomic_init(&ring->active_subscribers, 0u);
+    atomic_init(&ring->write_pos, 0u);
+    for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
+        atomic_init(&ring->subscribers[index].state, PLX_SHM_SUB_FREE);
+        atomic_init(&ring->subscribers[index].wake_sequence, 0u);
+        atomic_init(&ring->subscribers[index].read_pos, 0u);
+        ring->subscribers[index].owner_token = 0u;
+    }
+    slots = (plx_shm_slot_t *)(ring + 1);
+    for (index = 0u; index < record->capacity; index++) {
+        atomic_init(&slots[index].sequence, 0u);
+        slots[index].frame_len = 0u;
+    }
+    atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
+}
+
+/* 校验请求并执行幂等 topic 分配。 */
+static int plxd_allocate_topic(plxd_state_t *state,
+                               const plxd_init_request_t *request,
+                               plxd_init_response_t *response)
+{
+    plxd_topic_record_t *record = NULL;
+    const void *nul = NULL;
+    uint64_t region_size = 0u;
+    uint64_t capacity = 0u;
+    uint64_t end = 0u;
+    size_t topic_len = 0u;
+    size_t index = 0u;
+    int result = PLX_OK;
+
+    if (request->magic != PLX_SHM_PROTOCOL_MAGIC ||
+        request->version != PLX_SHM_PROTOCOL_VERSION ||
+        request->request_size != sizeof(*request) ||
+        request->operation != PLXD_OP_INIT_TOPIC ||
+        request->max_size == 0u) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    nul = memchr(request->topic, '\0', sizeof(request->topic));
+    if (nul == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    topic_len = strnlen(request->topic, sizeof(request->topic));
+    if (topic_len == 0u || topic_len > PLX_MAX_TOPIC) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    for (index = topic_len + 1u; index < sizeof(request->topic); index++) {
+        if (request->topic[index] != '\0') {
+            result = PLX_ERR_INVAL;
+            goto out;
+        }
+    }
+    result = plxd_region_layout((size_t)request->max_size, state->page_size,
+                                &region_size, &capacity);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    record = plxd_find_topic(state, request->topic);
+    if (record != NULL) {
+        if (record->requested_size != request->max_size) {
+            result = PLX_ERR_INVAL;
+            goto out;
+        }
+        response->offset = record->offset;
+        response->region_size = record->region_size;
+        response->capacity = record->capacity;
+        goto out;
+    }
+    if (state->topic_count >= PLXD_MAX_TOPICS) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    if (state->arena_used > UINT64_MAX - region_size) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    end = state->arena_used + region_size;
+    if (end > PLXD_MAX_ARENA_BYTES) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    result = plxd_extend_arena(state, end);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    record = &state->topics[state->topic_count];
+    (void)memset(record, 0, sizeof(*record)); /* 返回值仅为目标地址。 */
+    (void)memcpy(record->topic, request->topic, topic_len + 1u); /* 返回值仅为目标地址。 */
+    record->requested_size = request->max_size;
+    record->offset = state->arena_used;
+    record->region_size = region_size;
+    record->capacity = capacity;
+    plxd_initialize_ring(state, record);
+    state->topic_count++;
+    state->arena_used = end;
+    state->mapping->topic_count = state->topic_count;
+    response->offset = record->offset;
+    response->region_size = record->region_size;
+    response->capacity = record->capacity;
+
+out:
+    return result;
+}
+
+/* 处理一个固定大小的控制请求并返回响应。 */
+static void plxd_handle_client(plxd_state_t *state, int client_fd)
+{
+    plxd_init_request_t request;
+    plxd_init_response_t response;
+    ssize_t io_size = 0;
+    int result = PLX_OK;
+
+    (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
+    (void)memset(&response, 0, sizeof(response)); /* 返回值仅为目标地址。 */
+    response.magic = PLX_SHM_PROTOCOL_MAGIC;
+    response.version = PLX_SHM_PROTOCOL_VERSION;
+    response.response_size = sizeof(response);
+    do {
+        io_size = recv(client_fd, &request, sizeof(request), MSG_TRUNC);
+    } while (io_size < 0 && errno == EINTR && !plxd_stop);
+    if (io_size != (ssize_t)sizeof(request)) {
+        response.status = PLX_ERR_INVAL;
+    } else {
+        result = plxd_allocate_topic(state, &request, &response);
+        response.status = result;
+    }
+    do {
+        io_size = send(client_fd, &response, sizeof(response), MSG_NOSIGNAL);
+    } while (io_size < 0 && errno == EINTR && !plxd_stop);
+    if (io_size != (ssize_t)sizeof(response)) {
+        (void)fprintf(stderr, "plexusd: failed to send control response\n");
+    }
+}
+
+/* 顺序处理控制连接，直到收到退出信号。 */
+static int plxd_serve(plxd_state_t *state)
+{
+    struct pollfd pfd;
+    int client_fd = -1;
+    int rv = 0;
+    int result = PLX_OK;
+
+    (void)memset(&pfd, 0, sizeof(pfd)); /* 返回值仅为目标地址。 */
+    pfd.fd = state->listen_fd;
+    pfd.events = POLLIN;
+    while (!plxd_stop) {
+        rv = poll(&pfd, 1u, -1);
+        if (rv < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        if ((pfd.revents & POLLIN) == 0) {
+            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                result = PLX_ERR_IO;
+                goto out;
+            }
+            continue;
+        }
+        client_fd = accept4(state->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (client_fd < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) {
+                continue;
+            }
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        plxd_handle_client(state, client_fd);
+        do {
+            rv = close(client_fd);
+        } while (rv < 0 && errno == EINTR);
+        client_fd = -1;
+        if (rv < 0) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
+
+out:
+    if (client_fd >= 0) {
+        rv = close(client_fd);
+        (void)rv; /* 退出路径继续释放监听资源。 */
+    }
+    return result;
+}
 
 /*
- * 功能：plexusd 占位程序入口。
+ * 功能：创建并运行唯一的全局共享内存管理 daemon。
  * 入参：无。
- * 返回值：0 表示输出成功；1 表示标准输出失败。
- * 备注：本机直接发布/订阅 demo 不启动 daemon，此目标只维持构建产物。
+ * 返回值：正常运行并接收退出信号返回 0；初始化或控制循环失败返回 1。
+ * 备注：只分配和初始化内存，不读取、写入或转发业务 payload。
  */
 int main(void)
 {
-    int puts_status = 0;
-    int result = 0;
+    plxd_state_t state;
+    struct sockaddr_un address;
+    long page_size = 0;
+    int rv = 0;
+    int result = 1;
 
-    puts_status = puts("plexusd: no role in the local direct-delivery demo");
-    if (puts_status < 0) {
-        result = 1;
+    (void)memset(&state, 0, sizeof(state)); /* 返回值仅为目标地址。 */
+    (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标地址。 */
+    state.lock_fd = -1;
+    state.arena_fd = -1;
+    state.listen_fd = -1;
+    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲供脚本观察就绪状态。 */
+    if (signal(SIGINT, plxd_handle_signal) == SIG_ERR ||
+        signal(SIGTERM, plxd_handle_signal) == SIG_ERR ||
+        signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        (void)fprintf(stderr, "plexusd: failed to install signal handlers\n");
+        goto out;
+    }
+    page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        (void)fprintf(stderr, "plexusd: invalid page size\n");
+        goto out;
+    }
+    state.page_size = (size_t)page_size;
+    if (plxd_format_paths(&state) != PLX_OK) {
+        (void)fprintf(stderr, "plexusd: resource path is too long\n");
+        goto out;
+    }
+    state.lock_fd = open(state.lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (state.lock_fd < 0) {
+        (void)fprintf(stderr, "plexusd: failed to open singleton lock\n");
+        goto out;
+    }
+    rv = flock(state.lock_fd, LOCK_EX | LOCK_NB);
+    if (rv < 0) {
+        (void)fprintf(stderr, "plexusd: another daemon is already running\n");
+        goto out;
+    }
+    rv = unlink(state.socket_path);
+    if (rv < 0 && errno != ENOENT) {
+        (void)fprintf(stderr, "plexusd: failed to remove stale socket\n");
+        goto out;
+    }
+    rv = shm_unlink(state.arena_name);
+    if (rv < 0 && errno != ENOENT) {
+        (void)fprintf(stderr, "plexusd: failed to remove stale arena\n");
+        goto out;
+    }
+    state.arena_fd = shm_open(state.arena_name,
+        O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (state.arena_fd < 0) {
+        (void)fprintf(stderr, "plexusd: failed to create arena\n");
+        goto out;
+    }
+    rv = ftruncate(state.arena_fd, (off_t)state.page_size);
+    if (rv < 0) {
+        (void)fprintf(stderr, "plexusd: failed to reserve arena header page\n");
+        goto out;
+    }
+    state.mapping = mmap(NULL, state.page_size, PROT_READ | PROT_WRITE,
+                         MAP_SHARED, state.arena_fd, 0);
+    if (state.mapping == MAP_FAILED) {
+        state.mapping = NULL;
+        (void)fprintf(stderr, "plexusd: failed to map arena header\n");
+        goto out;
+    }
+    state.mapped_size = state.page_size;
+    (void)memset(state.mapping, 0, sizeof(*state.mapping)); /* 返回值仅为目标地址。 */
+    state.mapping->magic = PLX_SHM_PROTOCOL_MAGIC;
+    state.mapping->version = PLX_SHM_PROTOCOL_VERSION;
+    state.mapping->header_size = sizeof(*state.mapping);
+    state.mapping->page_size = state.page_size;
+    state.mapping->mapped_size = state.mapped_size;
+    state.mapping->max_size = PLXD_MAX_ARENA_BYTES;
+    state.arena_used = state.page_size;
+    state.listen_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (state.listen_fd < 0) {
+        (void)fprintf(stderr, "plexusd: failed to create control socket\n");
+        goto out;
+    }
+    address.sun_family = AF_UNIX;
+    (void)memcpy(address.sun_path, state.socket_path,
+                 strlen(state.socket_path) + 1u); /* 返回值仅为目标地址。 */
+    rv = bind(state.listen_fd, (struct sockaddr *)&address, sizeof(address));
+    if (rv < 0) {
+        (void)fprintf(stderr, "plexusd: failed to bind control socket\n");
+        goto out;
+    }
+    rv = chmod(state.socket_path, 0600);
+    if (rv < 0) {
+        (void)fprintf(stderr, "plexusd: failed to protect control socket\n");
+        goto out;
+    }
+    rv = listen(state.listen_fd, PLXD_LISTEN_BACKLOG);
+    if (rv < 0) {
+        (void)fprintf(stderr, "plexusd: failed to listen on control socket\n");
+        goto out;
+    }
+    (void)printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
+    result = plxd_serve(&state) == PLX_OK ? 0 : 1;
+
+out:
+    if (state.listen_fd >= 0) {
+        rv = close(state.listen_fd);
+        (void)rv; /* 清理阶段不覆盖退出结果。 */
+        state.listen_fd = -1;
+    }
+    if (state.socket_path[0] != '\0') {
+        rv = unlink(state.socket_path);
+        (void)rv; /* 不存在的 socket 不影响清理。 */
+    }
+    if (state.mapping != NULL) {
+        rv = munmap(state.mapping, (size_t)state.mapped_size);
+        (void)rv; /* 继续关闭 arena。 */
+        state.mapping = NULL;
+    }
+    if (state.arena_fd >= 0) {
+        rv = close(state.arena_fd);
+        (void)rv; /* 继续解除全局名称。 */
+        state.arena_fd = -1;
+    }
+    if (state.arena_name[0] != '\0') {
+        rv = shm_unlink(state.arena_name);
+        (void)rv; /* 下次启动也会清理遗留名称。 */
+    }
+    if (state.lock_fd >= 0) {
+        rv = flock(state.lock_fd, LOCK_UN);
+        (void)rv; /* close 同时释放锁。 */
+        rv = close(state.lock_fd);
+        (void)rv;
+        state.lock_fd = -1;
+    }
+    if (state.lock_path[0] != '\0') {
+        rv = unlink(state.lock_path);
+        (void)rv;
     }
     return result;
 }

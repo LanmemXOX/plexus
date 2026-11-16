@@ -3,6 +3,7 @@
  * 功能: Plexus lib 后端编译期选择。
  * 历史:
  *   2026-11-11 增加 epoll 与 io_uring A/B 后端宏。
+ *   2026-11-13 保留既有宏名，PLX_BACKEND_IO_URING 改选共享内存后端。
  */
 
 #ifndef PLEXUS_BACKEND_CONFIG_H_

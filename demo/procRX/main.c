@@ -13,6 +13,7 @@
 #include <string.h>
 
 #define DEMO_TOPIC "demo.basic"
+#define DEMO_TOPIC_SIZE (64u * 1024u)
 
 struct demo_state_s {
     bool done;
@@ -82,6 +83,7 @@ int main(void)
     struct demo_state_s state;
     plx_ctx_t *plx = NULL;
     plx_sub_id_t subscription = 0;
+    int init_status = PLX_OK;
     bool subscribed = false;
     bool failed = false;
     int poll_status = 0;
@@ -103,7 +105,15 @@ int main(void)
         goto out;
     }
 
-    /* 订阅时直接给出回调和用户状态；本版本 topic 只做完整字符串全等匹配。 */
+    /* 与 TX 使用相同固定大小，由先发起初始化的进程向 daemon 申请区域。 */
+    init_status = plx_topic_init(plx, DEMO_TOPIC, DEMO_TOPIC_SIZE);
+    if (init_status != PLX_OK) {
+        (void)fprintf(stderr, "procRX: plx_topic_init failed: %d\n", init_status);
+        result = 1;
+        goto out;
+    }
+
+    /* 订阅只登记到已初始化的共享 ring；topic 仍按完整字符串全等匹配。 */
     subscription = plx_subscribe(plx, DEMO_TOPIC, demo_handle_message, &state);
     if (subscription < 0) {
         (void)fprintf(stderr, "procRX: plx_subscribe failed: %d\n", subscription);

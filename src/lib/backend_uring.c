@@ -1,311 +1,521 @@
 /*
  * 创建日期: 2026-11-11
- * 功能: Plexus lib 的原生 Linux io_uring 本机数据报后端。
+ * 功能: 由 plexusd 分配全局 arena 的共享内存发布订阅后端。
  * 历史:
- *   2026-11-11 增加无 liburing 依赖的 SENDMSG/RECVMSG A/B 实现。
- *   2026-11-11 发布等待发送 CQE，有限接收使用链式超时并回收全部请求。
- *   2026-11-11 发送改用 IORING_OP_SEND 携带端点地址，规避内核 SENDMSG
- *              路径偶发 0 字节完成。
+ *   2026-11-12 移除 io_uring 和 AF_UNIX 数据面，改为共享 ring 与 futex。
+ *   2026-11-13 改为 daemon 按页分配固定 topic 区域，控制面仅申请空间。
  */
-
+#define _GNU_SOURCE
 #include "internal.h"
+#include "shm_protocol.h"
 
 #if PLX_BACKEND == PLX_BACKEND_IO_URING
 
 #include <errno.h>
-#include <linux/io_uring.h>
-#include <stdatomic.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
-#include <sys/uio.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <linux/futex.h>
+#include <time.h>
 #include <unistd.h>
 
-#define PLX_URING_ENTRIES 16u
-#define PLX_URING_RECV_BATCH 8u
-#define PLX_URING_RECV_BATCH_BASE UINT64_C(100)
-#define PLX_URING_SEND UINT64_C(1)
-#define PLX_URING_RECV UINT64_C(2)
-#define PLX_URING_TIMEOUT UINT64_C(3)
+#define PLX_SHM_NAME_SIZE 64u
+#define PLX_SHM_RETRIES 4u
 
-extern long int syscall(long int number, ...);
+typedef struct plx_shm_topic_s plx_shm_topic_t;
 
-typedef struct plx_uring_s {
-    int fd;
-    void *sq_ring;
-    size_t sq_ring_size;
-    void *cq_ring;
-    size_t cq_ring_size;
-    struct io_uring_sqe *sqes;
-    size_t sqes_size;
-    _Atomic unsigned int *sq_head;
-    _Atomic unsigned int *sq_tail;
-    unsigned int *sq_array;
-    struct io_uring_cqe *cqes;
-    _Atomic unsigned int *cq_head;
-    _Atomic unsigned int *cq_tail;
-    unsigned int sq_entries;
-    unsigned int sq_mask;
-    unsigned int cq_mask;
-    unsigned int sq_local_tail;
-    unsigned int sq_submit_tail;
-    unsigned int cq_local_head;
-} plx_uring_t;
-
-typedef struct plx_uring_send_request_s {
-    struct sockaddr_un address;
-    uint8_t frame[PLX_FRAME_SIZE];
-} plx_uring_send_request_t;
-
-typedef struct plx_uring_receive_request_s {
-    struct msghdr msg;
-    struct iovec iov;
-    struct __kernel_timespec timeout;
-    uint8_t frame[PLX_FRAME_SIZE];
-} plx_uring_receive_request_t;
+struct plx_shm_topic_s {
+    char topic[PLX_MAX_TOPIC + 1u];
+    uint64_t requested_size;
+    uint64_t offset;
+    uint64_t region_size;
+    uint64_t capacity;
+    plx_shm_ring_t *ring;
+    plx_shm_topic_t *next;
+};
 
 typedef struct plx_uring_state_s {
-    plx_uring_t ring;
-    plx_uring_send_request_t send;
-    plx_uring_receive_request_t receive;
-    plx_uring_receive_request_t receive_batch[PLX_URING_RECV_BATCH];
-    bool failed;
+    int arena_fd;
+    plx_shm_topic_t *topics;
+    plx_shm_topic_t *subscription;
+    size_t subscriber_index;
 } plx_uring_state_t;
 
-/* 在无未竟请求的正常路径关闭 ring 并解除全部用户映射。 */
-static void plx_uring_release(plx_uring_t *ring)
+/* 格式化当前用户的 daemon 控制 socket 路径。 */
+static int plx_shm_socket_path(char *path, size_t size)
 {
-    if (ring->fd >= 0) {
-        (void)close(ring->fd); /* 正常路径已回收全部 CQE，不存在未竟请求。 */
-        ring->fd = -1;
-    }
-    if (ring->sqes != NULL) {
-        (void)munmap(ring->sqes, ring->sqes_size); /* 释放已映射的 SQE 数组。 */
-        ring->sqes = NULL;
-    }
-    if (ring->cq_ring != NULL && ring->cq_ring != ring->sq_ring) {
-        (void)munmap(ring->cq_ring, ring->cq_ring_size); /* 释放独立 CQ 映射。 */
-        ring->cq_ring = NULL;
-    }
-    if (ring->sq_ring != NULL) {
-        (void)munmap(ring->sq_ring, ring->sq_ring_size); /* 释放 SQ 或联合映射。 */
-        ring->sq_ring = NULL;
-        ring->cq_ring = NULL;
-    }
-}
-
-/* 永久失效后端并关闭 ring，保留异步取消仍引用的堆存储。 */
-static int plx_uring_fail(plx_uring_state_t *state)
-{
-    state->failed = true;
-    if (state->ring.fd >= 0) {
-        (void)close(state->ring.fd); /* 触发取消；完成释放可由内核异步进行。 */
-        state->ring.fd = -1;
-    }
-    /* 请求存储和映射保留到进程退出，避免异步释放期间出现悬空引用。 */
-    return PLX_ERR_IO;
-}
-
-/* 创建原始 io_uring，映射 SQ/CQ/SQE 并解析队列偏移。 */
-static int plx_uring_setup(plx_uring_t *ring)
-{
-    struct io_uring_params params;
-    void *mapped = NULL;
-    size_t map_size = 0;
-    long rv = -1;
+    int written = 0;
     int result = PLX_OK;
 
-    (void)memset(&params, 0, sizeof(params)); /* 返回值仅为目标地址，无需处理。 */
-    rv = syscall(__NR_io_uring_setup, PLX_URING_ENTRIES, &params);
+    written = snprintf(path, size, PLXD_SOCKET_PATH_FORMAT,
+                       (unsigned long)getuid());
+    if (written < 0 || (size_t)written >= size) {
+        result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 格式化当前用户的全局 arena 名称。 */
+static int plx_shm_arena_name(char *name, size_t size)
+{
+    int written = 0;
+    int result = PLX_OK;
+
+    written = snprintf(name, size, PLXD_SHM_NAME_FORMAT,
+                       (unsigned long)getuid());
+    if (written < 0 || (size_t)written >= size) {
+        result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 对 arena 加共享或独占锁，EINTR 时重试。 */
+static int plx_shm_lock(int fd, int operation)
+{
+    int rv = 0;
+    int result = PLX_OK;
+
+    do {
+        rv = flock(fd, operation);
+    } while (rv < 0 && errno == EINTR);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 解锁 arena，并显式返回错误。 */
+static int plx_shm_unlock(int fd)
+{
+    int rv = 0;
+    int result = PLX_OK;
+
+    do {
+        rv = flock(fd, LOCK_UN);
+    } while (rv < 0 && errno == EINTR);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 查询本机页大小并检查系统返回值。 */
+static int plx_shm_page_size(size_t *page_size)
+{
+    long value = 0;
+    int result = PLX_OK;
+
+    value = sysconf(_SC_PAGESIZE);
+    if (value <= 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    *page_size = (size_t)value;
+
+out:
+    return result;
+}
+
+/* 校验 daemon 返回的 ring 布局、固定容量和原子能力。 */
+static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
+                            uint64_t capacity, const char *topic)
+{
+    bool atomics_lock_free = false;
+    int result = PLX_OK;
+
+    atomics_lock_free = atomic_is_lock_free(&ring->write_pos) &&
+                        atomic_is_lock_free(&ring->active_subscribers) &&
+                        atomic_is_lock_free(&ring->subscribers[0].state) &&
+                        atomic_is_lock_free(&ring->subscribers[0].wake_sequence) &&
+                        atomic_is_lock_free(&ring->subscribers[0].read_pos);
+    if (!atomics_lock_free || ring->magic != PLX_SHM_PROTOCOL_MAGIC ||
+        ring->version != PLX_SHM_PROTOCOL_VERSION ||
+        ring->header_size != sizeof(*ring) ||
+        ring->max_subscribers != PLX_SHM_MAX_SUBSCRIBERS ||
+        ring->frame_capacity != PLX_SHM_FRAME_CAPACITY ||
+        ring->mapping_size != region_size || ring->capacity != capacity ||
+        capacity < PLX_SHM_MIN_SLOTS || capacity > UINT32_MAX ||
+        ring->topic_hash != plx_internal_topic_hash(topic) ||
+        memchr(ring->topic, '\0', sizeof(ring->topic)) == NULL ||
+        strcmp(ring->topic, topic) != 0 ||
+        atomic_load_explicit(&ring->state, memory_order_acquire) != PLX_SHM_RING_READY) {
+        result = PLX_ERR_PROTO;
+    }
+    return result;
+}
+
+/* 在已初始化 topic 链表中查找精确字符串。 */
+static plx_shm_topic_t *plx_shm_find_topic(plx_uring_state_t *state,
+                                           const char *topic)
+{
+    plx_shm_topic_t *entry = NULL;
+
+    entry = state->topics;
+    while (entry != NULL) {
+        if (strcmp(entry->topic, topic) == 0) {
+            goto out;
+        }
+        entry = entry->next;
+    }
+
+out:
+    return entry;
+}
+
+/* 通过 SOCK_SEQPACKET 控制面向 daemon 申请固定 topic 区域。 */
+static int plx_shm_request_topic(const char *topic, size_t max_size,
+                                 plxd_init_response_t *response)
+{
+    struct sockaddr_un address;
+    struct timeval timeout;
+    plxd_init_request_t request;
+    char path[sizeof(address.sun_path)];
+    ssize_t io_size = 0;
+    int fd = -1;
+    int rv = 0;
+    int result = PLX_OK;
+
+    (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标地址。 */
+    (void)memset(&timeout, 0, sizeof(timeout)); /* 返回值仅为目标地址。 */
+    (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
+    (void)memset(response, 0, sizeof(*response)); /* 返回值仅为目标地址。 */
+    (void)memset(path, 0, sizeof(path)); /* 返回值仅为目标地址。 */
+    result = plx_shm_socket_path(path, sizeof(path));
+    if (result != PLX_OK) {
+        goto out;
+    }
+    request.magic = PLX_SHM_PROTOCOL_MAGIC;
+    request.version = PLX_SHM_PROTOCOL_VERSION;
+    request.request_size = sizeof(request);
+    request.operation = PLXD_OP_INIT_TOPIC;
+    request.max_size = max_size;
+    (void)memcpy(request.topic, topic, strlen(topic) + 1u); /* 返回值仅为目标地址。 */
+    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    timeout.tv_sec = PLXD_CONTROL_TIMEOUT_SEC;
+    rv = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto close_fail;
+    }
+    rv = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto close_fail;
+    }
+    address.sun_family = AF_UNIX;
+    (void)memcpy(address.sun_path, path, strlen(path) + 1u); /* 返回值仅为目标地址。 */
+    do {
+        rv = connect(fd, (struct sockaddr *)&address, sizeof(address));
+    } while (rv < 0 && errno == EINTR);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto close_fail;
+    }
+    do {
+        io_size = send(fd, &request, sizeof(request), MSG_NOSIGNAL);
+    } while (io_size < 0 && errno == EINTR);
+    if (io_size != (ssize_t)sizeof(request)) {
+        result = PLX_ERR_IO;
+        goto close_fail;
+    }
+    do {
+        io_size = recv(fd, response, sizeof(*response), MSG_TRUNC);
+    } while (io_size < 0 && errno == EINTR);
+    if (io_size != (ssize_t)sizeof(*response) ||
+        response->magic != PLX_SHM_PROTOCOL_MAGIC ||
+        response->version != PLX_SHM_PROTOCOL_VERSION ||
+        response->response_size != sizeof(*response) || response->status > 0) {
+        result = PLX_ERR_PROTO;
+        goto close_fail;
+    }
+    result = response->status;
+
+close_fail:
+    rv = close(fd);
+    if (rv < 0 && result == PLX_OK) {
+        result = PLX_ERR_IO;
+    }
+out:
+    return result;
+}
+
+/* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
+static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
+{
+    plx_uring_state_t *state = plx->backend_state;
+    plxd_init_response_t response;
+    plx_shm_topic_t *entry = NULL;
+    struct stat info;
+    plx_shm_ring_t *ring = MAP_FAILED;
+    char arena_name[PLX_SHM_NAME_SIZE];
+    size_t page_size = 0u;
+    size_t mapping_size = 0u;
+    off_t mapping_offset = 0;
+    uint64_t expected_capacity = 0u;
+    int rv = 0;
+    int result = PLX_OK;
+
+    (void)memset(&response, 0, sizeof(response)); /* 返回值仅为目标地址。 */
+    (void)memset(&info, 0, sizeof(info)); /* 返回值仅为目标地址。 */
+    (void)memset(arena_name, 0, sizeof(arena_name)); /* 返回值仅为目标地址。 */
+    result = plx_shm_request_topic(topic, max_size, &response);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    result = plx_shm_page_size(&page_size);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    if (response.region_size < max_size ||
+        response.region_size < sizeof(plx_shm_ring_t) ||
+        response.region_size % page_size != 0u || response.offset % page_size != 0u ||
+        response.offset > (uint64_t)INT64_MAX) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    mapping_offset = (off_t)response.offset;
+    if (mapping_offset < 0 || (uint64_t)mapping_offset != response.offset) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    expected_capacity = (response.region_size - sizeof(plx_shm_ring_t)) /
+                        sizeof(plx_shm_slot_t);
+    if (expected_capacity != response.capacity || response.capacity < PLX_SHM_MIN_SLOTS) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+#if SIZE_MAX < UINT64_MAX
+    if (response.region_size > (uint64_t)SIZE_MAX) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+#endif
+    mapping_size = (size_t)response.region_size;
+    if (state->arena_fd < 0) {
+        result = plx_shm_arena_name(arena_name, sizeof(arena_name));
+        if (result != PLX_OK) {
+            goto out;
+        }
+        state->arena_fd = shm_open(arena_name, O_RDWR | O_CLOEXEC, 0600);
+        if (state->arena_fd < 0) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
+    rv = fstat(state->arena_fd, &info);
+    if (rv < 0 || info.st_size < 0 || response.offset > UINT64_MAX - response.region_size ||
+        (uint64_t)info.st_size < response.offset + response.region_size) {
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    ring = mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                state->arena_fd, mapping_offset);
+    if (ring == MAP_FAILED) {
+        ring = NULL;
+        result = PLX_ERR_IO;
+        goto out;
+    }
+    result = plx_shm_validate(ring, response.region_size, response.capacity, topic);
+    if (result != PLX_OK) {
+        goto map_fail;
+    }
+    entry = calloc(1u, sizeof(*entry));
+    if (entry == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto map_fail;
+    }
+    (void)memcpy(entry->topic, topic, strlen(topic) + 1u); /* 返回值仅为目标地址。 */
+    entry->requested_size = max_size;
+    entry->offset = response.offset;
+    entry->region_size = response.region_size;
+    entry->capacity = response.capacity;
+    entry->ring = ring;
+    entry->next = state->topics;
+    state->topics = entry;
+    goto out;
+
+map_fail:
+    rv = munmap(ring, mapping_size);
+    (void)rv; /* 映射失败路径不覆盖首个错误。 */
+out:
+    return result;
+}
+
+/* 唤醒一个订阅槽；没有等待者时 futex 返回 0。 */
+static int plx_shm_wake(plx_shm_subscriber_t *subscriber)
+{
+    long rv = 0;
+    int result = PLX_OK;
+
+    (void)atomic_fetch_add_explicit(&subscriber->wake_sequence, 1u,
+                                    memory_order_release);
+    rv = syscall(SYS_futex, (uint32_t *)(void *)&subscriber->wake_sequence,
+                 FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 根据动态固定容量预留一个消息槽，慢订阅者触发 AGAIN。 */
+static int plx_shm_reserve(plx_shm_ring_t *ring, uint64_t *position)
+{
+    plx_shm_subscriber_t *subscriber = NULL;
+    uint64_t tail = 0;
+    uint64_t read_pos = 0;
+    uint64_t slowest = 0;
+    uint32_t active = 0u;
+    size_t index = 0u;
+    int result = PLX_OK;
+
+    tail = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
+    for (;;) {
+        slowest = tail;
+        active = 0u;
+        for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
+            subscriber = &ring->subscribers[index];
+            if (atomic_load_explicit(&subscriber->state, memory_order_acquire) !=
+                PLX_SHM_SUB_ACTIVE) {
+                continue;
+            }
+            active++;
+            read_pos = atomic_load_explicit(&subscriber->read_pos, memory_order_acquire);
+            if (read_pos <= tail && read_pos < slowest) {
+                slowest = read_pos;
+            }
+        }
+        if (active == 0u) {
+            result = PLX_ERR_NOTFOUND;
+            goto out;
+        }
+        if (tail < slowest || tail - slowest >= ring->capacity) {
+            result = PLX_ERR_AGAIN;
+            goto out;
+        }
+        if (atomic_compare_exchange_weak_explicit(&ring->write_pos, &tail,
+                tail + 1u, memory_order_acq_rel, memory_order_acquire)) {
+            *position = tail;
+            result = PLX_OK;
+            goto out;
+        }
+    }
+
+out:
+    return result;
+}
+
+/* 从当前订阅游标读取一条已提交消息并同步回调。 */
+static int plx_shm_receive(plx_ctx_t *plx, bool *received)
+{
+    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_ring_t *ring = state->subscription->ring;
+    plx_shm_subscriber_t *subscriber = &ring->subscribers[state->subscriber_index];
+    plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
+    plx_shm_slot_t *slot = NULL;
+    uint64_t position = 0;
+    uint64_t sequence = 0;
+    uint32_t frame_len = 0u;
+    int result = PLX_OK;
+
+    *received = false;
+    position = atomic_load_explicit(&subscriber->read_pos, memory_order_relaxed);
+    slot = &slots[position % ring->capacity];
+    sequence = atomic_load_explicit(&slot->sequence, memory_order_acquire);
+    if (sequence != position + 1u) {
+        if (sequence > position + 1u) {
+            result = PLX_ERR_PROTO;
+        }
+        goto out;
+    }
+    frame_len = slot->frame_len;
+    if (frame_len > PLX_FRAME_SIZE) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    result = plx_internal_handle_frame(plx, slot->frame, frame_len);
+    if (result < 0) {
+        goto out;
+    }
+    atomic_store_explicit(&subscriber->read_pos, position + 1u,
+                          memory_order_release);
+    *received = true;
+    result = PLX_OK;
+
+out:
+    return result;
+}
+
+/* 计算有限等待的单调时钟截止点。 */
+static int plx_shm_deadline(int timeout_ms, struct timespec *deadline)
+{
+    int rv = 0;
+    int result = PLX_OK;
+
+    rv = clock_gettime(CLOCK_MONOTONIC, deadline);
     if (rv < 0) {
         result = PLX_ERR_IO;
         goto out;
     }
-    ring->fd = (int)rv;
-
-    ring->sq_ring_size = params.sq_off.array +
-                         params.sq_entries * sizeof(unsigned int);
-    ring->cq_ring_size = params.cq_off.cqes +
-                         params.cq_entries * sizeof(struct io_uring_cqe);
-
-    if ((params.features & IORING_FEAT_SINGLE_MMAP) != 0u) {
-        map_size = ring->sq_ring_size > ring->cq_ring_size ?
-                   ring->sq_ring_size : ring->cq_ring_size;
-        mapped = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
-                      MAP_SHARED, ring->fd, IORING_OFF_SQ_RING);
-        if (mapped == MAP_FAILED) {
-            result = PLX_ERR_IO;
-            goto ring_fail;
-        }
-        ring->sq_ring = mapped;
-        ring->cq_ring = mapped;
-        ring->sq_ring_size = map_size;
-        ring->cq_ring_size = map_size;
-    } else {
-        mapped = mmap(NULL, ring->sq_ring_size, PROT_READ | PROT_WRITE,
-                      MAP_SHARED, ring->fd, IORING_OFF_SQ_RING);
-        if (mapped == MAP_FAILED) {
-            result = PLX_ERR_IO;
-            goto ring_fail;
-        }
-        ring->sq_ring = mapped;
-
-        mapped = mmap(NULL, ring->cq_ring_size, PROT_READ | PROT_WRITE,
-                      MAP_SHARED, ring->fd, IORING_OFF_CQ_RING);
-        if (mapped == MAP_FAILED) {
-            result = PLX_ERR_IO;
-            goto ring_fail;
-        }
-        ring->cq_ring = mapped;
+    deadline->tv_sec += timeout_ms / 1000;
+    deadline->tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline->tv_nsec >= 1000000000L) {
+        deadline->tv_sec++;
+        deadline->tv_nsec -= 1000000000L;
     }
 
-    ring->sqes_size = params.sq_entries * sizeof(struct io_uring_sqe);
-    mapped = mmap(NULL, ring->sqes_size, PROT_READ | PROT_WRITE,
-                  MAP_SHARED, ring->fd, IORING_OFF_SQES);
-    if (mapped == MAP_FAILED) {
+out:
+    return result;
+}
+
+/* 计算距截止点的剩余时间。 */
+static int plx_shm_remaining(const struct timespec *deadline,
+                             struct timespec *remaining, bool *expired)
+{
+    struct timespec now;
+    int rv = 0;
+    int result = PLX_OK;
+
+    (void)memset(&now, 0, sizeof(now)); /* 返回值仅为目标地址。 */
+    rv = clock_gettime(CLOCK_MONOTONIC, &now);
+    if (rv < 0) {
         result = PLX_ERR_IO;
-        goto ring_fail;
-    }
-    ring->sqes = mapped;
-
-    ring->sq_head = (_Atomic unsigned int *)
-                    ((char *)ring->sq_ring + params.sq_off.head);
-    ring->sq_tail = (_Atomic unsigned int *)
-                    ((char *)ring->sq_ring + params.sq_off.tail);
-    ring->sq_array = (unsigned int *)
-                     ((char *)ring->sq_ring + params.sq_off.array);
-    ring->cq_head = (_Atomic unsigned int *)
-                    ((char *)ring->cq_ring + params.cq_off.head);
-    ring->cq_tail = (_Atomic unsigned int *)
-                    ((char *)ring->cq_ring + params.cq_off.tail);
-    ring->cqes = (struct io_uring_cqe *)
-                 ((char *)ring->cq_ring + params.cq_off.cqes);
-    ring->sq_entries = params.sq_entries;
-    ring->sq_mask = *(unsigned int *)
-                    ((char *)ring->sq_ring + params.sq_off.ring_mask);
-    ring->cq_mask = *(unsigned int *)
-                    ((char *)ring->cq_ring + params.cq_off.ring_mask);
-    ring->sq_local_tail = atomic_load_explicit(ring->sq_tail,
-                                               memory_order_relaxed);
-    ring->sq_submit_tail = ring->sq_local_tail;
-    ring->cq_local_head = atomic_load_explicit(ring->cq_head,
-                                               memory_order_relaxed);
-    goto out;
-
-ring_fail:
-    plx_uring_release(ring);
-out:
-    return result;
-}
-
-/* 按 acquire/release 语义预留一个 SQE，满队列时返回 NULL。 */
-static struct io_uring_sqe *plx_uring_get_sqe(plx_uring_t *ring)
-{
-    struct io_uring_sqe *sqe = NULL;
-    unsigned int head = 0;
-    unsigned int index = 0;
-
-    head = atomic_load_explicit(ring->sq_head, memory_order_acquire);
-    if (ring->sq_local_tail - head >= ring->sq_entries) {
         goto out;
     }
-
-    index = ring->sq_local_tail & ring->sq_mask;
-    sqe = &ring->sqes[index];
-    (void)memset(sqe, 0, sizeof(*sqe)); /* 返回值仅为目标地址，无需处理。 */
-    ring->sq_array[index] = index;
-    ring->sq_local_tail++;
+    remaining->tv_sec = deadline->tv_sec - now.tv_sec;
+    remaining->tv_nsec = deadline->tv_nsec - now.tv_nsec;
+    if (remaining->tv_nsec < 0) {
+        remaining->tv_sec--;
+        remaining->tv_nsec += 1000000000L;
+    }
+    if (remaining->tv_sec < 0 ||
+        (remaining->tv_sec == 0 && remaining->tv_nsec <= 0)) {
+        *expired = true;
+    }
 
 out:
-    return sqe;
-}
-
-/* 发布本地 SQ tail，并提交本批次全部待提交 SQE。 */
-static int plx_uring_submit(plx_uring_t *ring)
-{
-    unsigned int tail = ring->sq_local_tail;
-    unsigned int count = 0;
-    unsigned int submitted = 0;
-    long rv = -1;
-    int result = PLX_OK;
-
-    atomic_store_explicit(ring->sq_tail, tail, memory_order_release);
-    while (ring->sq_submit_tail != tail) {
-        count = tail - ring->sq_submit_tail;
-        rv = syscall(__NR_io_uring_enter, ring->fd, count, 0u, 0u, NULL, 0u);
-        if (rv < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            result = PLX_ERR_IO;
-            break;
-        }
-        submitted = (unsigned int)rv;
-        if (submitted == 0u || submitted > count) {
-            result = PLX_ERR_IO;
-            break;
-        }
-        ring->sq_submit_tail += submitted;
-    }
-    return result;
-}
-
-/* 非阻塞读取并推进一个 CQE，空完成队列返回 false。 */
-static bool plx_uring_peek_cqe(plx_uring_t *ring,
-                               struct io_uring_cqe *completion)
-{
-    unsigned int tail = 0;
-    unsigned int index = 0;
-    bool found = false;
-
-    tail = atomic_load_explicit(ring->cq_tail, memory_order_acquire);
-    if (ring->cq_local_head == tail) {
-        goto out;
-    }
-
-    index = ring->cq_local_head & ring->cq_mask;
-    *completion = ring->cqes[index];
-    ring->cq_local_head++;
-    atomic_store_explicit(ring->cq_head, ring->cq_local_head,
-                          memory_order_release);
-    found = true;
-
-out:
-    return found;
-}
-
-/* 阻塞等待一个 CQE；EINTR 重试，其他 enter 错误统一返回 IO。 */
-static int plx_uring_wait_cqe(plx_uring_t *ring,
-                              struct io_uring_cqe *completion)
-{
-    long rv = -1;
-    bool found = false;
-    int result = PLX_OK;
-
-    for (;;) {
-        found = plx_uring_peek_cqe(ring, completion);
-        if (found) {
-            break;
-        }
-        rv = syscall(__NR_io_uring_enter, ring->fd, 0u, 1u,
-                     IORING_ENTER_GETEVENTS, NULL, 0u);
-        if (rv < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            result = PLX_ERR_IO;
-            break;
-        }
-    }
     return result;
 }
 
 /*
- * 功能：创建并映射原生 io_uring 实例。
- * 入参 plx：已分配且 backend_state 为空的上下文。
- * 返回值：成功返回 PLX_OK；内存或系统调用失败返回负数。
- * 备注：使用两个 SQE，不启用 SQPOLL、IOPOLL 或 liburing。
+ * 功能：初始化共享后端的空 topic 缓存。
+ * 入参 plx：公共上下文。
+ * 返回值：成功 PLX_OK，内存不足 PLX_ERR_NOMEM。
+ * 备注：此阶段不连接 daemon，首次 topic_init 才申请区域。
  */
 int plx_backend_init(plx_ctx_t *plx)
 {
@@ -317,44 +527,50 @@ int plx_backend_init(plx_ctx_t *plx)
         result = PLX_ERR_NOMEM;
         goto out;
     }
-    state->ring.fd = -1;
+    state->arena_fd = -1;
+    state->subscriber_index = SIZE_MAX;
     plx->backend_state = state;
 
-    result = plx_uring_setup(&state->ring);
-    if (result != PLX_OK) {
-        goto state_fail;
-    }
-    goto out;
-
-state_fail:
-    free(state);
-    state = NULL;
-    plx->backend_state = NULL;
 out:
     return result;
 }
 
 /*
- * 功能：正常路径解除 io_uring 映射并释放私有状态。
- * 入参 plx：上下文，backend_state 可以为空。
+ * 功能：释放订阅、所有 topic 映射和全局 arena fd。
+ * 入参 plx：公共上下文。
  * 返回值：无。
- * 备注：灾难性失败状态的请求存储保留到进程退出，防止异步释放引用失效内存。
+ * 备注：topic 固定区域由 daemon 统一回收，客户端不得 shm_unlink。
  */
 void plx_backend_destroy(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = NULL;
+    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_topic_t *entry = NULL;
+    plx_shm_topic_t *next = NULL;
+    int result = PLX_OK;
+    int rv = 0;
 
-    state = plx->backend_state;
     if (state == NULL) {
         goto out;
     }
-    if (state->failed) {
-        plx->backend_state = NULL;
-        goto out;
+    if (state->subscription != NULL) {
+        result = plx_backend_unsubscribe(plx);
+        (void)result; /* destroy 继续释放其余本地映射。 */
     }
-    plx_uring_release(&state->ring);
+    entry = state->topics;
+    while (entry != NULL) {
+        next = entry->next;
+        rv = munmap(entry->ring, (size_t)entry->region_size);
+        (void)rv; /* 继续释放剩余 topic。 */
+        free(entry);
+        entry = next;
+    }
+    state->topics = NULL;
+    if (state->arena_fd >= 0) {
+        rv = close(state->arena_fd);
+        (void)rv; /* close 无错误返回通道。 */
+        state->arena_fd = -1;
+    }
     free(state);
-    state = NULL;
     plx->backend_state = NULL;
 
 out:
@@ -362,415 +578,346 @@ out:
 }
 
 /*
- * 功能：检查 io_uring 后端是否可接受新操作。
- * 入参 plx：已初始化的上下文。
- * 返回值：正常返回 PLX_OK；ring 已失效返回 PLX_ERR_IO。
- * 备注：即使没有订阅端点，公共发布入口也会先调用本检查。
+ * 功能：检查共享后端私有状态。
+ * 入参 plx：公共上下文。
+ * 返回值：状态有效返回 PLX_OK，否则 PLX_ERR_IO。
+ * 备注：全局 arena 的正常生命周期由 daemon 保证。
  */
 int plx_backend_check(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = plx->backend_state;
     int result = PLX_OK;
 
-    if (state->failed) {
+    if (plx->backend_state == NULL) {
         result = PLX_ERR_IO;
     }
     return result;
 }
 
 /*
- * 功能：完成 io_uring 后端的订阅登记。
- * 入参 plx：已绑定 AF_UNIX 地址的上下文。
- * 返回值：正常返回 PLX_OK；ring 已失效返回 PLX_ERR_IO。
- * 备注：此最简后端在 plx_poll 内提交一次性 RECVMSG，无持久注册。
+ * 功能：向 daemon 申请并缓存一个固定 topic 写入区域。
+ * 入参 plx：公共上下文。
+ * 入参 topic：完整主题字符串。
+ * 入参 max_size：topic 整个 ring 区域的总字节上限。
+ * 返回值：成功 PLX_OK，容量不一致或 daemon/映射失败返回负数。
+ * 备注：重复初始化不得改变大小，区域只按页分配一次，永不动态扩容。
+ */
+int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
+{
+    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_topic_t *entry = NULL;
+    int result = PLX_OK;
+
+    entry = plx_shm_find_topic(state, topic);
+    if (entry != NULL) {
+        result = entry->requested_size == max_size ? PLX_OK : PLX_ERR_INVAL;
+        goto out;
+    }
+    result = plx_shm_map_topic(plx, topic, max_size);
+
+out:
+    return result;
+}
+
+/*
+ * 功能：向 daemon 分配的 topic ring 发布原始字节。
+ * 入参 plx：已执行对应 topic_init 的上下文。
+ * 入参 topic：已经缓存的精确主题。
+ * 入参 data：payload 地址。
+ * 入参 len：payload 长度。
+ * 返回值：成功 PLX_OK，未初始化 NOTFOUND，慢订阅者 AGAIN，其他失败为负数。
+ * 备注：发布路径不再 shm_open/mmap，业务数据不经过 daemon 或 socket。
+ */
+int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
+                    size_t len)
+{
+    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_topic_t *entry = NULL;
+    plx_shm_ring_t *ring = NULL;
+    plx_shm_slot_t *slots = NULL;
+    plx_shm_slot_t *slot = NULL;
+    uint64_t position = 0u;
+    size_t topic_len = strlen(topic);
+    size_t frame_len = 1u + topic_len + len;
+    size_t index = 0u;
+    int rv = 0;
+    int result = PLX_OK;
+
+    entry = plx_shm_find_topic(state, topic);
+    if (entry == NULL) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
+    ring = entry->ring;
+    result = plx_shm_lock(state->arena_fd, LOCK_SH);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    result = plx_shm_reserve(ring, &position);
+    if (result == PLX_ERR_NOTFOUND) {
+        result = PLX_OK;
+        goto unlock;
+    }
+    if (result != PLX_OK) {
+        goto unlock;
+    }
+    slots = (plx_shm_slot_t *)(ring + 1);
+    slot = &slots[position % ring->capacity];
+    slot->frame[0] = (uint8_t)topic_len;
+    (void)memcpy(slot->frame + 1u, topic, topic_len); /* 返回值仅为目标地址。 */
+    if (len > 0u) {
+        (void)memcpy(slot->frame + 1u + topic_len, data, len); /* 返回值仅为目标地址。 */
+    }
+    slot->frame_len = (uint32_t)frame_len;
+    atomic_store_explicit(&slot->sequence, position + 1u, memory_order_release);
+    for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
+        if (atomic_load_explicit(&ring->subscribers[index].state,
+                                 memory_order_acquire) == PLX_SHM_SUB_ACTIVE) {
+            rv = plx_shm_wake(&ring->subscribers[index]);
+            if (rv != PLX_OK && result == PLX_OK) {
+                result = rv;
+            }
+        }
+    }
+
+unlock:
+    rv = plx_shm_unlock(state->arena_fd);
+    if (rv != PLX_OK && result == PLX_OK) {
+        result = rv;
+    }
+out:
+    return result;
+}
+
+/*
+ * 功能：在已初始化的 daemon topic 区域登记一个固定订阅槽。
+ * 入参 plx：公共层已写入 topic 与回调的上下文。
+ * 返回值：成功 PLX_OK，未初始化 NOTFOUND，槽满 AGAIN，其他失败为负数。
+ * 备注：新订阅从当前 write_pos 开始，不接收历史消息。
  */
 int plx_backend_subscribe(plx_ctx_t *plx)
 {
     plx_uring_state_t *state = plx->backend_state;
+    plx_shm_ring_t *ring = NULL;
+    plx_shm_subscriber_t *subscriber = NULL;
+    uint64_t position = 0u;
+    uint32_t expected = PLX_SHM_SUB_FREE;
+    size_t index = 0u;
+    bool registered = false;
+    int rv = 0;
     int result = PLX_OK;
 
-    if (state->failed) {
-        result = PLX_ERR_IO;
+    if (state->subscription != NULL || state->subscriber_index != SIZE_MAX) {
+        result = PLX_ERR_INVAL;
+        goto out;
     }
+    state->subscriber_index = SIZE_MAX;
+    state->subscription = plx_shm_find_topic(state, plx->topic);
+    if (state->subscription == NULL) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
+    ring = state->subscription->ring;
+    result = plx_shm_lock(state->arena_fd, LOCK_EX);
+    if (result != PLX_OK) {
+        goto subscribe_fail;
+    }
+    for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
+        subscriber = &ring->subscribers[index];
+        expected = PLX_SHM_SUB_FREE;
+        if (atomic_compare_exchange_strong_explicit(&subscriber->state, &expected,
+                PLX_SHM_SUB_REGISTERING, memory_order_acquire, memory_order_relaxed)) {
+            position = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
+            atomic_store_explicit(&subscriber->read_pos, position, memory_order_relaxed);
+            atomic_store_explicit(&subscriber->wake_sequence, 0u, memory_order_relaxed);
+            subscriber->owner_token = ((uint64_t)(unsigned long)getpid() << 32) |
+                                      (uint64_t)(uintptr_t)state;
+            atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_ACTIVE,
+                                  memory_order_release);
+            state->subscriber_index = index;
+            registered = true;
+            break;
+        }
+    }
+    if (!registered) {
+        result = PLX_ERR_AGAIN;
+        goto unlock_fail;
+    }
+    (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
+                                    memory_order_release);
+    result = plx_shm_unlock(state->arena_fd);
+    if (result != PLX_OK) {
+        goto registered_fail;
+    }
+    goto out;
+
+registered_fail:
+    atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE, memory_order_release);
+    (void)atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
+                                    memory_order_acq_rel);
+    state->subscriber_index = SIZE_MAX;
+    goto subscribe_fail;
+unlock_fail:
+    rv = plx_shm_unlock(state->arena_fd);
+    (void)rv; /* 保留原始注册错误。 */
+subscribe_fail:
+    state->subscription = NULL;
+    state->subscriber_index = SIZE_MAX;
+out:
     return result;
 }
 
 /*
- * 功能：完成 io_uring 后端的退订清理。
- * 入参 plx：仍处于已订阅状态的上下文。
- * 返回值：始终返回 PLX_OK。
- * 备注：每次 plx_poll 返回前已回收请求，因此无持续兴趣可删除。
+ * 功能：释放固定订阅槽，保留 daemon 分配的 topic 区域供后续使用。
+ * 入参 plx：持有有效订阅的上下文。
+ * 返回值：成功 PLX_OK，状态或锁操作失败返回负数。
+ * 备注：客户端不释放 topic 区域，也不 shm_unlink 全局 arena。
  */
 int plx_backend_unsubscribe(plx_ctx_t *plx)
 {
-    int result = PLX_OK;
-
-    (void)plx; /* 当前后端无持久请求需要取消。 */
-    return result;
-}
-
-/*
- * 功能：提交 SEND（携带目标端点，等价非阻塞 sendto）并等待对应 CQE，
- *       发送一个完整数据报。
- * 入参 plx：已持有有效 socket 的上下文。
- * 入参 address：目标 AF_UNIX 端点地址。
- * 入参 frame：完整发送帧。
- * 入参 frame_len：发送帧长度。
- * 返回值：成功或端点已消失返回 PLX_OK；接收队列已满返回 PLX_ERR_AGAIN；
- *         其他发送失败返回 PLX_ERR_IO。
- * 备注：发送参数复制到私有堆请求存储，正常路径回收 CQE 后再复用；数据缓冲直接
- *       由 SQE 引用，不经过内核 SENDMSG 的 msghdr 导入路径，规避其偶发 0 字节完成。
- */
-int plx_backend_send(plx_ctx_t *plx, const struct sockaddr_un *address,
-                     const uint8_t *frame, size_t frame_len)
-{
     plx_uring_state_t *state = plx->backend_state;
-    plx_uring_send_request_t *request = NULL;
-    struct io_uring_sqe *sqe = NULL;
-    struct io_uring_cqe completion;
-    int send_error = 0;
+    plx_shm_ring_t *ring = NULL;
+    plx_shm_subscriber_t *subscriber = NULL;
+    uint32_t previous = 0u;
+    int rv = 0;
     int result = PLX_OK;
 
-    (void)memset(&completion, 0, sizeof(completion)); /* 返回值仅为目标地址，无需处理。 */
-    if (state->failed) {
-        result = PLX_ERR_IO;
-        goto out;
-    }
-    request = &state->send;
-    if (frame_len > sizeof(request->frame)) {
+    if (state == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
-    /* 以下 memcpy 返回值仅为目标地址，无需处理。 */
-    (void)memcpy(&request->address, address, sizeof(request->address));
-    (void)memcpy(request->frame, frame, frame_len);
-
-    sqe = plx_uring_get_sqe(&state->ring);
-    if (sqe == NULL) {
-        result = plx_uring_fail(state);
+    if (state->subscription == NULL) {
+        state->subscriber_index = SIZE_MAX;
         goto out;
     }
-    /*
-     * 使用 IORING_OP_SEND 并以 addr2/addr_len 携带目标端点，等价于 sendto。
-     * 本环境实测内核 SENDMSG 请求路径（msghdr/iovec 导入与每环 netmsg 缓存复用）
-     * 会偶发以 res=0 完成并投递空数据报，空帧到收端被判定为 PLX_ERR_PROTO。
-     */
-    sqe->opcode = IORING_OP_SEND;
-    sqe->fd = plx->fd;
-    sqe->addr = (uint64_t)(uintptr_t)request->frame;
-    sqe->len = (uint32_t)frame_len;
-    sqe->addr2 = (uint64_t)(uintptr_t)&request->address;
-    sqe->addr_len = (uint16_t)sizeof(request->address);
-    sqe->msg_flags = MSG_NOSIGNAL | MSG_DONTWAIT;
-    sqe->user_data = PLX_URING_SEND;
-
-    result = plx_uring_submit(&state->ring);
-    if (result != PLX_OK) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-    result = plx_uring_wait_cqe(&state->ring, &completion);
-    if (result != PLX_OK) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-    if (completion.user_data != PLX_URING_SEND) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-
-    if (completion.res < 0) {
-        send_error = -completion.res;
-        if (send_error == EAGAIN || send_error == EWOULDBLOCK) {
-            result = PLX_ERR_AGAIN;
-        } else if (send_error != ENOENT && send_error != ECONNREFUSED) {
-            result = PLX_ERR_IO;
-        }
-        goto out;
-    }
-    if ((size_t)completion.res != frame_len) {
-        result = PLX_ERR_IO;
-    }
-
-out:
-    return result;
-}
-
-/*
- * 功能：提交一次 RECVMSG 并回收该请求的完成结果。
- * 入参 state：已初始化的 io_uring 后端状态。
- * 入参 plx：持有订阅 socket 的上下文。
- * 入参 timeout_ms：大于等于 0 时链接超时请求；-1 表示持续等待。
- * 入参 drain：true 时不等待，仅在数据已到达时收取（MSG_DONTWAIT）。
- * 出参 received：收到数据报时写回字节数，未收到时写回 -1。
- * 返回值：收到一个数据报返回 1；超时或暂无数据返回 0；失败返回 PLX_ERR_* 负数。
- * 备注：请求存储复用状态内的单一接收缓冲区，调用方须在下一个请求前完成帧处理。
- */
-static int plx_uring_receive_once(plx_uring_state_t *state, plx_ctx_t *plx,
-                                  int timeout_ms, bool drain, ssize_t *received)
-{
-    plx_uring_receive_request_t *request = &state->receive;
-    struct io_uring_sqe *receive_sqe = NULL;
-    struct io_uring_sqe *timeout_sqe = NULL;
-    struct io_uring_cqe completion;
-    bool use_timeout = (timeout_ms >= 0) && !drain;
-    bool receive_done = false;
-    bool timeout_done = false;
-    int expected = use_timeout ? 2 : 1;
-    int completed = 0;
-    int receive_result = 0;
-    int timeout_result = 0;
-    int result = PLX_OK;
-
-    (void)memset(&completion, 0, sizeof(completion)); /* 返回值仅为目标地址，无需处理。 */
-    (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
-    request->iov.iov_base = request->frame;
-    request->iov.iov_len = sizeof(request->frame);
-    request->msg.msg_iov = &request->iov;
-    request->msg.msg_iovlen = 1u;
-
-    receive_sqe = plx_uring_get_sqe(&state->ring);
-    if (receive_sqe == NULL) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-    receive_sqe->opcode = IORING_OP_RECVMSG;
-    receive_sqe->flags = use_timeout ? IOSQE_IO_LINK : 0u;
-    receive_sqe->fd = plx->fd;
-    receive_sqe->addr = (uint64_t)(uintptr_t)&request->msg;
-    receive_sqe->len = 1u;
-    receive_sqe->msg_flags = drain ? (MSG_TRUNC | MSG_DONTWAIT) : MSG_TRUNC;
-    receive_sqe->user_data = PLX_URING_RECV;
-
-    if (use_timeout) {
-        request->timeout.tv_sec = (long long)(timeout_ms / 1000);
-        request->timeout.tv_nsec = (long long)(timeout_ms % 1000) * 1000000LL;
-        timeout_sqe = plx_uring_get_sqe(&state->ring);
-        if (timeout_sqe == NULL) {
-            result = plx_uring_fail(state);
-            goto out;
-        }
-        timeout_sqe->opcode = IORING_OP_LINK_TIMEOUT;
-        timeout_sqe->fd = -1;
-        timeout_sqe->addr = (uint64_t)(uintptr_t)&request->timeout;
-        timeout_sqe->len = 1u;
-        timeout_sqe->user_data = PLX_URING_TIMEOUT;
-    }
-
-    result = plx_uring_submit(&state->ring);
-    if (result != PLX_OK) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-
-    while (completed < expected) {
-        result = plx_uring_wait_cqe(&state->ring, &completion);
-        if (result != PLX_OK) {
-            result = plx_uring_fail(state);
-            goto out;
-        }
-        completed++;
-
-        if (completion.user_data == PLX_URING_RECV && !receive_done) {
-            receive_result = completion.res;
-            receive_done = true;
-        } else if (use_timeout && completion.user_data == PLX_URING_TIMEOUT &&
-                   !timeout_done) {
-            timeout_result = completion.res;
-            timeout_done = true;
-        } else {
-            result = PLX_ERR_IO;
-        }
-    }
-
-    if (result != PLX_OK || !receive_done ||
-        (use_timeout && !timeout_done)) {
-        result = plx_uring_fail(state);
-        goto out;
-    }
-
-    if (receive_result >= 0) {
-        *received = (ssize_t)receive_result;
-        result = 1;
-        goto out;
-    }
-    *received = -1;
-    if (use_timeout && receive_result == -ECANCELED &&
-        timeout_result == -ETIME) {
-        result = 0;
-        goto out;
-    }
-    if (!use_timeout && receive_result == -EAGAIN) {
-        result = 0;
-        goto out;
-    }
-    if (timeout_ms == 0 && receive_result == -EAGAIN) {
-        result = 0;
-        goto out;
-    }
-    result = PLX_ERR_IO;
-
-out:
-    return result;
-}
-
-/*
- * 功能：提交一批非阻塞 RECVMSG，回收全部完成结果并同步执行回调。
- * 入参 state：已初始化的 io_uring 后端状态。
- * 入参 plx：持有订阅 socket 的上下文。
- * 入参 limit：本次最多提交的接收请求数，内部上限为 PLX_URING_RECV_BATCH。
- * 出参 handled：本次实际处理的数据报数量。
- * 返回值：成功返回 PLX_OK；失败返回 PLX_ERR_* 负数。
- * 备注：所有请求都带 MSG_DONTWAIT，提交后在同一个 enter 批次内回收 CQE；
- *       队列为空时各请求以 EAGAIN 完成，不阻塞调用线程。
- */
-static int plx_uring_receive_batch(plx_uring_state_t *state, plx_ctx_t *plx,
-                                   uint32_t limit, uint32_t *handled)
-{
-    plx_uring_receive_request_t *request = NULL;
-    struct io_uring_sqe *receive_sqe = NULL;
-    struct io_uring_cqe completion;
-    uint32_t submitted = 0u;
-    uint32_t completed = 0u;
-    uint32_t index = 0u;
-    int handle_status = PLX_OK;
-    int result = PLX_OK;
-
-    if (handled == NULL) {
+    if (state->subscriber_index >= PLX_SHM_MAX_SUBSCRIBERS) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    *handled = 0u;
-    if (limit > PLX_URING_RECV_BATCH) {
-        limit = PLX_URING_RECV_BATCH;
-    }
-    if (limit == 0u) {
-        goto out;
-    }
-    (void)memset(&completion, 0, sizeof(completion)); /* 返回值仅为目标地址，无需处理。 */
-
-    for (index = 0u; index < limit; index++) {
-        request = &state->receive_batch[index];
-        (void)memset(request, 0, sizeof(*request)); /* 返回值仅为目标地址，无需处理。 */
-        request->iov.iov_base = request->frame;
-        request->iov.iov_len = sizeof(request->frame);
-        request->msg.msg_iov = &request->iov;
-        request->msg.msg_iovlen = 1u;
-        receive_sqe = plx_uring_get_sqe(&state->ring);
-        if (receive_sqe == NULL) {
-            result = plx_uring_fail(state);
-            goto out;
-        }
-        receive_sqe->opcode = IORING_OP_RECVMSG;
-        receive_sqe->fd = plx->fd;
-        receive_sqe->addr = (uint64_t)(uintptr_t)&request->msg;
-        receive_sqe->len = 1u;
-        receive_sqe->msg_flags = MSG_TRUNC | MSG_DONTWAIT;
-        receive_sqe->user_data = PLX_URING_RECV_BATCH_BASE + index;
-        submitted++;
-    }
-
-    result = plx_uring_submit(&state->ring);
+    ring = state->subscription->ring;
+    result = plx_shm_lock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
-        result = plx_uring_fail(state);
         goto out;
     }
-
-    for (completed = 0u; completed < submitted; completed++) {
-        result = plx_uring_wait_cqe(&state->ring, &completion);
-        if (result != PLX_OK) {
-            result = plx_uring_fail(state);
-            goto out;
-        }
-        if ((completion.user_data < PLX_URING_RECV_BATCH_BASE) ||
-            (completion.user_data >=
-             (PLX_URING_RECV_BATCH_BASE + (uint64_t)limit))) {
-            result = plx_uring_fail(state);
-            goto out;
-        }
-        index = (uint32_t)(completion.user_data - PLX_URING_RECV_BATCH_BASE);
-        request = &state->receive_batch[index];
-        if (completion.res < 0) {
-            if ((completion.res == -EAGAIN) ||
-                (completion.res == -EWOULDBLOCK)) {
-                continue;
-            }
+    subscriber = &ring->subscribers[state->subscriber_index];
+    atomic_store_explicit(&subscriber->read_pos,
+        atomic_load_explicit(&ring->write_pos, memory_order_acquire),
+        memory_order_release);
+    atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE, memory_order_release);
+    previous = atomic_load_explicit(&ring->active_subscribers,
+                                    memory_order_acquire);
+    if (previous == 0u) {
+        result = PLX_ERR_IO;
+    } else {
+        previous = atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
+                                             memory_order_acq_rel);
+        if (previous == 0u) {
+            (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
+                                            memory_order_acq_rel);
             result = PLX_ERR_IO;
-            goto out;
         }
-        handle_status = plx_internal_handle_frame(plx, request->frame,
-                                                 (size_t)completion.res);
-        if (handle_status < 0) {
-            result = handle_status;
-            goto out;
-        }
-        (*handled)++;
     }
+    rv = plx_shm_unlock(state->arena_fd);
+    if (rv != PLX_OK && result == PLX_OK) {
+        result = rv;
+    }
+    state->subscription = NULL;
+    state->subscriber_index = SIZE_MAX;
 
 out:
     return result;
 }
 
 /*
- * 功能：等待数据报到达，批量接收并同步执行回调。
- * 入参 plx：已完成公共参数和订阅状态检查的上下文。
- * 入参 timeout_ms：大于 0 为有限等待，0 为立即检查，-1 为持续等待。
- * 返回值：处理一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数。
- * 备注：首个数据报按调用方超时等待，随后用 MSG_DONTWAIT 把队列取干，
- *       单次调用最多处理 PLX_POLL_BATCH 个数据报，突发流量下减少提交与唤醒次数。
+ * 功能：等待 futex 或读取共享 ring，并在调用线程同步执行回调。
+ * 入参 plx：已登记订阅槽的上下文。
+ * 入参 timeout_ms：正数有限等待，0 非阻塞，-1 持续等待。
+ * 返回值：处理至少一条返回 1，超时 0，协议或系统错误为负数。
+ * 备注：每次最多处理 PLX_POLL_BATCH 条，EINTR 使用原截止点重试。
  */
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
     plx_uring_state_t *state = plx->backend_state;
-    ssize_t received = -1;
+    plx_shm_subscriber_t *subscriber = NULL;
+    struct timespec deadline;
+    struct timespec remaining;
+    uint32_t expected = 0u;
     uint32_t handled = 0u;
-    uint32_t batch_handled = 0u;
-    int handle_status = PLX_OK;
-    int poll_status = PLX_OK;
+    bool received = false;
+    bool expired = false;
+    long rv = 0;
     int result = PLX_OK;
 
-    if (state->failed) {
-        result = PLX_ERR_IO;
+    if (state == NULL || state->subscription == NULL ||
+        state->subscriber_index >= PLX_SHM_MAX_SUBSCRIBERS) {
+        result = PLX_ERR_INVAL;
         goto out;
     }
-
-    poll_status = plx_uring_receive_once(state, plx, timeout_ms, false,
-                                         &received);
-    if (poll_status < 0) {
-        result = poll_status;
-        goto out;
-    }
-    if (poll_status == 0) {
-        result = 0;
-        goto out;
-    }
-    handle_status = plx_internal_handle_frame(plx, state->receive.frame,
-                                             (size_t)received);
-    if (handle_status < 0) {
-        result = handle_status;
-        goto out;
-    }
-    handled = 1u;
-
-    /* 队列取干：每批提交最多 8 个非阻塞 RECVMSG，队列空时立即停止。 */
-    while (handled < PLX_POLL_BATCH) {
-        batch_handled = 0u;
-        poll_status = plx_uring_receive_batch(
-            state, plx, (uint32_t)(PLX_POLL_BATCH - handled), &batch_handled);
-        if (poll_status != PLX_OK) {
-            result = poll_status;
+    subscriber = &state->subscription->ring->subscribers[state->subscriber_index];
+    (void)memset(&deadline, 0, sizeof(deadline)); /* 返回值仅为目标地址。 */
+    (void)memset(&remaining, 0, sizeof(remaining)); /* 返回值仅为目标地址。 */
+    if (timeout_ms > 0) {
+        result = plx_shm_deadline(timeout_ms, &deadline);
+        if (result != PLX_OK) {
             goto out;
         }
-        if (batch_handled == 0u) {
-            break;
-        }
-        handled += batch_handled;
     }
-    result = 1;
+    for (;;) {
+        while (handled < PLX_POLL_BATCH) {
+            result = plx_shm_receive(plx, &received);
+            if (result != PLX_OK) {
+                goto out;
+            }
+            if (!received) {
+                break;
+            }
+            handled++;
+        }
+        if (handled > 0u) {
+            result = 1;
+            goto out;
+        }
+        if (timeout_ms == 0) {
+            result = 0;
+            goto out;
+        }
+        expected = atomic_load_explicit(&subscriber->wake_sequence,
+                                        memory_order_acquire);
+        result = plx_shm_receive(plx, &received);
+        if (result != PLX_OK) {
+            goto out;
+        }
+        if (received) {
+            handled++;
+            continue;
+        }
+        if (timeout_ms > 0) {
+            result = plx_shm_remaining(&deadline, &remaining, &expired);
+            if (result != PLX_OK) {
+                goto out;
+            }
+            if (expired) {
+                result = 0;
+                goto out;
+            }
+        }
+        rv = syscall(SYS_futex, (uint32_t *)(void *)&subscriber->wake_sequence,
+                     FUTEX_WAIT, expected,
+                     timeout_ms > 0 ? &remaining : NULL, NULL, 0);
+        if (rv == 0 || errno == EAGAIN) {
+            continue;
+        }
+        if (errno == ETIMEDOUT) {
+            result = 0;
+            goto out;
+        }
+        if (errno != EINTR) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
 
 out:
     return result;
 }
 
-#endif /* PLX_BACKEND == PLX_BACKEND_IO_URING */
+#endif
