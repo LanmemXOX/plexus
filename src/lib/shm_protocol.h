@@ -2,7 +2,8 @@
  * 文件：shm_protocol.h
  * 创建日期：2026-11-13
  * 功能：plexusd 全局共享内存布局与 topic 初始化控制协议。
- * 历史：首版引入固定 topic 区域，不允许分配后动态扩容。
+ * 历史：
+ *   2026-11-16 改为只受 arena 大小约束，不再限制全局 topic 数量。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
 #define PLEXUS_SHM_PROTOCOL_H
@@ -20,7 +21,6 @@
 #define PLX_SHM_FRAME_CAPACITY (1u + PLX_MAX_TOPIC + PLX_MAX_PAYLOAD)
 
 #define PLXD_OP_INIT_TOPIC 1u
-#define PLXD_MAX_TOPICS 256u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
 #define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v2"

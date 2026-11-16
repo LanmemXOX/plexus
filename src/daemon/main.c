@@ -4,6 +4,7 @@
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一单一出口和返回值检查。
  *   2026-11-13 实现按页分配、topic_init 控制协议和 ring 初始化。
+ *   2026-11-16 移除全局 topic 数量上限，改为动态记录与哈希索引。
  */
 #define _GNU_SOURCE
 #include "lib/shm_protocol.h"
@@ -43,8 +44,11 @@ typedef struct plxd_state_s {
     uint64_t arena_used;
     uint64_t mapped_size;
     plxd_arena_header_t *mapping;
-    plxd_topic_record_t topics[PLXD_MAX_TOPICS];
+    plxd_topic_record_t *topics;
     size_t topic_count;
+    size_t topic_capacity;
+    size_t *topic_index;
+    size_t topic_index_capacity;
     char arena_name[64];
     char socket_path[PLXD_PATH_SIZE];
     char lock_path[PLXD_PATH_SIZE];
@@ -138,21 +142,153 @@ static uint64_t plxd_topic_hash(const char *topic)
     return hash;
 }
 
-/* 按精确 topic 查找 daemon 固定分配记录。 */
-static plxd_topic_record_t *plxd_find_topic(plxd_state_t *state,
-                                            const char *topic)
+/* 在开放寻址索引中查找 topic 记录编号；返回值 0 表示未找到。 */
+static size_t plxd_topic_index_lookup(const plxd_state_t *state,
+                                      const char *topic, uint64_t hash)
 {
-    plxd_topic_record_t *record = NULL;
-    size_t index = 0u;
+    size_t bucket = 0u;
+    size_t result = 0u;
 
-    for (index = 0u; index < state->topic_count; index++) {
-        if (strcmp(state->topics[index].topic, topic) == 0) {
-            record = &state->topics[index];
+    if (state->topic_index == NULL || state->topic_index_capacity == 0u) {
+        goto out;
+    }
+    bucket = (size_t)(hash % (uint64_t)state->topic_index_capacity);
+    while (state->topic_index[bucket] != 0u) {
+        if (strcmp(state->topics[state->topic_index[bucket] - 1u].topic,
+                   topic) == 0) {
+            result = state->topic_index[bucket];
             goto out;
+        }
+        bucket++;
+        if (bucket == state->topic_index_capacity) {
+            bucket = 0u;
         }
     }
 
 out:
+    return result;
+}
+
+/* 把 topic 记录编号写入开放寻址索引。 */
+static void plxd_topic_index_insert(plxd_state_t *state, size_t record_index,
+                                    uint64_t hash)
+{
+    size_t bucket = 0u;
+
+    bucket = (size_t)(hash % (uint64_t)state->topic_index_capacity);
+    while (state->topic_index[bucket] != 0u) {
+        bucket++;
+        if (bucket == state->topic_index_capacity) {
+            bucket = 0u;
+        }
+    }
+    state->topic_index[bucket] = record_index + 1u;
+}
+
+/* 重建 topic 索引，旧索引在全部记录迁移后释放。 */
+static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
+{
+    size_t *index = NULL;
+    size_t *old_index = NULL;
+    size_t position = 0u;
+    int result = PLX_OK;
+
+    if (capacity == 0u || capacity > SIZE_MAX / sizeof(*index)) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    index = calloc(capacity, sizeof(*index));
+    if (index == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    old_index = state->topic_index;
+    state->topic_index = index;
+    state->topic_index_capacity = capacity;
+    for (position = 0u; position < state->topic_count; position++) {
+        plxd_topic_index_insert(state, position,
+                                plxd_topic_hash(state->topics[position].topic));
+    }
+    free(old_index);
+    index = NULL;
+
+out:
+    free(index);
+    return result;
+}
+
+/* 在追加新记录前保证索引容量低于 75% 负载。 */
+static int plxd_topic_index_prepare(plxd_state_t *state)
+{
+    size_t capacity = 0u;
+    int result = PLX_OK;
+
+    if (state->topic_index_capacity == 0u) {
+        capacity = 1024u;
+    } else if (state->topic_count + 1u >
+               (state->topic_index_capacity * 3u) / 4u) {
+        if (state->topic_index_capacity > SIZE_MAX / 2u) {
+            result = PLX_ERR_NOMEM;
+            goto out;
+        }
+        capacity = state->topic_index_capacity * 2u;
+    }
+    if (capacity != 0u) {
+        result = plxd_topic_index_rebuild(state, capacity);
+    }
+
+out:
+    return result;
+}
+
+/* 按记录容量扩容动态数组；索引与记录数组相互独立。 */
+static int plxd_topics_reserve(plxd_state_t *state)
+{
+    plxd_topic_record_t *grown = NULL;
+    size_t capacity = 0u;
+    int result = PLX_OK;
+
+    if (state->topic_count < state->topic_capacity) {
+        goto out;
+    }
+    if (state->topic_capacity == 0u) {
+        capacity = 1024u;
+    } else {
+        if (state->topic_capacity > SIZE_MAX / 2u) {
+            result = PLX_ERR_NOMEM;
+            goto out;
+        }
+        capacity = state->topic_capacity * 2u;
+    }
+    if (capacity > SIZE_MAX / sizeof(*grown)) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    grown = realloc(state->topics, capacity * sizeof(*grown));
+    if (grown == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    state->topics = grown;
+    state->topic_capacity = capacity;
+
+out:
+    return result;
+}
+
+/* 按精确 topic 在动态记录数组中查找分配记录。 */
+static plxd_topic_record_t *plxd_find_topic(plxd_state_t *state,
+                                            const char *topic)
+{
+    plxd_topic_record_t *record = NULL;
+    size_t entry = 0u;
+    uint64_t hash = 0u;
+
+    hash = plxd_topic_hash(topic);
+    entry = plxd_topic_index_lookup(state, topic, hash);
+    if (entry != 0u) {
+        record = &state->topics[entry - 1u];
+    }
     return record;
 }
 
@@ -252,6 +388,7 @@ static int plxd_allocate_topic(plxd_state_t *state,
     uint64_t region_size = 0u;
     uint64_t capacity = 0u;
     uint64_t end = 0u;
+    uint64_t hash = 0u;
     size_t topic_len = 0u;
     size_t index = 0u;
     int result = PLX_OK;
@@ -285,6 +422,7 @@ static int plxd_allocate_topic(plxd_state_t *state,
     if (result != PLX_OK) {
         goto out;
     }
+    hash = plxd_topic_hash(request->topic);
     record = plxd_find_topic(state, request->topic);
     if (record != NULL) {
         if (record->requested_size != request->max_size) {
@@ -296,8 +434,12 @@ static int plxd_allocate_topic(plxd_state_t *state,
         response->capacity = record->capacity;
         goto out;
     }
-    if (state->topic_count >= PLXD_MAX_TOPICS) {
-        result = PLX_ERR_NOMEM;
+    result = plxd_topics_reserve(state);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    result = plxd_topic_index_prepare(state);
+    if (result != PLX_OK) {
         goto out;
     }
     if (state->arena_used > UINT64_MAX - region_size) {
@@ -321,9 +463,10 @@ static int plxd_allocate_topic(plxd_state_t *state,
     record->region_size = region_size;
     record->capacity = capacity;
     plxd_initialize_ring(state, record);
+    plxd_topic_index_insert(state, state->topic_count, hash);
     state->topic_count++;
     state->arena_used = end;
-    state->mapping->topic_count = state->topic_count;
+    state->mapping->topic_count = (uint64_t)state->topic_count;
     response->offset = record->offset;
     response->region_size = record->region_size;
     response->capacity = record->capacity;
@@ -495,7 +638,7 @@ int main(void)
     state.mapping->magic = PLX_SHM_PROTOCOL_MAGIC;
     state.mapping->version = PLX_SHM_PROTOCOL_VERSION;
     state.mapping->header_size = sizeof(*state.mapping);
-    state.mapping->page_size = state.page_size;
+    state.mapping->page_size = (uint32_t)state.page_size;
     state.mapping->mapped_size = state.mapped_size;
     state.mapping->max_size = PLXD_MAX_ARENA_BYTES;
     state.arena_used = state.page_size;
@@ -560,5 +703,9 @@ out:
         rv = unlink(state.lock_path);
         (void)rv;
     }
+    free(state.topics);
+    state.topics = NULL;
+    free(state.topic_index);
+    state.topic_index = NULL;
     return result;
 }

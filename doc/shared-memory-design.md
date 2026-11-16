@@ -104,7 +104,7 @@ daemon 顺序执行：
 3. 否则从 `arena_used` 分配页对齐区域；
 4. `ftruncate` 扩展全局文件并更新 daemon 自己的 mmap；
 5. 只初始化新 topic 的 ring 元数据，release 发布 `PLX_SHM_RING_READY`；
-6. 保存固定记录并返回响应。
+6. 保存 topic 记录并返回响应。
 
 lib 收到响应后打开全局 arena，按返回偏移 mmap 一次并加入上下文 topic 缓存。后续发布只遍历该缓存，不再 `shm_open` 或 `mmap`。
 
@@ -149,7 +149,7 @@ FREE -> REGISTERING -> ACTIVE
 
 ## 8. 初版限制
 
-- 全局最多 256 个 topic、1 GiB arena；
+- 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
 - 每 topic 固定 16 个订阅槽；
 - topic 区域不回收、不缩容、不扩容；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；

@@ -6,8 +6,8 @@
 
 1. daemon 只负责分配和初始化，不恢复崩溃前的 topic 元数据；重启会清理旧名称并创建新 arena。
 2. daemon 正常退出会 `shm_unlink` 全局 arena。已有映射可能暂时可访问，但不构成受支持的离线运行语义。
-3. 单个 topic 在 daemon 生命周期内不回收、不缩容、不扩容；长期创建不同 topic 会耗尽固定记录或全局空间。
-4. 全局最多 256 个 topic、1 GiB arena；这是初版资源策略，不是协议永久上限。
+3. 单个 topic 在 daemon 生命周期内不回收、不缩容、不扩容；长期创建不同 topic 会持续占用 arena 空间。
+4. 全局 arena 上限 1 GiB；topic 数不再固定限制，只受 arena 和系统内存约束。
 5. 客户端异常退出可能遗留 ACTIVE 订阅槽和陈旧游标，导致容量耗尽；暂无租约、死亡检测或自动剔除。
 
 ## 2. topic_init 与容量
@@ -37,7 +37,13 @@
 
 ## 5. epoll 对照后端
 
-epoll 保留原有目录缓存和 watch 实现，其历史已知风险仍需专项回归：无 watch 元数据粒度、半初始化 watch、扫描窗口和缓存扩容。此次改动只增加统一 `plx_topic_init` 空操作，没有宣称修复全部历史问题。
+epoll 保留原有 AF_UNIX 数据面与目录缓存。合并后仍有以下边界：
+
+1. `recvmmsg` 批量接收时，若当前批次中某一帧被判定为协议错误，处理流程立即返回，同一批已经出队的其余帧不会再处理。
+2. 回调内调用 `plx_close`、`plx_unsubscribe` 或递归 `plx_poll` 时，批量循环没有延迟销毁或重入保护，仍可能访问已释放的上下文。
+3. `plx_cache_rebuild` 先建立 watch 再 `opendir`；若 `opendir` 因 `EMFILE`、`EACCES` 等非 `ENOENT` 错误失败，槽位会留下 `valid=false`、`watch_active=true` 的监听，复用到其他 topic 时可能监听错误目录。
+4. 无 watch 时仅比较目录元数据；在时间戳粒度较粗的文件系统上，同一时间片内的成员变化可能漏检。
+5. 多 endpoint 非阻塞发布可能部分成功；调用方直接重试会让已成功的端点收到重复消息，当前协议没有消息 ID、去重或 ACK。
 
 ## 6. 验证边界
 

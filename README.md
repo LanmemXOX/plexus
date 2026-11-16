@@ -76,7 +76,7 @@ sh script/run_demo.sh
 
 ## 初版限制
 
-- 全局最多 256 个 topic、1 GiB arena；
+- 全局 arena 上限 1 GiB；topic 数只受 arena 和系统内存约束；
 - 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
 - 未初始化 topic 的 shared memory 发布/订阅返回 `PLX_ERR_NOTFOUND`；
 - 慢订阅者导致容量耗尽时返回 `PLX_ERR_AGAIN`；
@@ -87,4 +87,4 @@ sh script/run_demo.sh
 
 ## 验证边界
 
-本工作区只完成代码和静态检查，不在本机编译或运行。GitHub Action 继续按原触发规则分别构建两个后端；Linux 实机验证由后续提交和测试完成。
+本工作区已在 16 vCPU Linux 容器完成两个后端的构建与 demo；GitHub Action 继续按原触发规则分别构建两个后端。
