@@ -18,8 +18,9 @@ Plexus/
 ├── demo/
 │   ├── procTX/           初始化 topic 并发布
 │   └── procRX/           初始化同一 topic、订阅并校验
-├── script/               双进程 + daemon 演示脚本
-└── doc/                  设计、API 和已知限制
+├── script/               双进程 + daemon 演示与扩容测试脚本
+├── test/                 shared memory topic 扩容测试源码
+└── doc/                  设计、API、验证记录和已知限制
 ```
 
 ## 公共接口
@@ -87,4 +88,4 @@ sh script/run_demo.sh
 
 ## 验证边界
 
-本工作区已在 16 vCPU Linux 容器完成两个后端的构建与 demo；GitHub Action 继续按原触发规则分别构建两个后端。
+本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成两个后端的构建与 demo，代码提交为 `354d360`；命令、实际输出和 257/769/1025/1537 topic 扩容测试记录见 [验证记录](doc/verification.md)。GitHub Action 继续按原触发规则分别构建两个后端，但 CI 编译通过不等于并发或异常路径验收。

@@ -80,4 +80,4 @@ if [ "$RX_STATUS" -ne 0 ]; then
     echo "procRX failed with status $RX_STATUS." >&2
     exit "$RX_STATUS"
 fi
-echo "Plexus daemon-owned shared-memory demo passed."
+echo "Plexus demo passed."
