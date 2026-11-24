@@ -100,7 +100,7 @@ sh script/run_demo.sh
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v2.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v3.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
@@ -109,7 +109,7 @@ sh script/run_demo.sh
 - topic 映射偏移和容量；
 - slot sequence 是否等于 `position + 1`；
 - 订阅槽状态、read_pos 和 write_pos；
-- wake_sequence 与 futex 返回值。
+- waiting、wake_sequence 与 futex 返回值，运行态订阅者不应产生唤醒系统调用。
 
 ## 7. 后续工作
 

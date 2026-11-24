@@ -77,9 +77,9 @@ shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射；
 2. 在固定容量内 CAS 预留槽位；
-3. 写完整 topic、payload 和帧长度；
+3. 只写 payload 和 payload 长度，topic 由固定 ring 标识；
 4. release 提交 sequence；
-5. 对活跃订阅者执行 futex 唤醒。
+5. 仅对已设置等待状态的活跃订阅者执行 futex 唤醒。
 
 没有订阅者返回 `PLX_OK`，不写槽。最慢订阅者落后达到 ring 容量时返回 `PLX_ERR_AGAIN`。部分提交后唤醒失败可能返回 `PLX_ERR_IO`，重试是否会产生重复消息由业务决定。
 
@@ -106,7 +106,9 @@ int result = plx_poll(plx, 3000);
 - `timeout_ms == 0`：立即检查；
 - `timeout_ms == -1`：持续等待。
 
-shared memory 快路径只读 ring。空 ring 使用进程间共享 futex 等待，发布端递增 `wake_sequence` 后唤醒。单次调用最多处理内部批量常量 32 条，回调在调用线程逐条执行。
+shared memory 快路径只读 ring，回调直接引用共享 payload，topic 来自当前订阅上下文。空 ring 先设置等待状态并再次检查 ring，再使用进程间共享 futex；发布端只对等待中的订阅者递增 `wake_sequence` 并唤醒。单次调用最多处理内部批量常量 32 条，回调在调用线程逐条执行。
+
+同一上下文的 `plx_poll` 不得与其他线程的 `plx_unsubscribe` 或 `plx_close` 并发。回调内禁止 `plx_poll`、`plx_unsubscribe` 和 `plx_close`。
 
 ## 8. plx_unsubscribe 与 plx_close
 

@@ -118,7 +118,8 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
  * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
  * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
  * 备注：事件就绪后会继续把接收队列取干（单次调用上限为内部批量常量），
- *       回调在调用线程内逐条同步执行。
+ *       回调在调用线程内逐条同步执行。同一上下文的 poll 不得与其他线程的
+ *       unsubscribe/close 并发；回调内禁止 poll、unsubscribe 和 close。
  */
 int plx_poll(plx_ctx_t *plx, int timeout_ms);
 

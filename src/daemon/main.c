@@ -357,7 +357,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->header_size = sizeof(*ring);
     ring->capacity = (uint32_t)record->capacity;
     ring->max_subscribers = PLX_SHM_MAX_SUBSCRIBERS;
-    ring->frame_capacity = PLX_SHM_FRAME_CAPACITY;
+    ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
     ring->mapping_size = record->region_size;
     ring->topic_hash = plxd_topic_hash(record->topic);
     (void)memcpy(ring->topic, record->topic, strlen(record->topic) + 1u); /* 返回值仅为目标地址。 */
@@ -367,13 +367,14 @@ static void plxd_initialize_ring(plxd_state_t *state,
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         atomic_init(&ring->subscribers[index].state, PLX_SHM_SUB_FREE);
         atomic_init(&ring->subscribers[index].wake_sequence, 0u);
+        atomic_init(&ring->subscribers[index].waiting, 0u);
         atomic_init(&ring->subscribers[index].read_pos, 0u);
         ring->subscribers[index].owner_token = 0u;
     }
     slots = (plx_shm_slot_t *)(ring + 1);
     for (index = 0u; index < record->capacity; index++) {
         atomic_init(&slots[index].sequence, 0u);
-        slots[index].frame_len = 0u;
+        slots[index].payload_len = 0u;
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
 }

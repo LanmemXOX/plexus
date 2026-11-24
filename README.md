@@ -88,4 +88,4 @@ sh script/run_demo.sh
 
 ## 验证边界
 
-本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成两个后端的构建与 demo，代码提交为 `354d360`；命令、实际输出和 257/769/1025/1537 topic 扩容测试记录见 [验证记录](doc/verification.md)。GitHub Action 继续按原触发规则分别构建两个后端，但 CI 编译通过不等于并发或异常路径验收。
+本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成两个后端的构建与 demo，代码提交为 `354d360`；命令、实际输出和 257/769/1025/1537 topic 扩容测试记录见 [验证记录](doc/verification.md)。该历史结果不覆盖当前 v3 优化；当前修改尚未在本机编译、运行或压测。GitHub Action 继续按原触发规则分别构建两个后端，但 CI 编译通过不等于并发或异常路径验收。

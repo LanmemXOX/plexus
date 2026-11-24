@@ -43,12 +43,12 @@ uint64_t plx_internal_topic_hash(const char *topic);
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
 
 /*
- * 功能：校验共享帧并按精确 topic 同步执行回调。
+ * 功能：校验 epoll 传输帧并按精确 topic 同步执行回调。
  * 入参 plx：已完成订阅的上下文。
  * 入参 frame：1 字节 topic 长度、topic 和 payload 组成的帧。
  * 入参 frame_len：帧实际长度。
  * 返回值：处理事件返回 1，非法帧返回 PLX_ERR_PROTO。
- * 备注：消息指针仅在同步回调期间有效。
+ * 备注：消息指针仅在同步回调期间有效；共享后端不经过此函数。
  */
 int plx_internal_handle_frame(plx_ctx_t *plx, const uint8_t *frame,
                               size_t frame_len);

@@ -24,7 +24,7 @@ procTX / procRX
        | 创建/扩展全局 arena，返回 offset + region_size + capacity
        |
        v
-全局 POSIX shm：/plx-<uid>-arena-v2
+全局 POSIX shm：/plx-<uid>-arena-v3
        |
        +-- 第 0 页：arena header
        +-- topic A：固定页范围，ring header + slots
@@ -77,7 +77,8 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic`。
 每个 topic 区域包含：
 
 - `plx_shm_ring_t`：完整 topic、FNV-1a 64 哈希、固定区域大小、消息容量、16 个订阅槽、写位置；
-- `plx_shm_slot_t[]`：release/acquire 序列号、帧长度、topic + payload 帧。
+- `plx_shm_slot_t[]`：release/acquire 序列号、payload 长度和固定 4096 字节 payload；
+- 订阅者的注册状态、读游标、等待状态和发布写位置按 64 字节 cache line 隔离。topic 已在 ring 中唯一确定，不再为每条消息重复写入。
 
 容量由 daemon 固定计算：
 
@@ -91,9 +92,11 @@ capacity = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)
 
 控制面使用当前用户的 `AF_UNIX SOCK_SEQPACKET`：
 
-- socket：`/tmp/plx-<uid>-daemon-v2.sock`；
-- 单例锁：`/tmp/plx-<uid>-daemon-v2.lock`；
-- arena：`/plx-<uid>-arena-v2`。
+- socket：`/tmp/plx-<uid>-daemon-v3.sock`；
+- 单例锁：`/tmp/plx-<uid>-daemon-v3.lock`；
+- arena：`/plx-<uid>-arena-v3`。
+
+v3 的共享布局与 v2 不兼容，切换前必须停止旧客户端和 daemon，清理旧实例后使用同一版本重启。
 
 请求包含 magic、版本、结构大小、操作码、完整 topic 和 `max_size`。响应包含状态、偏移、页对齐区域大小和容量。
 
@@ -112,7 +115,7 @@ lib 收到响应后打开全局 arena，按返回偏移 mmap 一次并加入上�
 
 ### 6.1 注册与发布
 
-`flock(arena_fd, LOCK_SH)` 用于发布，`LOCK_EX` 用于订阅槽注册/退订。共享锁仍允许多个发布者并发执行 CAS 预留；独占锁防止新订阅者的初始游标跨越已经提交的消息。
+`flock(arena_fd, LOCK_SH)` 用于发布，`LOCK_EX` 用于订阅槽注册/退订。共享锁仍允许多个发布者并发执行 CAS 预留；独占锁防止新订阅者的初始游标跨越已经提交的消息。预留、提交和等待状态唤醒必须全部位于该锁范围内；移除 flock 前必须重新设计注册/退订与发布的同步协议。
 
 订阅槽状态为：
 
@@ -127,16 +130,18 @@ FREE -> REGISTERING -> ACTIVE
 1. 查找已初始化 topic 缓存；
 2. 读取所有 ACTIVE 订阅者的游标，容量不足返回 `PLX_ERR_AGAIN`；
 3. CAS `write_pos` 预留逻辑位置；
-4. 写 topic、payload 和帧长度；
+4. 写 payload 和 payload 长度，不再复制 topic；
 5. release 写 `slot.sequence = position + 1`；
-6. 对 ACTIVE 订阅槽递增 `wake_sequence` 并执行 `FUTEX_WAKE`；
+6. 仅对 `waiting != 0` 的 ACTIVE 订阅槽递增 `wake_sequence` 并执行 `FUTEX_WAKE`，运行中的订阅者不进入内核；
 7. 没有订阅者时返回 `PLX_OK`，不写槽。
 
 ### 6.3 接收
 
-`plx_poll` 先进行用户态检查：acquire 读取 slot sequence，匹配后同步执行回调，再 release 推进订阅游标。单次最多处理 `PLX_POLL_BATCH` 条。
+`plx_poll` 先进行用户态检查：acquire 读取 slot sequence，匹配后直接从共享 payload 构造回调消息，同步执行回调，再 release 推进订阅游标。topic 指针使用当前订阅上下文的完整 topic，生命周期仍仅覆盖回调。单次最多处理 `PLX_POLL_BATCH` 条。
 
-空 ring 时记录 `wake_sequence`，再次检查 ring，然后使用共享 `FUTEX_WAIT`。EAGAIN 表示等待期间已被唤醒，EINTR 使用原单调时钟截止点重试。
+空 ring 时先设置 `waiting=1` 并读取 `wake_sequence`，再次检查 ring，然后使用共享 `FUTEX_WAIT`；退出等待路径时清除 `waiting`。EAGAIN 表示等待期间已被唤醒，EINTR 使用原单调时钟截止点重试。发布者只在等待状态已建立时唤醒，避免运行态订阅者的无效系统调用。
+
+当前仍是“应用 payload → 共享槽”的一次复制，不含应用缓冲区 loan，也不宣称端到端零拷贝。回调不得调用 `plx_poll`、`plx_unsubscribe` 或 `plx_close`；其他线程也不得与同一上下文的 poll 并发执行这些生命周期操作。
 
 ## 7. 生命周期
 
@@ -154,6 +159,9 @@ FREE -> REGISTERING -> ACTIVE
 - topic 区域不回收、不缩容、不扩容；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
 - `flock` 是初版全局协调锁，后续可按 topic 拆分；
+- 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
+- 本轮只做条件唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
+- 性能优化尚无本机或 Action 压测证据，不能引用设计会话中的理论延迟作为本项目实测值；
 - 共享 ring 不支持跨节点，daemon 也不是跨节点转发进程；
 - 回调内禁止 close、unsubscribe 和递归 poll。
 
