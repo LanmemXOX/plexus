@@ -40,7 +40,7 @@ make -C "$ROOT" debug CC=gcc \
 
 mkdir -p "$LOG_DIR"
 cc -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -Wconversion \
-    -Wsign-conversion -I"$ROOT/inc" "$ROOT/test/shm_topic_growth.c" \
+    -Wsign-conversion -I"$ROOT/inc" -I"$ROOT/src" "$ROOT/test/shm_topic_growth.c" \
     -L"$ROOT/build/lib" -lplexus -Wl,-rpath,"$ROOT/build/lib" \
     -pthread -lrt -o "$TEST_BIN"
 

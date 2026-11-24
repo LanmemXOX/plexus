@@ -3,7 +3,13 @@
  * 功能: 验证 shared memory 后端在 topic 扩容后的重复初始化、大小冲突和实际收发。
  * 历史:
  *   2026-11-16 新增 257/769/1025/1537 topic 边界测试，覆盖动态记录与哈希索引扩容。
+ *   2026-11-24 topic 区域大小改为由 shm_protocol.h 布局推导，修复 v3 下
+ *              写死 12288 导致的最小区域不足。
  */
+
+#include "lib/shm_protocol.h"
+
+#include <plexus/plexus.h>
 
 #include <errno.h>
 #include <stdbool.h>
@@ -13,11 +19,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <plexus/plexus.h>
-
-#define TEST_TOPIC_SIZE 12288u
-#define TEST_TOPIC_SIZE_DIFF 16384u
+/* 最小 topic 区域由 shm_protocol.h 的布局推导：ring 头加最少槽位。
+ * 协议改动后该值自动跟随，不再依赖手写的 v2 常量。 */
+#define TEST_TOPIC_SIZE \
+    ((size_t)(sizeof(plx_shm_ring_t) + \
+              ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t))))
+/* 只用于验证"不同 max_size 必须被拒绝"，因此必须严格大于最小区域。 */
+#define TEST_TOPIC_SIZE_DIFF (TEST_TOPIC_SIZE + 4096u)
 #define TEST_PAYLOAD "growth-ok"
+
+_Static_assert(TEST_TOPIC_SIZE_DIFF > TEST_TOPIC_SIZE,
+               "conflict size must exceed the layout minimum");
 
 typedef struct test_expect_s {
     const char *topic;

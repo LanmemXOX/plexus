@@ -2,8 +2,8 @@
 
 ## 代码与环境
 
-- 验证对象：库代码提交 `354d3602cc1733d5cc537c3b434fb5d7ee413220`；本记录所在的提交只新增测试、验证文档并调整演示提示，不修改库代码。
-- 环境：Linux `6.8.0-111-generic`，16 vCPU，GCC 15.2.0，x86_64；验证日期 2026-11-16。
+- 验证对象：`share-memory` 分支的 v3 共享内存协议代码（HEAD `6104937`，`feat: 优化共享内存后端为 v3 协议`）；本记录随后的提交只调整测试常量、perf 工具与文档，不修改库代码与协议。
+- 环境：Linux `6.8.0-111-generic`，16 vCPU，GCC 15.2.0，x86_64；验证日期 2026-11-24。
 - 说明：以下命令都在工作区根目录执行，`build/` 不作为提交内容。
 
 ## 两后端构建与 demo
@@ -44,7 +44,15 @@ sh script/run_demo.sh
 script/test_shm_topic_growth.sh
 ```
 
-脚本构建 shared memory 后端，并为每个边界值启动独立的 `plexusd`，运行 `test/shm_topic_growth.c`。实际输出：
+脚本构建 shared memory 后端，并为每个边界值启动独立的 `plexusd`，运行 `test/shm_topic_growth.c`。测试使用的单 topic 区域大小不再写死常量，而是由 `src/lib/shm_protocol.h` 的布局在编译期算出：
+
+```c
+#define TEST_TOPIC_SIZE \
+    ((size_t)(sizeof(plx_shm_ring_t) + \
+              ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t))))
+```
+
+v3 布局下 `sizeof(plx_shm_ring_t)` 为 4288 B、`sizeof(plx_shm_slot_t)` 为 4112 B、`PLX_SHM_MIN_SLOTS` 为 2，因此最小区域为 12512 B。实际输出：
 
 ```text
 N=257 init=ok repeat=ok diff_size=ok pubsub=3
@@ -66,12 +74,16 @@ shared-memory topic growth tests passed.
 
 本验证覆盖编译、demo、动态 topic 扩容和基本收发，不覆盖多进程长时间并发、异常退出/崩溃恢复、恶意客户端、`mmap/flock` 故障注入或生产容量验收；这些仍以 `doc/known-limitations.md` 为准。
 
-## v3 优化后的补充回归（待 Linux 环境执行）
+## v3 优化后的补充回归（已完成）
 
-本次共享协议升级为 v3，必须重启 daemon 和全部客户端。除上述基础测试外，还应补充：
+本次共享协议升级为 v3，必须重启 daemon 和全部客户端。以下项目已在 2026-11-24 的 16 vCPU Linux 容器上实际执行（第 1–5 项在同一天的头一轮 v3 验证中执行，第 6–7 项在本轮执行；两轮均针对同一个 HEAD `6104937`），探针程序临时编译于 `/tmp`，不进入仓库：
 
-1. **运行态不唤醒**：订阅者持续消费时记录 futex 系统调用计数，确认发布者不发送无意义唤醒；订阅者空转进入等待后仍能收到下一条消息。
-2. **等待/超时边界**：分别执行 `poll(0)`、有限超时和无限等待，覆盖消息恰好在睡前二次检查前后到达的竞态。
-3. **零长度与最大 payload**：验证 `len=0`、`len=4096` 以及超限拒绝；回调 topic 仍等于完整订阅字符串，payload 指针只在回调期间使用。
-4. **多发布者交错**：两个及以上发布者持续写入，校验提交顺序、订阅游标与固定容量背压；单独记录前序发布者被暂停时的队首阻塞现象。
-5. **基准对照**：同机、同 payload、同发布/订阅数量比较优化前后版本，报告 pps、CPU、p50/p99/max 和 futex 次数，不把未运行版本标记为性能提升。
+1. **运行态不唤醒**：用 `LD_PRELOAD` 拦截 `syscall` 统计 `SYS_futex`。订阅者持续消费时只出现 `FUTEX_WAIT=1`、发布者 `FUTEX_WAKE=0`；订阅者阻塞在 `plx_poll(5000)` 后 1 s 发布，实测 `waited_ms=1041 count=1`、发布侧 `FUTEX_WAKE=1`；`plx_poll(-1)` 无限等待 800 ms 后发布，`waited_ms=829 count=1`、`FUTEX_WAKE=1`。说明 `waiting` 条件唤醒真实生效且不产生空唤醒。
+2. **等待/超时边界**：`plx_poll(200)` 无消息时返回 0、耗时 201 ms；`plx_poll(0)` 立即返回 0、耗时 0 ms；发布与 poll 交替 2000 轮为 `hit=2000 timeout=0 miss=0`。
+3. **零长度与最大 payload**：`len=0` → `poll=1 len=0`；`len=4096` → `poll=1 len=4096 last=0x5A`；`len=4097` → `-1`（`PLX_ERR_INVAL`）。
+4. **单订阅者背压**：65536 B 区域得到 14 个槽，第 15 次发布开始返回 `PLX_ERR_AGAIN`（-11），`drained count=14` 后可继续发布；同一上下文重复订阅返回 -1，第 17 个订阅者返回 -11（16 槽上限）。
+5. **多线程收发**：单线程发布 + 主线程 poll 共 20000 包，`recv=20000 pub_ok=20000 again=184 err=0`。
+6. **基准冒烟**（`perf/` 未跟踪，见该目录 README）：`--backend shm` 下 1 组 × 16 topic、100k pps、256 B、2 s → 3,200,000 包，逐进程 `tx_pps=1,599,788.8`，`loss=0`、`tx_pub_errors=0`、`seq_gaps=0`、`malformed=0`，p99 = 0 µs、max 257.7 µs；4 组 × 16 topic、50k pps、256 B、3 s → 9,600,000 包，四组 `tx_pps` 合计 2,281,332（568,463–576,579/组），指标同样全部为 0，p99 = 3 µs、max 264.9 µs。两条均为 `perf comparison passed`。
+7. **topic 区域下限**：`perfTX --print-topic-size-min` 输出 `12512`；`--topic-size 12288` 被脚本拒绝（`perf: --topic-size must be 12512..1073741824`，exit 2），`--topic-size 12512` 正常跑完 2000 包、`loss=0`。同一 daemon 上用探针确认 `plx_topic_init` 的边界：`12511 → -1`、`12512 → 0`、`16384 → 0`，说明下限正好等于 `sizeof(plx_shm_ring_t) + 2 × sizeof(plx_shm_slot_t)`，没有放宽校验。
+
+未覆盖：多发布者同时写入同一 topic 的交错顺序、发布者被暂停时的队首阻塞、以及跨版本（v2 与 v3）的基准对照，均未在本轮执行。

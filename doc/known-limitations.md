@@ -50,6 +50,6 @@ epoll 保留原有 AF_UNIX 数据面与目录缓存。合并后仍有以下边�
 ## 6. 验证边界
 
 - GitHub Action 当前主要验证两种宏配置的编译和产物，不等于并发、协议交互或 demo 运行通过。
-- 本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成两个后端的构建与 demo，代码提交为 `354d360`；命令、实际输出和 257/769/1025/1537 topic 扩容测试记录见 [验证记录](verification.md)。
-- 已覆盖：两种后端的编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`。
+- 本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成两个后端的构建与 demo，并跑通 257/769/1025/1537 topic 扩容测试与 v3 运行时回归；验证日期 2026-11-24，命令与实际输出见 [验证记录](verification.md)。该记录不写死提交哈希，避免文档与分支 HEAD 对不上。
+- 已覆盖：两种后端的编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`，以及 v3 的条件唤醒、超时边界、零长度与最大 payload、固定容量背压。
 - 未覆盖：多进程长时间并发、异常退出/daemon 崩溃恢复、恶意客户端、`mmap`/`flock` 故障注入和生产容量验收；这些仍不能由当前 demo/测试证明。
