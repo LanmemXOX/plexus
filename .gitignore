@@ -3,3 +3,4 @@ build/
 
 # Editor settings
 .vscode/
+perf/build/
