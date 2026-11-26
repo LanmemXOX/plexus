@@ -1,6 +1,6 @@
 # Plexus perf 三类拓扑验证报告（T1 / T2 / T3）
 
-分支 `share-memory` @ `4d44060`　日期 2026-11-25　`perf/` 未跟踪、未提交
+分支 `share-memory` @ `4d44060`　日期 2026-11-25　`perf/` 已入库（`980ba54`）
 
 本报告汇总第三阶段的三组拓扑测量：
 
@@ -218,7 +218,7 @@
 
 # 第二部分：T2 / T3 拓扑矩阵
 
-日期：2026-11-25　分支：share-memory @ 4d44060　`perf/` 未跟踪、未提交
+日期：2026-11-25　分支：share-memory @ 4d44060　`perf/` 已入库（`980ba54`）
 
 ## 环境
 
@@ -508,6 +508,6 @@ bash .perf-results/run_matrix_epoll_safe.sh
 .perf-results/run_matrix_epoll_safe.sh T2/T3 epoll 安全档驱动
 ```
 
-`perf/` 目录仍是 8 个文件、未跟踪未提交（`Makefile`、`README.md`、`common/perf_common.c`、
+`perf/` 目录共 8 个文件，已入库（`980ba54`）（`Makefile`、`README.md`、`common/perf_common.c`、
 `include/perf_common.h`、`perfRX/main.c`、`perfTX/main.c`、`script/run_perf.sh`、
 `script/run_topology.sh`）。

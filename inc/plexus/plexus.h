@@ -24,7 +24,8 @@ extern "C" {
 typedef struct plx_ctx_s plx_ctx_t;
 typedef int plx_sub_id_t;
 
-/* 当前允许传入 NULL；保留 size 仅为后续扩展配置时识别版本。 */
+/* 传 NULL 表示使用默认配置；传非 NULL 时 size 必须等于 sizeof(plx_config_t)。
+ * size 只用于 ABI 大小校验，不改变 topic/payload 上限或后端选择。 */
 typedef struct plx_config_s {
     uint32_t size;
 } plx_config_t;
