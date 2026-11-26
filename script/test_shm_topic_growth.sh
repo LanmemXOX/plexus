@@ -34,7 +34,6 @@ fi
 
 make -C "$ROOT" clean
 make -C "$ROOT" debug CC=gcc \
-    CPPFLAGS='-DPLX_BACKEND=PLX_BACKEND_IO_URING' \
     CFLAGS='-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread' \
     LDFLAGS='-Wl,--fatal-warnings'
 

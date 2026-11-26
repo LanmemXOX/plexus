@@ -34,7 +34,7 @@
 #define PERF_RATE_MAX 1000000u
 #define PERF_DURATION_MAX 3600u
 #define PERF_TIMEOUT_MAX_MS 3600000u
-/* 每个 topic 在共享内存后端申请的固定区域大小；epoll 后端忽略该值。 */
+/* 每个 topic 在共享内存后端申请的固定区域大小。 */
 #define PERF_TOPIC_SIZE_DEFAULT 65536u
 /* 最小区域由 shm_protocol.h 的布局推导：ring 头加最少槽位。
  * 协议布局改动后该下限自动跟随，不再依赖手写常量。 */

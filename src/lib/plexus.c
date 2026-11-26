@@ -3,6 +3,7 @@
  * 功能: 公共 API、参数校验、订阅状态和后端分发。
  * 历史:
  *   2026-11-12 将 AF_UNIX、目录缓存和传输细节完整迁入具体后端。
+ *   2026-11-26 裁剪为只保留共享内存后端，删除数据报帧解析。
  */
 #include "internal.h"
 
@@ -39,60 +40,11 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
     return valid;
 }
 
-int plx_internal_handle_frame(plx_ctx_t *plx, const uint8_t *frame,
-                              size_t frame_len)
-{
-    plx_msg_t message;
-    char topic[PLX_MAX_TOPIC + 1u];
-    size_t topic_len = 0u;
-    size_t payload_len = 0u;
-    const void *nul = NULL;
-    int result = PLX_OK;
-
-    (void)memset(&message, 0, sizeof(message)); /* 返回值仅为目标地址。 */
-    (void)memset(topic, 0, sizeof(topic)); /* 返回值仅为目标地址。 */
-    if (frame_len < 1u || frame_len > PLX_FRAME_SIZE) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    topic_len = frame[0];
-    if (topic_len == 0u || topic_len > PLX_MAX_TOPIC ||
-        frame_len < 1u + topic_len) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    nul = memchr(frame + 1u, '\0', topic_len);
-    if (nul != NULL) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    if (topic_len != strlen(plx->topic) ||
-        memcmp(frame + 1u, plx->topic, topic_len) != 0) {
-        result = 1;
-        goto out;
-    }
-    payload_len = frame_len - 1u - topic_len;
-    if (payload_len > PLX_MAX_PAYLOAD) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    (void)memcpy(topic, frame + 1u, topic_len); /* 返回值仅为目标地址。 */
-    topic[topic_len] = '\0';
-    message.topic = topic;
-    message.data = frame + 1u + topic_len;
-    message.len = payload_len;
-    plx->callback(&message, plx->user_data);
-    result = 1;
-
-out:
-    return result;
-}
-
 /*
  * 功能：打开并初始化一个 Plexus 上下文。
  * 入参 cfg：NULL 使用默认配置；非 NULL 时校验 size 字段。
  * 返回值：成功返回上下文指针，失败返回 NULL。
- * 备注：传输资源完全由编译期选择的后端持有。
+ * 备注：传输资源由共享内存后端持有，首次 topic_init 才连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
@@ -151,7 +103,7 @@ out:
  * 入参 topic：1～64 字节精确主题。
  * 入参 max_size：topic 区域总字节上限，必须大于 0。
  * 返回值：成功 PLX_OK，参数或后端分配失败返回负数。
- * 备注：shared memory 后端只通过 daemon 分配；epoll 后端为空操作。
+ * 备注：topic 区域由 daemon 按页分配并缓存，重复调用不得改变大小。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
@@ -180,7 +132,7 @@ out:
  * 入参 data：payload 地址；len 为 0 时允许 NULL。
  * 入参 len：payload 长度，最大 4096 字节。
  * 返回值：成功 PLX_OK，队列满 PLX_ERR_AGAIN，其他失败为负数。
- * 备注：公共层只校验参数，不接触 socket、共享内存或文件系统。
+ * 备注：公共层只校验参数，不直接接触共享内存或 futex。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {

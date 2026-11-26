@@ -50,9 +50,9 @@ typedef struct perf_rx_topic_s {
     uint64_t max_latency_ns;
     uint64_t seq_gaps;
     uint64_t out_of_order;
-    /* AF_UNIX SOCK_DGRAM 单写者对单端点严格保序，同一 writer 的 seq 回退只可能
-     * 是重复投递（epoll 多端点部分成功后调用方整帧重试）。duplicates 与
-     * out_of_order 同步累加，前者用于报告口径，后者保留给旧脚本读取。 */
+    /* 共享 ring 按预留顺序写槽，正常路径严格保序；同一 writer 的 seq 回退按重复
+     * 投递计数。duplicates 与 out_of_order 同步累加，前者用于报告口径，后者
+     * 保留给旧脚本读取。 */
     uint64_t duplicates;
     uint64_t malformed;
     uint64_t time_errors;

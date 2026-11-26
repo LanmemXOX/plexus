@@ -125,7 +125,7 @@ int main(void)
     (void)printf("procRX: subscribed to %s\n", DEMO_TOPIC);
     /* 输出失败不影响订阅状态 */
 
-    /* epoll 驱动等待在 lib 内完成；回调由当前线程在 plx_poll 中执行。 */
+    /* futex 等待在 lib 内完成；回调由当前线程在 plx_poll 中执行。 */
     while (state.done != true) {
         poll_status = plx_poll(plx, 3000);
         if (poll_status < 0) {

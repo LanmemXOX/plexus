@@ -7,13 +7,15 @@
 #   2026-11-10 新增 perf 延迟与吞吐对比 demo 的启动脚本。
 #   2026-11-11 支持 --topics 多 topic；新增 --groups 并发进程组、
 #              --topics-per-group 与 --spin-us，输出多进程多 topic 汇总。
-#   2026-11-16 新增 --backend/--topic-size 与 daemon 托管；每进程上限
+#   2026-11-16 新增 --topic-size 与 daemon 托管；每进程上限
 #              1024 topic，解除 shared memory 全局 256 topic 限制。
 #   2026-11-24 --topic-size 下限改为读取 perfTX --print-topic-size-min，
 #              由 shm_protocol.h 布局决定，不再硬编码 12288。
 #   2026-11-25 测量稳定性改造：新增 --repeat/--csv/--warmup-ms/--rx-idle-mode，
 #              每轮独立采样并给出中位数与极差；输出环境指纹；启用 -e 与
 #              pipefail；删除重复的 if/else 死分支。
+#   2026-11-26 本分支只保留共享内存后端，删除 --backend 与 epoll 构建分支；
+#              daemon 托管改为无条件执行。
 
 # 用 sh 调用时切换到 bash：脚本使用数组与 pipefail，dash 不支持。
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -40,7 +42,6 @@ timeout_ms=""
 spin_us=""
 warmup_ms=""
 rx_idle_mode=""
-backend=epoll
 repeat=3
 csv_path=""
 do_build=1
@@ -65,7 +66,6 @@ Usage: run_perf.sh [options]
   --topic-size BYTES      shared-memory region per topic, MIN..1073741824,
                           default 65536; MIN is derived from the
                           shm_protocol.h layout (see --print-topic-size-min)
-  --backend NAME          epoll or shm, default epoll; shm requires plexusd
   --duration SEC          TX duration, 1..3600, default 5
   --timeout-ms MS         RX wait limit, 1000..3600000, default duration*1000+5000
   --spin-us US            TX tail spin window, 0..5000, default: auto-calibrated
@@ -174,14 +174,6 @@ while [ $# -gt 0 ]; do
             topic_size=$2
             shift 2
             ;;
-        --backend)
-            if [ $# -lt 2 ]; then
-                usage
-                exit 2
-            fi
-            backend=$2
-            shift 2
-            ;;
         --duration)
             if [ $# -lt 2 ]; then
                 usage
@@ -275,14 +267,6 @@ if ! is_uint "$topic_size" || [ "$topic_size" -lt 1 ]; then
     printf 'perf: --topic-size must be a positive integer\n' >&2
     exit 2
 fi
-case "$backend" in
-    epoll|shm)
-        ;;
-    *)
-        printf 'perf: --backend must be epoll or shm\n' >&2
-        exit 2
-        ;;
-esac
 if ! is_uint "$duration" || [ "$duration" -lt 1 ] || [ "$duration" -gt 3600 ]; then
     printf 'perf: --duration must be 1..3600\n' >&2
     exit 2
@@ -387,17 +371,9 @@ if [ "$do_build" -eq 1 ]; then
         printf 'perf: clean failed\n' >&2
         exit 1
     fi
-    if [ "$backend" = "shm" ]; then
-        if ! make -C "$PERF_DIR" \
-                CPPFLAGS='-DPLX_BACKEND=PLX_BACKEND_IO_URING'; then
-            printf 'perf: shared-memory build failed\n' >&2
-            exit 1
-        fi
-    else
-        if ! make -C "$PERF_DIR"; then
-            printf 'perf: epoll build failed\n' >&2
-            exit 1
-        fi
+    if ! make -C "$PERF_DIR"; then
+        printf 'perf: build failed\n' >&2
+        exit 1
     fi
 fi
 for binary in perfTX perfRX; do
@@ -407,7 +383,7 @@ for binary in perfTX perfRX; do
         exit 1
     fi
 done
-if [ "$backend" = "shm" ] && [ ! -x "$BIN_DIR/plexusd" ]; then
+if [ ! -x "$BIN_DIR/plexusd" ]; then
     printf 'perf: plexusd missing; run make -C %s\n' "$PERF_DIR" >&2
     exit 1
 fi
@@ -477,9 +453,6 @@ group_topic_list()
 
 start_daemon()
 {
-    if [ "$backend" != "shm" ]; then
-        return 0
-    fi
     "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
     daemon_pid=$!
     wait_count=0
@@ -605,8 +578,8 @@ if [ -n "$rx_idle_mode" ]; then
 fi
 
 print_environment
-printf 'config: backend=%s groups=%s topics="%s" rate=%spps/topic ' \
-    "$backend" "$groups" "$displayed" "$rate"
+printf 'config: groups=%s topics="%s" rate=%spps/topic ' \
+    "$groups" "$displayed" "$rate"
 printf 'size=%sB topic_size=%sB duration=%ss timeout_ms=%s ' \
     "$size" "$topic_size" "$duration" "$timeout_ms"
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s\n' \
@@ -621,7 +594,7 @@ if [ -n "$csv_path" ]; then
     # 表头只在文件不存在或为空时写一次，便于同一路径跨速率档追加。
     if [ ! -s "$csv_path" ]; then
         printf '%s\n' \
-            'backend,groups,topics_per_group,size,rate,round,duration_s,'\
+            'groups,topics_per_group,size,rate,round,duration_s,'\
 'tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,max_us,tx_cpu_pct,rx_cpu_pct' \
             > "$csv_path" || {
             printf 'perf: cannot write CSV to %s\n' "$csv_path" >&2
@@ -929,7 +902,7 @@ while [ "$round" -le "$repeat" ]; do
         exit 1
     }
     if [ -n "$csv_path" ]; then
-        csv_row=$(awk -v tag="$backend" -v grp="$groups" \
+        csv_row=$(awk -v grp="$groups" \
             -v tpg="$topics_per_group" -v bytes="$size" -v pps="$rate" \
             -v rnd="$round" -v dur="$duration" '
             function field(line, key,    i, n, parts, prefix) {
@@ -943,8 +916,8 @@ while [ "$round" -le "$repeat" ]; do
                 return "0";
             }
             /^ROUND_METRICS / {
-                printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
-                    tag, grp, tpg, bytes, pps, rnd, dur,
+                printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+                    grp, tpg, bytes, pps, rnd, dur,
                     field($0, "tx_packets"), field($0, "rx_packets"),
                     field($0, "loss"), field($0, "pps"),
                     field($0, "p50_us"), field($0, "p95_us"),

@@ -9,7 +9,8 @@
 - 新增 `plx_topic_init(plx, topic, max_size)`，首次申请携带整个 topic 区域的总字节上限；
 - topic 区域分配后不动态扩容，不在发布路径申请新内存；
 - lib 只在 daemon 返回的偏移区域写 ring，业务 payload 不经过 daemon；
-- epoll 后端仍保留原有本机 socket 数据面，`plx_topic_init` 对它只是统一流程的空操作。
+- 本分支只保留这一条共享内存数据面，没有编译期后端选择，`plx_topic_init` 是每个
+  topic 使用前的必经步骤。
 
 初版不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
 
@@ -175,7 +176,7 @@ FREE -> REGISTERING -> ACTIVE
 
 ## 10. 验收建议
 
-GitHub Action 继续分别编译 epoll 与 shared memory 两种宏配置。Linux 实机应验证：
+GitHub Action 编译单一配置并运行 `script/run_demo.sh`。Linux 实机应验证：
 
 1. daemon 单例和重复启动；
 2. RX 先 init/subscribe、TX 同大小 init/pub，收到精确 `hello`；

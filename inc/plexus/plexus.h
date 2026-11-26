@@ -5,6 +5,7 @@
  *   2026-11-10 按 doc/coding-standards.md 统一头文件保护、类型标签和接口注释。
  *   2026-11-11 明确发布阻塞语义；接口和 ABI 保持不变。
  *   2026-11-13 新增 plx_topic_init，用固定 max_size 向 daemon 申请 topic 区域。
+ *   2026-11-26 本分支裁剪为只保留共享内存后端，删除 epoll 相关说明。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -25,7 +26,7 @@ typedef struct plx_ctx_s plx_ctx_t;
 typedef int plx_sub_id_t;
 
 /* 传 NULL 表示使用默认配置；传非 NULL 时 size 必须等于 sizeof(plx_config_t)。
- * size 只用于 ABI 大小校验，不改变 topic/payload 上限或后端选择。 */
+ * size 只用于 ABI 大小校验，不改变 topic/payload 上限。 */
 typedef struct plx_config_s {
     uint32_t size;
 } plx_config_t;
@@ -54,7 +55,7 @@ enum {
  * 功能：创建独立上下文。
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
- * 备注：上下文使用 plx_close 释放；shared memory 后端在 topic_init 时接入 daemon。
+ * 备注：上下文使用 plx_close 释放；首次 topic_init 时才连接 daemon 并映射 arena。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -72,9 +73,8 @@ void plx_close(plx_ctx_t *plx);
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
  * 入参 max_size：该 topic 整个 ring 区域的总字节上限，必须大于 0。
  * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
- * 备注：shared memory 后端通过 daemon 按页分配一次，区域不动态扩容；
- *       同一 topic 重复初始化必须使用相同 max_size，发布和订阅前必须先初始化。
- *       epoll 后端不分配共享内存，此接口仅保留统一调用流程。
+ * 备注：区域由 daemon 按页分配一次，不动态扩容；同一 topic 重复初始化必须
+ *       使用相同 max_size，发布和订阅前必须先初始化。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
@@ -85,9 +85,9 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
  * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
  * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码；
- *         至少一个端点队列已满返回 PLX_ERR_AGAIN，调用方可稍后重试。
- * 备注：没有订阅者时仍返回 PLX_OK；发送路径不阻塞等待接收队列腾空，
- *       不保存消息副本；部分端点已发送时的重试由调用方按业务语义决定。
+ *         环形区域被最慢订阅者的读游标占满时返回 PLX_ERR_AGAIN，调用方可稍后重试。
+ * 备注：没有订阅者时仍返回 PLX_OK 且不写入槽位；发送路径不阻塞等待消费，
+ *       不保存消息副本。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 

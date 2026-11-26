@@ -2,27 +2,23 @@
 
 ## 1. 当前目标
 
-当前分支验证两条本机数据面：
+当前分支只有一条本机数据面：
 
-- epoll 保留原有 AF_UNIX 实现，用于对照；
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
+- 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
 - 公共 API 对 demo 保持统一，不引入 loan、通配符、QoS 或跨节点协议。
 
-shared memory 第一阶段只启用 daemon 的全局内存管理职责，不让 daemon 参与消息转发。
+daemon 只承担全局内存管理职责，不参与消息转发。
 
 ## 2. 分层
 
 ### `src/lib/plexus.c`
 
-只做公共参数校验、订阅状态和七个 API 的后端分发。不包含 socket、共享内存偏移或目录缓存。
+只做公共参数校验、订阅状态和七个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
 
-### `src/lib/backend_epoll.c`
+### `src/lib/backend_shm.c`
 
-拥有原 AF_UNIX socket、topic 目录、动态缓存、inotify 和 epoll 接收逻辑。`plx_backend_topic_init` 是空操作，保证 demo 无需条件编译。
-
-### `src/lib/backend_uring.c`
-
-文件名仅为既有构建兼容，实际没有 io_uring。负责：
+文件名与实现一致，负责：
 
 - topic_init 控制请求；
 - 全局 arena fd 和固定 topic 映射缓存；
@@ -48,30 +44,22 @@ daemon 不读取或转发业务 payload。
 
 ## 3. 必守约束
 
-1. shared memory 业务写入只能发生在 daemon 返回的 `[offset, offset + region_size)` 内；
+1. 业务写入只能发生在 daemon 返回的 `[offset, offset + region_size)` 内；
 2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
 4. 发布热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
 5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 write_pos、订阅者或消息；
-6. 公共层不得重新引入传输类型；
+6. 公共层不得重新引入传输类型或第二套数据面；
 7. 保持 `inc/plexus/plexus.h` 之外的后端结构为非公开实现；
 8. 遵守 `doc/coding-standards.md`。
 
 ## 4. 构建
 
-默认 epoll：
-
 ```sh
 make clean && make debug
 ```
 
-shared memory：
-
-```sh
-make clean && make debug CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"
-```
-
-切换宏会覆盖同名产物。Makefile 不需要链接 liburing；共享实现使用 POSIX shm、mmap、futex 和 C11 原子操作。
+不需要链接 liburing；共享实现使用 POSIX shm、mmap、futex 和 C11 原子操作。
 
 ## 5. 基本功能验证
 
@@ -86,6 +74,17 @@ sh script/run_demo.sh
 3. TX 以相同大小幂等初始化并发布 `hello`；
 4. RX 在 `plx_poll` 回调校验 topic、长度和内容；
 5. 清理 RX 和 daemon。
+
+压测冒烟：
+
+```sh
+make -C perf
+perf/script/run_perf.sh --no-build --topics-per-group 2 --rate 20000 \
+    --size 256 --duration 1 --repeat 1 --warmup-ms 100
+perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
+    --subscribers 1 --topics 1 --rate 5000 --size 256 --duration 1 \
+    --repeat 1 --warmup-ms 100
+```
 
 建议后续在 Linux 增加：
 

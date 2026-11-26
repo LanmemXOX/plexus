@@ -3,6 +3,10 @@
 # 与 run_perf.sh 的分工：run_perf.sh 负责"单写者单订阅者、多 topic 分组"的
 # 常规口径；本脚本负责拓扑维度（writers/subscribers/cpus/pin），并把每个
 # 订阅者进程单独写一行 CSV。
+#
+# 历史:
+#   2026-11-26 本分支只保留共享内存后端，删除 --backend 与 epoll 构建分支；
+#              daemon 托管改为无条件执行，epoll 端点 socket 清理随之删除。
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -u -e -o pipefail
 
@@ -12,7 +16,6 @@ ROOT_DIR=$(CDPATH= cd -- "$PERF_DIR/.." && pwd)
 BIN_DIR="$PERF_DIR/build/bin"
 SHM_HEADER="$ROOT_DIR/src/lib/shm_protocol.h"
 
-backend=epoll
 cpus=""
 writers=1
 subscribers=1
@@ -41,7 +44,6 @@ usage()
     cat <<'EOF'
 Usage: run_topology.sh [options]
 
-  --backend epoll|shm       transport backend, default epoll
   --cpus LIST               CPU set, e.g. 0 | 0,1 | 0-3; default: allowed CPUs
   --writers N               publisher processes, 1..16, default 1
   --subscribers N           subscriber processes per topic set, 1..16, default 1
@@ -108,7 +110,6 @@ rx_pids=()
 
 while [ $# -gt 0 ]; do
     case $1 in
-        --backend) backend=$2; shift 2 ;;
         --cpus) cpus=$2; shift 2 ;;
         --writers) writers=$2; shift 2 ;;
         --subscribers) subscribers=$2; shift 2 ;;
@@ -132,10 +133,6 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case $backend in
-    epoll|shm) ;;
-    *) fail "--backend must be epoll or shm" ;;
-esac
 case $pin in
     round-robin|none) ;;
     *) fail "--pin must be round-robin or none" ;;
@@ -184,9 +181,6 @@ fi
 if [ "$subscribers" -lt 1 ] || [ "$subscribers" -gt "$shm_max_subscribers" ]; then
     fail "--subscribers must be 1..$shm_max_subscribers (PLX_SHM_MAX_SUBSCRIBERS)"
 fi
-if [ "$backend" = "shm" ] && [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-    fail "shm backend supports at most $shm_max_subscribers subscribers"
-fi
 
 # 拓扑默认区域大小：共享内存后端按页向上取整后，12512 名义值只有 2 槽；多订阅
 # 者或多写者时最慢游标会把 ring 顶满，发布端持续 AGAIN。这里按拓扑自动放大：
@@ -218,24 +212,22 @@ if [ -f "$SHM_HEADER" ]; then
         exit
     }' "$SHM_HEADER")
 fi
-if [ "$backend" = "shm" ]; then
-    page_size=$(getconf PAGESIZE 2>/dev/null || echo 4096)
-    if ! is_uint "$page_size" || [ "$page_size" -lt 1 ]; then
-        fail "cannot determine page size for the arena budget check"
-    fi
-    region_size=$(( topic_size / page_size * page_size ))
-    if [ $(( topic_size % page_size )) -ne 0 ]; then
-        region_size=$(( region_size + page_size ))
-    fi
-    if [ "$arena_max" -le 0 ]; then
-        fail "cannot read PLXD_MAX_ARENA_BYTES from $SHM_HEADER"
-    fi
-    if [ "$region_size" -gt "$arena_max" ]; then
-        fail "--topic-size $topic_size exceeds PLXD_MAX_ARENA_BYTES $arena_max"
-    fi
-    if [ "$topics" -gt $(( arena_max / region_size )) ]; then
-        fail "--topics $topics x ${region_size}B regions exceed PLXD_MAX_ARENA_BYTES $arena_max"
-    fi
+page_size=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+if ! is_uint "$page_size" || [ "$page_size" -lt 1 ]; then
+    fail "cannot determine page size for the arena budget check"
+fi
+region_size=$(( topic_size / page_size * page_size ))
+if [ $(( topic_size % page_size )) -ne 0 ]; then
+    region_size=$(( region_size + page_size ))
+fi
+if [ "$arena_max" -le 0 ]; then
+    fail "cannot read PLXD_MAX_ARENA_BYTES from $SHM_HEADER"
+fi
+if [ "$region_size" -gt "$arena_max" ]; then
+    fail "--topic-size $topic_size exceeds PLXD_MAX_ARENA_BYTES $arena_max"
+fi
+if [ "$topics" -gt $(( arena_max / region_size )) ]; then
+    fail "--topics $topics x ${region_size}B regions exceed PLXD_MAX_ARENA_BYTES $arena_max"
 fi
 
 # CPU 列表：默认取本进程可用集合，显式值支持 0 / 0,1 / 0-3 混合写法。
@@ -295,12 +287,7 @@ if [ "$do_build" -eq 1 ]; then
     make -C "$PERF_DIR" clean >/dev/null 2>&1 || true
     build_log=$(mktemp "${TMPDIR:-/tmp}/plexus-topology-build.XXXXXX")
     build_status=0
-    if [ "$backend" = "shm" ]; then
-        make -C "$PERF_DIR" CPPFLAGS='-DPLX_BACKEND=PLX_BACKEND_IO_URING' \
-            >"$build_log" 2>&1 || build_status=$?
-    else
-        make -C "$PERF_DIR" >"$build_log" 2>&1 || build_status=$?
-    fi
+    make -C "$PERF_DIR" >"$build_log" 2>&1 || build_status=$?
     if [ "$build_status" -ne 0 ]; then
         tail -20 "$build_log" >&2
         rm -f "$build_log"
@@ -318,7 +305,7 @@ for binary in perfTX perfRX; do
         fail "$BIN_DIR/$binary missing; build first or drop --no-build"
     fi
 done
-if [ "$backend" = "shm" ] && [ ! -x "$BIN_DIR/plexusd" ]; then
+if [ ! -x "$BIN_DIR/plexusd" ]; then
     fail "$BIN_DIR/plexusd missing; build first or drop --no-build"
 fi
 
@@ -364,9 +351,6 @@ print_environment()
 
 start_daemon()
 {
-    if [ "$backend" != "shm" ]; then
-        return 0
-    fi
     "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
     daemon_pid=$!
     wait_count=0
@@ -414,7 +398,7 @@ spawn_pinned()
     spawned_pid=$!
 }
 
-csv_header='backend,writer_id,subscriber_id,cpu_set,size,rate,round,duration_s'
+csv_header='writer_id,subscriber_id,cpu_set,size,rate,round,duration_s'
 csv_header+=",topic_size,topic_slots,again_mode,again_count,again_wait_ms"
 csv_header+=",duplicates,gaps"
 csv_header+=",tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,max_us"
@@ -427,45 +411,15 @@ if [ -n "$csv_path" ]; then
 fi
 
 print_environment
-printf 'config: backend=%s cpus=%s pin=%s writers=%s subscribers=%s topics=%s\n' \
-    "$backend" "$cpu_text" "$pin" "$writers" "$subscribers" "$topics"
+printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s\n' \
+    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics"
 printf 'config: size=%sB topic_size=%sB rate=%spps/writer/topic duration=%ss ' \
     "$size" "$topic_size" "$rate" "$duration"
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s again_mode=%s\n' \
     "$repeat" "$warmup_ms" "$rx_idle_mode" "$spin_us" "$again_mode"
 
-cleanup_stale_endpoints()
-{
-    # 历史跑测被 pkill/timeout 杀掉时，epoll 后端的端点 socket 文件会留在
-    # /tmp/plx-<uid>/<hash>/ 里。epoll 发布会对目录里每个 socket 逐个 sendto，
-    # 死端点虽然返回 ECONNREFUSED（库当作 OK 忽略），但每次都白付一次系统调用，
-    # 高负载下会把单核吞吐拉低数倍，因此每档开始前先按 pid 存活性清理。
-    local base="/tmp/plx-$(id -u)" dir name pid count=0
-    [ -d "$base" ] || return 0
-    for dir in "$base"/*; do
-        [ -d "$dir" ] || continue
-        for name in "$dir"/*; do
-            [ -S "$name" ] || continue
-            pid=${name##*/}
-            pid=${pid%%-*}
-            case "$pid" in
-                ''|*[!0-9]*) continue ;;
-            esac
-            if kill -0 "$pid" 2>/dev/null; then
-                continue
-            fi
-            rm -f "$name" && count=$((count + 1))
-        done
-        rmdir "$dir" 2>/dev/null || true
-    done
-    if [ "$count" -gt 0 ]; then
-        printf 'cleanup: removed %d stale epoll endpoint(s)\n' "$count"
-    fi
-}
-
 cleanup_stale()
 {
-    cleanup_stale_endpoints
     pkill -x perfRX 2>/dev/null || true
     pkill -x perfTX 2>/dev/null || true
     pkill -x plexusd 2>/dev/null || true
@@ -629,7 +583,7 @@ run_round()
 aggregate_round()
 {
     local round=$1
-    awk -v round="$round" -v backend="$backend" -v cpu_text="$cpu_text" \
+    awk -v round="$round" -v cpu_text="$cpu_text" \
         -v size="$size" -v rate="$rate" -v duration="$duration" \
         -v writers="$writers" -v subscribers="$subscribers" \
         -v topics="$topics" -v csv="$csv_path" -v logdir="$LOG_DIR" \
@@ -678,15 +632,15 @@ aggregate_round()
         }
         return best;
     }
-    # CSV 25 列：backend,writer_id,subscriber_id,cpu_set,size,rate,round,
-    # duration_s,topic_size,topic_slots,again_mode,again_count,again_wait_ms,
-    # duplicates,gaps,tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,
-    # max_us,tx_cpu_pct,rx_cpu_pct。writer 行只填发布侧，subscriber 行只填
-    # 接收侧；again_* 是发布侧指标，订阅者行填全部写者的合计值。duplicates
-    # 是同一 seq 的重复投递数，gaps 是发布端放弃过的序号数（不等于漏收）。
+    # CSV 24 列：writer_id,subscriber_id,cpu_set,size,rate,round,duration_s,
+    # topic_size,topic_slots,again_mode,again_count,again_wait_ms,duplicates,
+    # gaps,tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,max_us,
+    # tx_cpu_pct,rx_cpu_pct。writer 行只填发布侧，subscriber 行只填接收侧；
+    # again_* 是发布侧指标，订阅者行填全部写者的合计值。duplicates 是同一
+    # seq 的重复投递数，gaps 是发布端放弃过的序号数（不等于漏收）。
     function writer_csv(wid, ts, slots, am, ac, aw, packets, pps, cpu, cpuset) {
-        printf "%s,%s,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,0,%d,0,0,%s,,,,,%s,\n", \
-            backend, wid, cpuset, size, rate, round, duration, ts, slots, am, \
+        printf "%s,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,0,%d,0,0,%s,,,,,%s,\n", \
+            wid, cpuset, size, rate, round, duration, ts, slots, am, \
             ac, aw, packets, pps, cpu >> csv;
     }
     function subscriber_csv(sid, ts, slots, am, ac, aw, dup, gaps, tx_total, \
@@ -694,8 +648,8 @@ aggregate_round()
                             unique) {
         # loss 用去重后的唯一包数衡量；重复投递单独记在 duplicates 列，
         # 否则会把重复算成负数丢包，误导成"收得比发得多"。
-        printf "%s,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%d,%d,%d,%s,%s,%s,%s,%s,,%s\n", \
-            backend, sid, cpuset, size, rate, round, duration, ts, slots, am, \
+        printf ",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%d,%d,%d,%s,%s,%s,%s,%s,,%s\n", \
+            sid, cpuset, size, rate, round, duration, ts, slots, am, \
             ac, aw, dup, gaps, tx_total, packets, tx_total - unique, pps, \
             p50, p95, p99, mx, cpu >> csv;
     }
@@ -875,9 +829,9 @@ aggregate_round()
         if (csv != "") {
             printf "CSV_ROWS round=%.0f writers=%d subscribers=%d\n", round, ntx, nrx;
         }
-        # 只有完整性失败（疑似漏收）才让脚本失败退出；一致性失败只记录，
-        # 因为已知的 epoll 多端点重复投递会造成 duplicates > 0。
-        exit (completeness_errors > 0) ? 2 : 0;
+        # 共享 ring 单次写入不应出现重复或漏收，完整性、一致性任一类失败
+        # 都让脚本失败退出。
+        exit (completeness_errors > 0 || consistency_errors > 0) ? 2 : 0;
     }
     ' "$LOG_DIR"/w*_tx.log "$LOG_DIR"/s*_rx.log
 }

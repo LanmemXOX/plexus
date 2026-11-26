@@ -1,16 +1,16 @@
 /*
  * 创建日期: 2026-11-11
- * 功能: 由 plexusd 分配全局 arena 的共享内存发布订阅后端。
+ * 功能: 由 plexusd 分配全局 arena 的共享内存发布订阅后端（本分支唯一实现）。
  * 历史:
  *   2026-11-12 移除 io_uring 和 AF_UNIX 数据面，改为共享 ring 与 futex。
  *   2026-11-13 改为 daemon 按页分配固定 topic 区域，控制面仅申请空间。
  *   2026-11-24 仅唤醒睡眠订阅者，消息槽直接保存 payload 并隔离热点行。
+ *   2026-11-26 裁剪为只保留共享内存后端，删除 epoll 对照实现与编译期选择，
+ *              文件由 backend_uring.c 更名为 backend_shm.c。
  */
 #define _GNU_SOURCE
 #include "internal.h"
 #include "shm_protocol.h"
-
-#if PLX_BACKEND == PLX_BACKEND_IO_URING
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,12 +46,12 @@ struct plx_shm_topic_s {
     plx_shm_topic_t *next;
 };
 
-typedef struct plx_uring_state_s {
+typedef struct plx_shm_state_s {
     int arena_fd;
     plx_shm_topic_t *topics;
     plx_shm_topic_t *subscription;
     size_t subscriber_index;
-} plx_uring_state_t;
+} plx_shm_state_t;
 
 /* 格式化当前用户的 daemon 控制 socket 路径。 */
 static int plx_shm_socket_path(char *path, size_t size)
@@ -158,7 +158,7 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
 }
 
 /* 在已初始化 topic 链表中查找精确字符串。 */
-static plx_shm_topic_t *plx_shm_find_topic(plx_uring_state_t *state,
+static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state,
                                            const char *topic)
 {
     plx_shm_topic_t *entry = NULL;
@@ -259,7 +259,7 @@ out:
 /* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
 static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plxd_init_response_t response;
     plx_shm_topic_t *entry = NULL;
     struct stat info;
@@ -429,7 +429,7 @@ out:
 /* 从当前订阅游标读取已提交 payload，直接以共享地址同步回调。 */
 static int plx_shm_receive(plx_ctx_t *plx, bool *received)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_ring_t *ring = state->subscription->ring;
     plx_shm_subscriber_t *subscriber = &ring->subscribers[state->subscriber_index];
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
@@ -525,7 +525,7 @@ out:
  */
 int plx_backend_init(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = NULL;
+    plx_shm_state_t *state = NULL;
     int result = PLX_OK;
 
     state = calloc(1u, sizeof(*state));
@@ -549,7 +549,7 @@ out:
  */
 void plx_backend_destroy(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
     plx_shm_topic_t *next = NULL;
     int result = PLX_OK;
@@ -609,7 +609,7 @@ int plx_backend_check(plx_ctx_t *plx)
  */
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
     int result = PLX_OK;
 
@@ -636,7 +636,7 @@ out:
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
     plx_shm_ring_t *ring = NULL;
     plx_shm_slot_t *slots = NULL;
@@ -698,7 +698,7 @@ out:
  */
 int plx_backend_subscribe(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_ring_t *ring = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     uint64_t position = 0u;
@@ -777,7 +777,7 @@ out:
  */
 int plx_backend_unsubscribe(plx_ctx_t *plx)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_ring_t *ring = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     uint32_t previous = 0u;
@@ -840,7 +840,7 @@ out:
  */
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
-    plx_uring_state_t *state = plx->backend_state;
+    plx_shm_state_t *state = plx->backend_state;
     plx_shm_subscriber_t *subscriber = NULL;
     struct timespec deadline;
     struct timespec remaining;
@@ -932,5 +932,3 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 out:
     return result;
 }
-
-#endif
