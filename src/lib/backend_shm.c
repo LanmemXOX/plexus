@@ -7,6 +7,8 @@
  *   2026-11-24 仅唤醒睡眠订阅者，消息槽直接保存 payload 并隔离热点行。
  *   2026-11-26 裁剪为只保留共享内存后端，删除 epoll 对照实现与编译期选择，
  *              文件由 backend_uring.c 更名为 backend_shm.c。
+ *   2026-11-26 合并同构的资源名与 flock 辅助函数，拆分 ring 校验并简化计数。
+ *   2026-11-26 poll 等待状态统一在出口清除，避免异常路径遗留唤醒标志。
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -14,8 +16,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <inttypes.h>
 #include <limits.h>
+#include <linux/futex.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,12 +29,10 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
-#include <linux/futex.h>
 #include <time.h>
 #include <unistd.h>
 
 #define PLX_SHM_NAME_SIZE 64u
-#define PLX_SHM_RETRIES 4u
 
 typedef struct plx_shm_topic_s plx_shm_topic_t;
 
@@ -53,57 +53,27 @@ typedef struct plx_shm_state_s {
     size_t subscriber_index;
 } plx_shm_state_t;
 
-/* 格式化当前用户的 daemon 控制 socket 路径。 */
-static int plx_shm_socket_path(char *path, size_t size)
+/* 按给定格式生成当前用户的 daemon 资源名。 */
+static int plx_shm_format_name(char *buf, size_t size, const char *format)
 {
     int written = 0;
     int result = PLX_OK;
 
-    written = snprintf(path, size, PLXD_SOCKET_PATH_FORMAT,
-                       (unsigned long)getuid());
+    written = snprintf(buf, size, format, (unsigned long)getuid());
     if (written < 0 || (size_t)written >= size) {
         result = PLX_ERR_IO;
     }
     return result;
 }
 
-/* 格式化当前用户的全局 arena 名称。 */
-static int plx_shm_arena_name(char *name, size_t size)
-{
-    int written = 0;
-    int result = PLX_OK;
-
-    written = snprintf(name, size, PLXD_SHM_NAME_FORMAT,
-                       (unsigned long)getuid());
-    if (written < 0 || (size_t)written >= size) {
-        result = PLX_ERR_IO;
-    }
-    return result;
-}
-
-/* 对 arena 加共享或独占锁，EINTR 时重试。 */
-static int plx_shm_lock(int fd, int operation)
+/* 对 arena 加锁或解锁，EINTR 时重试。 */
+static int plx_shm_flock(int fd, int operation)
 {
     int rv = 0;
     int result = PLX_OK;
 
     do {
         rv = flock(fd, operation);
-    } while (rv < 0 && errno == EINTR);
-    if (rv < 0) {
-        result = PLX_ERR_IO;
-    }
-    return result;
-}
-
-/* 解锁 arena，并显式返回错误。 */
-static int plx_shm_unlock(int fd)
-{
-    int rv = 0;
-    int result = PLX_OK;
-
-    do {
-        rv = flock(fd, LOCK_UN);
     } while (rv < 0 && errno == EINTR);
     if (rv < 0) {
         result = PLX_ERR_IO;
@@ -141,19 +111,30 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
                         atomic_is_lock_free(&ring->subscribers[0].wake_sequence) &&
                         atomic_is_lock_free(&ring->subscribers[0].waiting) &&
                         atomic_is_lock_free(&ring->subscribers[0].read_pos);
-    if (!atomics_lock_free || ring->magic != PLX_SHM_PROTOCOL_MAGIC ||
+    if (!atomics_lock_free) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    /* 头部字段必须与本进程编译期的协议版本一致。 */
+    if (ring->magic != PLX_SHM_PROTOCOL_MAGIC ||
         ring->version != PLX_SHM_PROTOCOL_VERSION ||
         ring->header_size != sizeof(*ring) ||
         ring->max_subscribers != PLX_SHM_MAX_SUBSCRIBERS ||
         ring->payload_capacity != PLX_SHM_PAYLOAD_CAPACITY ||
         ring->mapping_size != region_size || ring->capacity != capacity ||
-        capacity < PLX_SHM_MIN_SLOTS || capacity > UINT32_MAX ||
-        ring->topic_hash != plx_internal_topic_hash(topic) ||
+        capacity < PLX_SHM_MIN_SLOTS || capacity > UINT32_MAX) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    /* topic 标识必须匹配，且 ring 已由 daemon 发布为就绪。 */
+    if (ring->topic_hash != plx_internal_topic_hash(topic) ||
         memchr(ring->topic, '\0', sizeof(ring->topic)) == NULL ||
         strcmp(ring->topic, topic) != 0 ||
         atomic_load_explicit(&ring->state, memory_order_acquire) != PLX_SHM_RING_READY) {
         result = PLX_ERR_PROTO;
     }
+
+out:
     return result;
 }
 
@@ -193,7 +174,7 @@ static int plx_shm_request_topic(const char *topic, size_t max_size,
     (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
     (void)memset(response, 0, sizeof(*response)); /* 返回值仅为目标地址。 */
     (void)memset(path, 0, sizeof(path)); /* 返回值仅为目标地址。 */
-    result = plx_shm_socket_path(path, sizeof(path));
+    result = plx_shm_format_name(path, sizeof(path), PLXD_SOCKET_PATH_FORMAT);
     if (result != PLX_OK) {
         goto out;
     }
@@ -309,7 +290,7 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
 #endif
     mapping_size = (size_t)response.region_size;
     if (state->arena_fd < 0) {
-        result = plx_shm_arena_name(arena_name, sizeof(arena_name));
+        result = plx_shm_format_name(arena_name, sizeof(arena_name), PLXD_SHM_NAME_FORMAT);
         if (result != PLX_OK) {
             goto out;
         }
@@ -652,7 +633,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
         goto out;
     }
     ring = entry->ring;
-    result = plx_shm_lock(state->arena_fd, LOCK_SH);
+    result = plx_shm_flock(state->arena_fd, LOCK_SH);
     if (result != PLX_OK) {
         goto out;
     }
@@ -682,7 +663,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     }
 
 unlock:
-    rv = plx_shm_unlock(state->arena_fd);
+    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
     if (rv != PLX_OK && result == PLX_OK) {
         result = rv;
     }
@@ -712,14 +693,13 @@ int plx_backend_subscribe(plx_ctx_t *plx)
         result = PLX_ERR_INVAL;
         goto out;
     }
-    state->subscriber_index = SIZE_MAX;
     state->subscription = plx_shm_find_topic(state, plx->topic);
     if (state->subscription == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
     ring = state->subscription->ring;
-    result = plx_shm_lock(state->arena_fd, LOCK_EX);
+    result = plx_shm_flock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
         goto subscribe_fail;
     }
@@ -747,7 +727,7 @@ int plx_backend_subscribe(plx_ctx_t *plx)
     }
     (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
                                     memory_order_release);
-    result = plx_shm_unlock(state->arena_fd);
+    result = plx_shm_flock(state->arena_fd, LOCK_UN);
     if (result != PLX_OK) {
         goto registered_fail;
     }
@@ -760,7 +740,7 @@ registered_fail:
     state->subscriber_index = SIZE_MAX;
     goto subscribe_fail;
 unlock_fail:
-    rv = plx_shm_unlock(state->arena_fd);
+    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
     (void)rv; /* 保留原始注册错误。 */
 subscribe_fail:
     state->subscription = NULL;
@@ -797,7 +777,7 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
         goto out;
     }
     ring = state->subscription->ring;
-    result = plx_shm_lock(state->arena_fd, LOCK_EX);
+    result = plx_shm_flock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
         goto out;
     }
@@ -807,20 +787,14 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
         memory_order_release);
     atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
     atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE, memory_order_release);
-    previous = atomic_load_explicit(&ring->active_subscribers,
-                                    memory_order_acquire);
+    previous = atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
+                                         memory_order_acq_rel);
     if (previous == 0u) {
+        (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
+                                        memory_order_acq_rel);
         result = PLX_ERR_IO;
-    } else {
-        previous = atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
-                                             memory_order_acq_rel);
-        if (previous == 0u) {
-            (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
-                                            memory_order_acq_rel);
-            result = PLX_ERR_IO;
-        }
     }
-    rv = plx_shm_unlock(state->arena_fd);
+    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
     if (rv != PLX_OK && result == PLX_OK) {
         result = rv;
     }
@@ -848,6 +822,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     uint32_t handled = 0u;
     bool received = false;
     bool expired = false;
+    bool waiting = false;
     long rv = 0;
     int result = PLX_OK;
 
@@ -869,11 +844,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         while (handled < PLX_POLL_BATCH) {
             result = plx_shm_receive(plx, &received);
             if (result != PLX_OK) {
-                if (atomic_load_explicit(&subscriber->waiting,
-                                         memory_order_relaxed) != 0u) {
-                    atomic_store_explicit(&subscriber->waiting, 0u,
-                                          memory_order_release);
-                }
                 goto out;
             }
             if (!received) {
@@ -882,7 +852,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             handled++;
         }
         if (handled > 0u) {
-            atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
             result = 1;
             goto out;
         }
@@ -891,6 +860,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
         atomic_store_explicit(&subscriber->waiting, 1u, memory_order_release);
+        waiting = true;
         expected = atomic_load_explicit(&subscriber->wake_sequence,
                                         memory_order_acquire);
         result = plx_shm_receive(plx, &received);
@@ -907,7 +877,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                 goto out;
             }
             if (expired) {
-                atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
                 result = 0;
                 goto out;
             }
@@ -916,6 +885,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                      FUTEX_WAIT, expected,
                      timeout_ms > 0 ? &remaining : NULL, NULL, 0);
         atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+        waiting = false;
         if (rv == 0 || errno == EAGAIN) {
             continue;
         }
@@ -930,5 +900,9 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     }
 
 out:
+    /* 任何退出路径都必须撤销等待标志，否则后续发布端会多走一次唤醒。 */
+    if (waiting) {
+        atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+    }
     return result;
 }

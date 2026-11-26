@@ -5,6 +5,7 @@
  *   2026-11-16 新增 257/769/1025/1537 topic 边界测试，覆盖动态记录与哈希索引扩容。
  *   2026-11-24 topic 区域大小改为由 shm_protocol.h 布局推导，修复 v3 下
  *              写死 12288 导致的最小区域不足。
+ *   2026-11-26 回调改为单一出口，参数异常时统一走 out 段。
  */
 
 #include "lib/shm_protocol.h"
@@ -76,7 +77,7 @@ static void test_on_message(plx_msg_t *message, void *user_data)
         if (expect != NULL) {
             expect->valid = false;
         }
-        return;
+        goto out;
     }
     topic_compare = strcmp(message->topic, expect->topic);
     payload_compare = memcmp(message->data, TEST_PAYLOAD, expected_len);
@@ -85,6 +86,9 @@ static void test_on_message(plx_msg_t *message, void *user_data)
         expect->valid = false;
     }
     expect->received = true;
+
+out:
+    return;
 }
 
 /*

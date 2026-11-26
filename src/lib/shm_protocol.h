@@ -5,6 +5,7 @@
  * 历史：
  *   2026-11-16 改为只受 arena 大小约束，不再限制全局 topic 数量。
  *   2026-11-24 v3 拆分热点 cache line，按等待状态唤醒并只保存 payload。
+ *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
 #define PLEXUS_SHM_PROTOCOL_H
@@ -119,4 +120,4 @@ enum {
     PLX_SHM_SUB_ACTIVE = 2
 };
 
-#endif
+#endif /* PLEXUS_SHM_PROTOCOL_H */

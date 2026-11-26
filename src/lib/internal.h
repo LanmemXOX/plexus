@@ -5,6 +5,7 @@
  * 历史：
  *   2026-11-12 将 socket 类型和端点缓存完整移入具体后端。
  *   2026-11-26 裁剪为只保留共享内存后端，删除编译期后端选择与数据报帧解析。
+ *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_INTERNAL_H
 #define PLEXUS_INTERNAL_H
@@ -42,7 +43,8 @@ uint64_t plx_internal_topic_hash(const char *topic);
  */
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
 
-/* 以下为七个公共 API 的后端实现钩子，语义与公共头文件一致。 */
+/* 以下为后端实现钩子，语义与公共头文件一致：
+ * 前三个管理生命周期，后五个对应公共 API。 */
 int plx_backend_init(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_check(plx_ctx_t *plx);
@@ -53,4 +55,4 @@ int plx_backend_subscribe(plx_ctx_t *plx);
 int plx_backend_unsubscribe(plx_ctx_t *plx);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 
-#endif
+#endif /* PLEXUS_INTERNAL_H */

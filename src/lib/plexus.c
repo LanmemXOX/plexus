@@ -4,10 +4,10 @@
  * 历史:
  *   2026-11-12 将 AF_UNIX、目录缓存和传输细节完整迁入具体后端。
  *   2026-11-26 裁剪为只保留共享内存后端，删除数据报帧解析。
+ *   2026-11-26 精简公共层：删除多余局部变量、统一返回值判断和清理段。
  */
 #include "internal.h"
 
-#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,14 +60,11 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
     }
     result = plx_backend_init(plx);
     if (result != PLX_OK) {
-        goto context_fail;
+        plx_backend_destroy(plx);
+        free(plx);
+        plx = NULL;
     }
-    goto out;
 
-context_fail:
-    plx_backend_destroy(plx);
-    free(plx);
-    plx = NULL;
 out:
     return plx;
 }
@@ -80,18 +77,14 @@ out:
  */
 void plx_close(plx_ctx_t *plx)
 {
-    int result = PLX_OK;
-
     if (plx == NULL) {
         goto out;
     }
     if (plx->subscribed) {
-        result = plx_backend_unsubscribe(plx);
-        (void)result; /* close 不返回错误，继续释放其余资源。 */
+        (void)plx_backend_unsubscribe(plx); /* close 不返回错误，继续释放其余资源。 */
     }
     plx_backend_destroy(plx);
     free(plx);
-    plx = NULL;
 
 out:
     return;
@@ -107,10 +100,9 @@ out:
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
-    size_t topic_len = 0u;
     int result = PLX_OK;
 
-    if (plx == NULL || !plx_internal_valid_topic(topic, &topic_len) ||
+    if (plx == NULL || !plx_internal_valid_topic(topic, NULL) ||
         max_size == 0u) {
         result = PLX_ERR_INVAL;
         goto out;
@@ -136,10 +128,9 @@ out:
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {
-    size_t topic_len = 0u;
     int result = PLX_OK;
 
-    if (plx == NULL || !plx_internal_valid_topic(topic, &topic_len) ||
+    if (plx == NULL || !plx_internal_valid_topic(topic, NULL) ||
         len > PLX_MAX_PAYLOAD || (len > 0u && data == NULL)) {
         result = PLX_ERR_INVAL;
         goto out;
@@ -182,7 +173,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     plx->callback = cb;
     plx->user_data = ud;
     result = plx_backend_subscribe(plx);
-    if (result < 0) {
+    if (result != PLX_OK) {
         goto subscribe_fail;
     }
     plx->subscribed = true;

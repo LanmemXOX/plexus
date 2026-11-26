@@ -6,6 +6,7 @@
  *   2026-11-11 明确发布阻塞语义；接口和 ABI 保持不变。
  *   2026-11-13 新增 plx_topic_init，用固定 max_size 向 daemon 申请 topic 区域。
  *   2026-11-26 本分支裁剪为只保留共享内存后端，删除 epoll 相关说明。
+ *   2026-11-26 plx_poll 备注改为共享 ring 口径，与当前实现一致。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -118,7 +119,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
  * 入参 plx：上下文，不得为空且必须已有订阅。
  * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
  * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
- * 备注：事件就绪后会继续把接收队列取干（单次调用上限为内部批量常量），
+ * 备注：一次调用最多处理内部批量常量条已提交消息，返回 1 后由调用方继续 poll；
  *       回调在调用线程内逐条同步执行。同一上下文的 poll 不得与其他线程的
  *       unsubscribe/close 并发；回调内禁止 poll、unsubscribe 和 close。
  */

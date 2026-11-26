@@ -3,6 +3,7 @@
  * 功能: 订阅端 demo，订阅 demo.basic 并校验收到的 payload。
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一类型标签、单一出口和返回值检查。
+ *   2026-11-26 布尔判断改为直接写法，退出条件更易读。
  */
 
 #include <plexus/plexus.h>
@@ -126,7 +127,7 @@ int main(void)
     /* 输出失败不影响订阅状态 */
 
     /* futex 等待在 lib 内完成；回调由当前线程在 plx_poll 中执行。 */
-    while (state.done != true) {
+    while (!state.done) {
         poll_status = plx_poll(plx, 3000);
         if (poll_status < 0) {
             (void)fprintf(stderr, "procRX: plx_poll failed: %d\n", poll_status);
@@ -157,7 +158,7 @@ out:
         plx_close(plx);
         plx = NULL;
     }
-    if ((failed == true) || (state.done != true) || (state.valid != true)) {
+    if (failed || !state.done || !state.valid) {
         result = 1;
     }
     return result;

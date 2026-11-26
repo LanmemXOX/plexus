@@ -5,8 +5,10 @@
  *   2026-11-10 按 doc/coding-standards.md 统一单一出口和返回值检查。
  *   2026-11-13 实现按页分配、topic_init 控制协议和 ring 初始化。
  *   2026-11-16 移除全局 topic 数量上限，改为动态记录与哈希索引。
+ *   2026-11-26 复用库内 topic 哈希，统一信号和资源名辅助函数并规范返回值判断。
  */
 #define _GNU_SOURCE
+#include "lib/internal.h"
 #include "lib/shm_protocol.h"
 
 #include <errno.h>
@@ -54,39 +56,46 @@ typedef struct plxd_state_s {
     char lock_path[PLXD_PATH_SIZE];
 } plxd_state_t;
 
-static volatile sig_atomic_t plxd_stop = 0;
+static volatile sig_atomic_t s_plxd_stop = 0;
 
 /* 信号处理函数只设置退出标志。 */
 static void plxd_handle_signal(int signal_number)
 {
     (void)signal_number;
-    plxd_stop = 1;
+    s_plxd_stop = 1;
 }
 
-/* 格式化当前用户的 daemon 资源名称。 */
-static int plxd_format_paths(plxd_state_t *state)
+/* 按给定格式生成当前用户的 daemon 资源名。 */
+static int plxd_format_name(char *buf, size_t size, const char *format)
 {
     unsigned long uid = (unsigned long)getuid();
     int written = 0;
     int result = PLX_OK;
 
-    written = snprintf(state->arena_name, sizeof(state->arena_name),
-                       PLXD_SHM_NAME_FORMAT, uid);
-    if (written < 0 || (size_t)written >= sizeof(state->arena_name)) {
+    written = snprintf(buf, size, format, uid);
+    if (written < 0 || (size_t)written >= size) {
         result = PLX_ERR_IO;
+    }
+    return result;
+}
+
+/* 格式化当前用户的 daemon 资源名称。 */
+static int plxd_format_paths(plxd_state_t *state)
+{
+    int result = PLX_OK;
+
+    result = plxd_format_name(state->arena_name, sizeof(state->arena_name),
+                              PLXD_SHM_NAME_FORMAT);
+    if (result != PLX_OK) {
         goto out;
     }
-    written = snprintf(state->socket_path, sizeof(state->socket_path),
-                       PLXD_SOCKET_PATH_FORMAT, uid);
-    if (written < 0 || (size_t)written >= sizeof(state->socket_path)) {
-        result = PLX_ERR_IO;
+    result = plxd_format_name(state->socket_path, sizeof(state->socket_path),
+                              PLXD_SOCKET_PATH_FORMAT);
+    if (result != PLX_OK) {
         goto out;
     }
-    written = snprintf(state->lock_path, sizeof(state->lock_path),
-                       PLXD_LOCK_PATH_FORMAT, uid);
-    if (written < 0 || (size_t)written >= sizeof(state->lock_path)) {
-        result = PLX_ERR_IO;
-    }
+    result = plxd_format_name(state->lock_path, sizeof(state->lock_path),
+                              PLXD_LOCK_PATH_FORMAT);
 
 out:
     return result;
@@ -127,19 +136,6 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
 
 out:
     return result;
-}
-
-/* 计算用于 ring 元数据的稳定 FNV-1a 64 位哈希。 */
-static uint64_t plxd_topic_hash(const char *topic)
-{
-    uint64_t hash = UINT64_C(14695981039346656037);
-
-    while (*topic != '\0') {
-        hash ^= (uint8_t)*topic;
-        hash *= UINT64_C(1099511628211);
-        topic++;
-    }
-    return hash;
 }
 
 /* 在开放寻址索引中查找 topic 记录编号；返回值 0 表示未找到。 */
@@ -207,10 +203,10 @@ static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
     state->topic_index_capacity = capacity;
     for (position = 0u; position < state->topic_count; position++) {
         plxd_topic_index_insert(state, position,
-                                plxd_topic_hash(state->topics[position].topic));
+                                plx_internal_topic_hash(state->topics[position].topic));
     }
     free(old_index);
-    index = NULL;
+    index = NULL; /* 索引所有权已转移给 state，避免 out 段重复释放。 */
 
 out:
     free(index);
@@ -284,7 +280,7 @@ static plxd_topic_record_t *plxd_find_topic(plxd_state_t *state,
     size_t entry = 0u;
     uint64_t hash = 0u;
 
-    hash = plxd_topic_hash(topic);
+    hash = plx_internal_topic_hash(topic);
     entry = plxd_topic_index_lookup(state, topic, hash);
     if (entry != 0u) {
         record = &state->topics[entry - 1u];
@@ -359,7 +355,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->max_subscribers = PLX_SHM_MAX_SUBSCRIBERS;
     ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
     ring->mapping_size = record->region_size;
-    ring->topic_hash = plxd_topic_hash(record->topic);
+    ring->topic_hash = plx_internal_topic_hash(record->topic);
     (void)memcpy(ring->topic, record->topic, strlen(record->topic) + 1u); /* 返回值仅为目标地址。 */
     atomic_init(&ring->state, 0u);
     atomic_init(&ring->active_subscribers, 0u);
@@ -423,7 +419,7 @@ static int plxd_allocate_topic(plxd_state_t *state,
     if (result != PLX_OK) {
         goto out;
     }
-    hash = plxd_topic_hash(request->topic);
+    hash = plx_internal_topic_hash(request->topic);
     record = plxd_find_topic(state, request->topic);
     if (record != NULL) {
         if (record->requested_size != request->max_size) {
@@ -491,7 +487,7 @@ static void plxd_handle_client(plxd_state_t *state, int client_fd)
     response.response_size = sizeof(response);
     do {
         io_size = recv(client_fd, &request, sizeof(request), MSG_TRUNC);
-    } while (io_size < 0 && errno == EINTR && !plxd_stop);
+    } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size != (ssize_t)sizeof(request)) {
         response.status = PLX_ERR_INVAL;
     } else {
@@ -500,7 +496,7 @@ static void plxd_handle_client(plxd_state_t *state, int client_fd)
     }
     do {
         io_size = send(client_fd, &response, sizeof(response), MSG_NOSIGNAL);
-    } while (io_size < 0 && errno == EINTR && !plxd_stop);
+    } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size != (ssize_t)sizeof(response)) {
         (void)fprintf(stderr, "plexusd: failed to send control response\n");
     }
@@ -517,7 +513,7 @@ static int plxd_serve(plxd_state_t *state)
     (void)memset(&pfd, 0, sizeof(pfd)); /* 返回值仅为目标地址。 */
     pfd.fd = state->listen_fd;
     pfd.events = POLLIN;
-    while (!plxd_stop) {
+    while (!s_plxd_stop) {
         rv = poll(&pfd, 1u, -1);
         if (rv < 0) {
             if (errno == EINTR) {
@@ -580,10 +576,16 @@ int main(void)
     state.arena_fd = -1;
     state.listen_fd = -1;
     (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲供脚本观察就绪状态。 */
-    if (signal(SIGINT, plxd_handle_signal) == SIG_ERR ||
-        signal(SIGTERM, plxd_handle_signal) == SIG_ERR ||
-        signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
-        (void)fprintf(stderr, "plexusd: failed to install signal handlers\n");
+    if (signal(SIGINT, plxd_handle_signal) == SIG_ERR) {
+        (void)fprintf(stderr, "plexusd: failed to install SIGINT handler\n");
+        goto out;
+    }
+    if (signal(SIGTERM, plxd_handle_signal) == SIG_ERR) {
+        (void)fprintf(stderr, "plexusd: failed to install SIGTERM handler\n");
+        goto out;
+    }
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        (void)fprintf(stderr, "plexusd: failed to ignore SIGPIPE\n");
         goto out;
     }
     page_size = sysconf(_SC_PAGESIZE);
@@ -592,7 +594,8 @@ int main(void)
         goto out;
     }
     state.page_size = (size_t)page_size;
-    if (plxd_format_paths(&state) != PLX_OK) {
+    rv = plxd_format_paths(&state);
+    if (rv != PLX_OK) {
         (void)fprintf(stderr, "plexusd: resource path is too long\n");
         goto out;
     }
@@ -667,7 +670,8 @@ int main(void)
         goto out;
     }
     (void)printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
-    result = plxd_serve(&state) == PLX_OK ? 0 : 1;
+    rv = plxd_serve(&state);
+    result = (rv == PLX_OK) ? 0 : 1;
 
 out:
     if (state.listen_fd >= 0) {
