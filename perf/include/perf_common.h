@@ -4,10 +4,7 @@
  * 历史:
  *   2026-11-10 新增延迟与吞吐对比 perf demo 的公共定义。
  *   2026-11-11 新增多 topic 列表解析与混合等待（休眠+自旋）接口。
- *   2026-11-16 新增 --topic-size；单进程 topic 上限从 256 放宽到 1024，
- *              以验证 shared memory 后端的大规模 topic 场景。
- *   2026-11-24 最小 topic 区域改为按 shm_protocol.h 布局推导，并新增
- *              --print-topic-size-min 供脚本查询。
+ *   2026-11-16 单进程 topic 上限从 256 放宽到 1024。
  *   2026-11-25 测量稳定性改造：新增预热帧标志、--warmup-ms、--repeat、
  *              --csv 与 --rx-idle-mode，并新增进程 CPU 时间读取接口。
  *   2026-11-25 拓扑能力扩展：协议升级到 v2，报文头 reserved 字段用作
@@ -17,8 +14,6 @@
 
 #ifndef PERF_COMMON_H_
 #define PERF_COMMON_H_
-
-#include "lib/shm_protocol.h"
 
 #include <plexus/plexus.h>
 
@@ -34,54 +29,9 @@
 #define PERF_RATE_MAX 1000000u
 #define PERF_DURATION_MAX 3600u
 #define PERF_TIMEOUT_MAX_MS 3600000u
-/* 每个 topic 在共享内存后端申请的固定区域大小；epoll 后端忽略该值。 */
-#define PERF_TOPIC_SIZE_DEFAULT 65536u
-/* 最小区域由 shm_protocol.h 的布局推导：ring 头加最少槽位。
- * 协议布局改动后该下限自动跟随，不再依赖手写常量。 */
-#define PERF_TOPIC_SIZE_MIN \
-    ((uint32_t)(sizeof(plx_shm_ring_t) + \
-                ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t))))
-#define PERF_TOPIC_SIZE_MAX 1073741824u
-
-_Static_assert(PERF_TOPIC_SIZE_MIN <= PERF_TOPIC_SIZE_MAX,
-               "topic size minimum must not exceed the maximum");
-_Static_assert(PERF_TOPIC_SIZE_DEFAULT >= PERF_TOPIC_SIZE_MIN,
-               "default topic size must cover the layout minimum");
-
-/*
- * 功能：把请求的 topic 区域大小按页取整后，算出实际可用槽数。
- * 入参 request_size：请求的区域字节数（未经页对齐）。
- * 入参 page_size：daemon 的页大小，须为正。
- * 返回值：槽数；请求小于布局下限时返回 0。
- * 备注：与 daemon 的 plxd_region_layout 同构：区域按页向上取整，
- *       容量 = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)。
- *       该函数让 perf 与脚本能在启动前就把“实际槽数”记进 CSV 与报告。
- */
-static inline uint32_t perf_topic_slot_count(uint32_t request_size,
-                                             uint32_t page_size)
-{
-    size_t minimum = sizeof(plx_shm_ring_t) +
-                     ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t));
-    size_t rounded = (size_t)request_size;
-    size_t remainder = 0u;
-    size_t capacity = 0u;
-
-    if ((request_size < minimum) || (page_size == 0u)) {
-        return 0u;
-    }
-    remainder = rounded % (size_t)page_size;
-    if (remainder != 0u) {
-        rounded += (size_t)page_size - remainder;
-    }
-    if (rounded <= sizeof(plx_shm_ring_t)) {
-        return 0u;
-    }
-    capacity = (rounded - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t);
-    if (capacity > UINT32_MAX) {
-        return 0u;
-    }
-    return (uint32_t)capacity;
-}
+/* plx_topic_init 的占位参数：epoll 后端按 topic 地址组织数据面，
+ * 不预分配区域，此值只用于走完整的公共 API 调用流程。 */
+#define PERF_TOPIC_INIT_SIZE 65536u
 
 /* 单个进程最多同时承载的 topic 数：每个 topic 独占一个 plx 上下文。 */
 #define PERF_TOPICS_MAX 1024u
@@ -109,8 +59,8 @@ static inline uint32_t perf_topic_slot_count(uint32_t request_size,
 #define PERF_WARMUP_DEFAULT_MS 200u
 #define PERF_WARMUP_MAX_MS 60000u
 
-/* 拓扑上限：单个 perfTX 承载的发布者标识最多 16 个；订阅者上限由库的
- * PLX_SHM_MAX_SUBSCRIBERS 决定，脚本层负责校验并给出明确错误。 */
+/* 拓扑上限：单个 perfTX 承载的发布者标识最多 16 个；同一 topic 的
+ * 订阅者进程数同样以 16 为上限，脚本层负责校验并给出明确错误。 */
 #define PERF_SUBSCRIBERS_MAX 16u
 #define PERF_WRITERS_MAX PERF_SUBSCRIBERS_MAX
 /* 未指定 CPU 或 CPU 集合时的哨兵值。 */
@@ -162,7 +112,6 @@ typedef struct perf_args_s {
     uint32_t topic_count;
     uint32_t rate_pps;
     uint32_t payload_size;
-    uint32_t topic_size;
     uint32_t duration_s;
     uint32_t timeout_ms;
     uint32_t spin_us;
@@ -189,8 +138,6 @@ typedef struct perf_args_s {
 #define PERF_OK 0
 #define PERF_HELP 1
 #define PERF_ERR (-1)
-/* 仅供脚本查询 shared memory 的 topic 区域下限，查询后立即退出。 */
-#define PERF_PRINT_TOPIC_SIZE_MIN 2
 
 /*
  * 功能：把参数结构恢复为默认值。
@@ -204,9 +151,7 @@ void perf_args_init(perf_args_t *args);
  * 功能：解析 perfTX/perfRX 共用命令行参数。
  * 入参 argc：参数个数；argv：参数数组。
  * 入参 args：输出参数结构，不得为空。
- * 返回值：PERF_OK 表示成功；PERF_HELP 表示请求帮助；
- *         PERF_PRINT_TOPIC_SIZE_MIN 表示请求打印 topic 区域下限；
- *         PERF_ERR 表示参数非法。
+ * 返回值：PERF_OK 表示成功；PERF_HELP 表示请求帮助；PERF_ERR 表示参数非法。
  * 备注：--rate 在 RX 中只作为配置展示，不参与接收逻辑；--topic 与 --topics
  *       同时出现时以最后一个为准。
  */

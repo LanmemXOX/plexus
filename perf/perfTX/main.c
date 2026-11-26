@@ -5,8 +5,7 @@
  *   2026-11-10 新增延迟与吞吐对比 perf demo 的发送端。
  *   2026-11-11 支持单进程多 topic：每个 topic 独占一个 plx 上下文，
  *              限速改为休眠加末段自旋的混合等待。
- *   2026-11-16 增加 plx_topic_init，适配 shared memory 的固定 topic 区域。
- *   2026-11-24 新增 --print-topic-size-min，输出由协议布局推导的最小区域。
+ *   2026-11-16 增加 plx_topic_init 调用，走完整的公共 API 初始化流程。
  *   2026-11-25 测量稳定性改造：正式计时前先跑一段不计入统计的预热；
  *              预热与正式窗口共用同一套限速发送逻辑；补充 CPU 时间输出。
  *   2026-11-25 拓扑扩展：reserved 字段承载 writer_id；新增 --again-mode
@@ -257,8 +256,6 @@ int main(int argc, char **argv)
     uint64_t warm_end_ns = 0ull;
     uint64_t again_count_total = 0u;
     uint64_t again_wait_total_ns = 0u;
-    uint64_t page_size = 0u;
-    uint32_t topic_slots = 0u;
     perf_tx_window_t window;
     double cpu_pct = 0.0;
     uint32_t opened = 0u;
@@ -285,11 +282,6 @@ int main(int argc, char **argv)
         perf_args_print_usage(argv[0]);
         goto out;
     }
-    if (parse_status == PERF_PRINT_TOPIC_SIZE_MIN) {
-        (void)printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
-        /* 标准输出失败不改变退出状态 */
-        goto out;
-    }
     if (parse_status != PERF_OK) {
         perf_args_print_usage(argv[0]);
         result = 1;
@@ -300,11 +292,6 @@ int main(int argc, char **argv)
     (void)memset(payload, 0xA5, sizeof(payload)); /* 报文头之后填充固定模式 */
     (void)memset(&header, 0, sizeof(header)); /* 返回值仅为目标指针，无需检查 */
 
-    /* 记录实际区域大小推导出的槽数，便于报告里区分「名义 topic-size」与
-     * 「真正可用的环形深度」。共享内存后端按页向上取整，12512 名义值只有
-     * 2 槽，多订阅者场景必须放大。 */
-    page_size = (uint64_t)sysconf(_SC_PAGESIZE);
-    topic_slots = perf_topic_slot_count(args.topic_size, (uint32_t)page_size);
     header.magic = PERF_MAGIC;
     header.version = PERF_VERSION;
     header.flags = PERF_FLAG_DATA;
@@ -340,7 +327,7 @@ int main(int argc, char **argv)
         }
         opened++;
         init_status = plx_topic_init(topics[index].plx, topics[index].name,
-                                     (size_t)args.topic_size);
+                                     (size_t)PERF_TOPIC_INIT_SIZE);
         if (init_status != PLX_OK) {
             (void)fprintf(stderr,
                           "perfTX: plx_topic_init failed for %s: %d\n",
@@ -504,7 +491,6 @@ int main(int argc, char **argv)
                  " elapsed_ns=%" PRIu64 " actual_pps=%.3f"
                  " throughput_mbps=%.3f pub_errors=%" PRIu64
                  " end_sent=%d target_rate_pps=%u payload_size=%u"
-                 " topic_size=%u topic_slots=%u"
                  " duration_s=%u topics=%u target_total_pps=%.3f"
                  " end_topics=%" PRIu64 " spin_us=%u warmup_ms=%u"
                  " cpu_pct=%.3f writer_id=%u writers=%u pin_cpu=%d"
@@ -514,8 +500,6 @@ int main(int argc, char **argv)
                  throughput_mbps, pub_errors, all_ended ? 1 : 0,
                  (unsigned int)args.rate_pps,
                  (unsigned int)args.payload_size,
-                 (unsigned int)args.topic_size,
-                 (unsigned int)topic_slots,
                  (unsigned int)args.duration_s,
                  (unsigned int)args.topic_count, total_target_pps,
                  end_sent_count, (unsigned int)args.spin_us,

@@ -96,7 +96,7 @@ int main(void)
     (void)setvbuf(stdout, NULL, _IOLBF, 0);
     /* 行缓冲设置失败不阻断演示 */
 
-    /* RX 同样只创建 lib 上下文，不启动 daemon，也不发送注册报文。 */
+    /* RX 只创建 lib 上下文，并把自己的订阅端点绑定到 topic 目录下。 */
     plx = plx_open(NULL);
     if (plx == NULL) {
         (void)fprintf(stderr, "procRX: plx_open failed\n");
@@ -105,7 +105,7 @@ int main(void)
         goto out;
     }
 
-    /* 与 TX 使用相同固定大小，由先发起初始化的进程向 daemon 申请区域。 */
+    /* 与 TX 使用相同初始化参数；epoll 后端忽略该大小值。 */
     init_status = plx_topic_init(plx, DEMO_TOPIC, DEMO_TOPIC_SIZE);
     if (init_status != PLX_OK) {
         (void)fprintf(stderr, "procRX: plx_topic_init failed: %d\n", init_status);
@@ -113,7 +113,7 @@ int main(void)
         goto out;
     }
 
-    /* 订阅只登记到已初始化的共享 ring；topic 仍按完整字符串全等匹配。 */
+    /* 订阅端点绑定到 topic 地址；接收仍按完整字符串全等匹配。 */
     subscription = plx_subscribe(plx, DEMO_TOPIC, demo_handle_message, &state);
     if (subscription < 0) {
         (void)fprintf(stderr, "procRX: plx_subscribe failed: %d\n", subscription);

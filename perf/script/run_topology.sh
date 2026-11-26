@@ -10,9 +10,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PERF_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$PERF_DIR/.." && pwd)
 BIN_DIR="$PERF_DIR/build/bin"
-SHM_HEADER="$ROOT_DIR/src/lib/shm_protocol.h"
 
-backend=epoll
 cpus=""
 writers=1
 subscribers=1
@@ -20,8 +18,6 @@ topics=1
 pin=round-robin
 rate=1000
 size=256
-topic_size=65536
-topic_size_given=0
 duration=5
 timeout_ms=60000
 spin_us=0
@@ -32,7 +28,6 @@ repeat=1
 csv_path=""
 do_build=1
 keep_logs=0
-daemon_pid=""
 LOG_DIR=""
 cpu_list=()
 
@@ -41,7 +36,6 @@ usage()
     cat <<'EOF'
 Usage: run_topology.sh [options]
 
-  --backend epoll|shm       transport backend, default epoll
   --cpus LIST               CPU set, e.g. 0 | 0,1 | 0-3; default: allowed CPUs
   --writers N               publisher processes, 1..16, default 1
   --subscribers N           subscriber processes per topic set, 1..16, default 1
@@ -49,7 +43,6 @@ Usage: run_topology.sh [options]
   --pin round-robin|none    bind processes over the CPU list, default round-robin
   --rate PPS                target packets/s per writer per topic, default 1000
   --size BYTES              payload bytes, 32..4096, default 256
-  --topic-size BYTES        shm arena per topic, default auto by topology
   --duration SECONDS        measurement window, default 5
   --timeout-ms MS           subscriber overall timeout, default 60000
   --spin-us US              TX hybrid-wait floor, default 0
@@ -91,10 +84,6 @@ cleanup()
     for pid in "${rx_pids[@]:-}"; do
         kill "$pid" 2>/dev/null || true
     done
-    if [ -n "$daemon_pid" ] && kill -0 "$daemon_pid" 2>/dev/null; then
-        kill "$daemon_pid" 2>/dev/null || true
-        wait "$daemon_pid" 2>/dev/null || true
-    fi
     if [ "$keep_logs" -eq 0 ] && [ -n "$LOG_DIR" ] && [ -d "$LOG_DIR" ]; then
         rm -rf "$LOG_DIR"
     elif [ -n "$LOG_DIR" ] && [ -d "$LOG_DIR" ]; then
@@ -108,7 +97,6 @@ rx_pids=()
 
 while [ $# -gt 0 ]; do
     case $1 in
-        --backend) backend=$2; shift 2 ;;
         --cpus) cpus=$2; shift 2 ;;
         --writers) writers=$2; shift 2 ;;
         --subscribers) subscribers=$2; shift 2 ;;
@@ -116,7 +104,6 @@ while [ $# -gt 0 ]; do
         --pin) pin=$2; shift 2 ;;
         --rate) rate=$2; shift 2 ;;
         --size) size=$2; shift 2 ;;
-        --topic-size) topic_size=$2; topic_size_given=1; shift 2 ;;
         --duration) duration=$2; shift 2 ;;
         --timeout-ms) timeout_ms=$2; shift 2 ;;
         --spin-us) spin_us=$2; shift 2 ;;
@@ -132,10 +119,6 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case $backend in
-    epoll|shm) ;;
-    *) fail "--backend must be epoll or shm" ;;
-esac
 case $pin in
     round-robin|none) ;;
     *) fail "--pin must be round-robin or none" ;;
@@ -150,7 +133,7 @@ case $again_mode in
 esac
 for pair in "writers:$writers" "subscribers:$subscribers" "topics:$topics" \
             "repeat:$repeat" "rate:$rate" "size:$size" "duration:$duration" \
-            "topic-size:$topic_size" "timeout-ms:$timeout_ms" \
+            "timeout-ms:$timeout_ms" \
             "spin-us:$spin_us" "warmup-ms:$warmup_ms"; do
     name=${pair%%:*}
     value=${pair#*:}
@@ -171,71 +154,10 @@ if [ "$size" -lt 32 ] || [ "$size" -gt 4096 ]; then
     fail "--size must be 32..4096"
 fi
 
-# 订阅者上限来自库协议头，不在脚本里写死；库宏本身不改。
-shm_max_subscribers=0
-if [ -f "$SHM_HEADER" ]; then
-    shm_max_subscribers=$(awk '/^#define[ \t]+PLX_SHM_MAX_SUBSCRIBERS[ \t]+/ {
-        value = $3; sub(/[uUlL]+$/, "", value); print value + 0; exit
-    }' "$SHM_HEADER")
-fi
-if [ "$shm_max_subscribers" -lt 1 ]; then
-    fail "cannot read PLX_SHM_MAX_SUBSCRIBERS from $SHM_HEADER"
-fi
-if [ "$subscribers" -lt 1 ] || [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-    fail "--subscribers must be 1..$shm_max_subscribers (PLX_SHM_MAX_SUBSCRIBERS)"
-fi
-if [ "$backend" = "shm" ] && [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-    fail "shm backend supports at most $shm_max_subscribers subscribers"
-fi
-
-# 拓扑默认区域大小：共享内存后端按页向上取整后，12512 名义值只有 2 槽；多订阅
-# 者或多写者时最慢游标会把 ring 顶满，发布端持续 AGAIN。这里按拓扑自动放大：
-#   subscribers>=2 或 writers>=2 -> 1048576（253 槽）
-#   subscribers>=16             -> 4194304（1018 槽）
-# 显式 --topic-size 时不改，由调用方自行负责；CSV 里记录实际值与推导槽数。
-if [ "$topic_size_given" -eq 0 ]; then
-    if [ "$subscribers" -ge 16 ]; then
-        topic_size=4194304
-    elif [ "$subscribers" -ge 2 ] || [ "$writers" -ge 2 ]; then
-        topic_size=1048576
-    else
-        topic_size=65536
-    fi
-fi
-
-# 单个 topic 区域上限是 PLXD_MAX_ARENA_BYTES（1 GiB），且所有 topic 的区域在同一个
-# arena 里依次排布。topics 与 topic_size 同时放大时，多个区域叠加会耗尽总预算，
-# 那要等运行期才由 daemon 返回 PLX_ERR_NOMEM；这里在参数阶段就拦下，避免跑到一半
-# 才失败。区域大小按 daemon 的 plxd_region_layout 口径取"页对齐后的 topic_size"。
-arena_max=0
-if [ -f "$SHM_HEADER" ]; then
-    arena_max=$(awk '/^#define[ \t]+PLXD_MAX_ARENA_BYTES[ \t]+/ {
-        value = $3;
-        sub(/^UINT64_C\(/, "", value);
-        sub(/\)$/, "", value);
-        sub(/[uUlL]+$/, "", value);
-        print value + 0;
-        exit
-    }' "$SHM_HEADER")
-fi
-if [ "$backend" = "shm" ]; then
-    page_size=$(getconf PAGESIZE 2>/dev/null || echo 4096)
-    if ! is_uint "$page_size" || [ "$page_size" -lt 1 ]; then
-        fail "cannot determine page size for the arena budget check"
-    fi
-    region_size=$(( topic_size / page_size * page_size ))
-    if [ $(( topic_size % page_size )) -ne 0 ]; then
-        region_size=$(( region_size + page_size ))
-    fi
-    if [ "$arena_max" -le 0 ]; then
-        fail "cannot read PLXD_MAX_ARENA_BYTES from $SHM_HEADER"
-    fi
-    if [ "$region_size" -gt "$arena_max" ]; then
-        fail "--topic-size $topic_size exceeds PLXD_MAX_ARENA_BYTES $arena_max"
-    fi
-    if [ "$topics" -gt $(( arena_max / region_size )) ]; then
-        fail "--topics $topics x ${region_size}B regions exceed PLXD_MAX_ARENA_BYTES $arena_max"
-    fi
+# 订阅者上限对齐 perf 二进制的 PERF_SUBSCRIBERS_MAX。
+max_subscribers=16
+if [ "$subscribers" -lt 1 ] || [ "$subscribers" -gt "$max_subscribers" ]; then
+    fail "--subscribers must be 1..$max_subscribers"
 fi
 
 # CPU 列表：默认取本进程可用集合，显式值支持 0 / 0,1 / 0-3 混合写法。
@@ -295,12 +217,7 @@ if [ "$do_build" -eq 1 ]; then
     make -C "$PERF_DIR" clean >/dev/null 2>&1 || true
     build_log=$(mktemp "${TMPDIR:-/tmp}/plexus-topology-build.XXXXXX")
     build_status=0
-    if [ "$backend" = "shm" ]; then
-        make -C "$PERF_DIR" CPPFLAGS='-DPLX_BACKEND=PLX_BACKEND_IO_URING' \
-            >"$build_log" 2>&1 || build_status=$?
-    else
-        make -C "$PERF_DIR" >"$build_log" 2>&1 || build_status=$?
-    fi
+    make -C "$PERF_DIR" >"$build_log" 2>&1 || build_status=$?
     if [ "$build_status" -ne 0 ]; then
         tail -20 "$build_log" >&2
         rm -f "$build_log"
@@ -318,9 +235,6 @@ for binary in perfTX perfRX; do
         fail "$BIN_DIR/$binary missing; build first or drop --no-build"
     fi
 done
-if [ "$backend" = "shm" ] && [ ! -x "$BIN_DIR/plexusd" ]; then
-    fail "$BIN_DIR/plexusd missing; build first or drop --no-build"
-fi
 
 # 每个 writer 都发布同一组 topic 名；订阅者订阅全部 topic，按 writer_id 分桶。
 topic_csv=""
@@ -336,7 +250,7 @@ done
 
 print_environment()
 {
-    local kernel cpu_model nproc governor shm_size ulimit_n cpus_allowed
+    local kernel cpu_model nproc governor ulimit_n cpus_allowed
     # 容器内通常没有 cpufreq 目录，管道会返回非零；显式容忍并标记为 unavailable。
     kernel=$(uname -r 2>/dev/null || echo unknown)
     cpu_model=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo \
@@ -347,49 +261,15 @@ print_environment()
     if [ -z "$governor" ]; then
         governor="unavailable"
     fi
-    shm_size=$(df -h /dev/shm 2>/dev/null | awk 'NR == 2 { print $2 }' || true)
-    if [ -z "$shm_size" ]; then
-        shm_size="unavailable"
-    fi
     ulimit_n=$(ulimit -n)
     cpus_allowed=$(awk -F'\t' '/^Cpus_allowed_list/ { print $2; exit }' \
         /proc/self/status 2>/dev/null || true)
     if [ -z "$cpus_allowed" ]; then
         cpus_allowed="unknown"
     fi
-    printf 'env: kernel=%s cpu="%s" nproc=%s governor=%s shm=%s ulimit_n=%s cpus_allowed=%s\n' \
-        "$kernel" "$cpu_model" "$nproc" "$governor" "$shm_size" \
+    printf 'env: kernel=%s cpu="%s" nproc=%s governor=%s ulimit_n=%s cpus_allowed=%s\n' \
+        "$kernel" "$cpu_model" "$nproc" "$governor" \
         "$ulimit_n" "$cpus_allowed"
-}
-
-start_daemon()
-{
-    if [ "$backend" != "shm" ]; then
-        return 0
-    fi
-    "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
-    daemon_pid=$!
-    wait_count=0
-    while [ "$wait_count" -lt 200 ]; do
-        if grep -q "arena ready" "$LOG_DIR/plexusd.log" 2>/dev/null; then
-            return 0
-        fi
-        if ! kill -0 "$daemon_pid" 2>/dev/null; then
-            fail "plexusd exited before the arena became ready"
-        fi
-        sleep 0.05
-        wait_count=$((wait_count + 1))
-    done
-    fail "timed out waiting for plexusd arena"
-}
-
-stop_daemon()
-{
-    if [ -n "$daemon_pid" ] && kill -0 "$daemon_pid" 2>/dev/null; then
-        kill "$daemon_pid" 2>/dev/null || true
-        wait "$daemon_pid" 2>/dev/null || true
-    fi
-    daemon_pid=""
 }
 
 # 进程启动：按 pin 设置决定是否用 taskset 预先绑核，并把实际亲和性记录到日志。
@@ -414,8 +294,8 @@ spawn_pinned()
     spawned_pid=$!
 }
 
-csv_header='backend,writer_id,subscriber_id,cpu_set,size,rate,round,duration_s'
-csv_header+=",topic_size,topic_slots,again_mode,again_count,again_wait_ms"
+csv_header='writer_id,subscriber_id,cpu_set,size,rate,round,duration_s'
+csv_header+=",again_mode,again_count,again_wait_ms"
 csv_header+=",duplicates,gaps"
 csv_header+=",tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,max_us"
 csv_header+=",tx_cpu_pct,rx_cpu_pct"
@@ -427,10 +307,10 @@ if [ -n "$csv_path" ]; then
 fi
 
 print_environment
-printf 'config: backend=%s cpus=%s pin=%s writers=%s subscribers=%s topics=%s\n' \
-    "$backend" "$cpu_text" "$pin" "$writers" "$subscribers" "$topics"
-printf 'config: size=%sB topic_size=%sB rate=%spps/writer/topic duration=%ss ' \
-    "$size" "$topic_size" "$rate" "$duration"
+printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s\n' \
+    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics"
+printf 'config: size=%sB rate=%spps/writer/topic duration=%ss ' \
+    "$size" "$rate" "$duration"
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s again_mode=%s\n' \
     "$repeat" "$warmup_ms" "$rx_idle_mode" "$spin_us" "$again_mode"
 
@@ -468,9 +348,6 @@ cleanup_stale()
     cleanup_stale_endpoints
     pkill -x perfRX 2>/dev/null || true
     pkill -x perfTX 2>/dev/null || true
-    pkill -x plexusd 2>/dev/null || true
-    rm -f /dev/shm/plx-* 2>/dev/null || true
-    rm -f /tmp/plx-*-daemon-v3.sock /tmp/plx-*-daemon-v3.lock 2>/dev/null || true
 }
 
 trap 'cleanup' EXIT
@@ -491,7 +368,6 @@ run_round()
     : >"$LOG_DIR/pin.log"
     tx_pids=()
     rx_pids=()
-    start_daemon
 
     # 启动栅栏：所有写者与订阅者先把标签写进同一个文件，全部到齐后由最先
     # 完成登记的一方写入统一时间戳，其它进程据此对齐窗口起点。这样既不会
@@ -513,7 +389,7 @@ run_round()
             "$LOG_DIR/s${subscriber_i}_rx.log" \
             "$BIN_DIR/perfRX" --topics "$topic_csv" --writers "$writers" \
             --subscriber-id "$subscriber_i" --rate "$rate" --size "$size" \
-            --topic-size "$topic_size" --duration "$duration" \
+            --duration "$duration" \
             --timeout-ms "$timeout_ms" --warmup-ms "$warmup_ms" \
             --rx-idle-mode "$rx_idle_mode" \
             "${barrier_args[@]}" --barrier-tag "rx-$subscriber_i" \
@@ -557,7 +433,7 @@ run_round()
             "$LOG_DIR/w${writer_i}_tx.log" \
             "$BIN_DIR/perfTX" --topics "$topic_csv" --writers "$writers" \
             --writer-id "$writer_i" --rate "$rate" --size "$size" \
-            --topic-size "$topic_size" --duration "$duration" \
+            --duration "$duration" \
             --spin-us "$spin_us" --warmup-ms "$warmup_ms" \
             --again-mode "$again_mode" \
             "${barrier_args[@]}" --barrier-tag "tx-$writer_i" \
@@ -620,8 +496,6 @@ run_round()
         done
         fail "perfRX failed in round $round"
     fi
-
-    stop_daemon
 }
 
 # 聚合：发布流 pps 取各 writer 之和；订阅者 pps/p99 只做 min/median/max，
@@ -629,7 +503,7 @@ run_round()
 aggregate_round()
 {
     local round=$1
-    awk -v round="$round" -v backend="$backend" -v cpu_text="$cpu_text" \
+    awk -v round="$round" -v cpu_text="$cpu_text" \
         -v size="$size" -v rate="$rate" -v duration="$duration" \
         -v writers="$writers" -v subscribers="$subscribers" \
         -v topics="$topics" -v csv="$csv_path" -v logdir="$LOG_DIR" \
@@ -678,25 +552,25 @@ aggregate_round()
         }
         return best;
     }
-    # CSV 25 列：backend,writer_id,subscriber_id,cpu_set,size,rate,round,
-    # duration_s,topic_size,topic_slots,again_mode,again_count,again_wait_ms,
-    # duplicates,gaps,tx_packets,rx_packets,loss,pps,p50_us,p95_us,p99_us,
-    # max_us,tx_cpu_pct,rx_cpu_pct。writer 行只填发布侧，subscriber 行只填
-    # 接收侧；again_* 是发布侧指标，订阅者行填全部写者的合计值。duplicates
-    # 是同一 seq 的重复投递数，gaps 是发布端放弃过的序号数（不等于漏收）。
-    function writer_csv(wid, ts, slots, am, ac, aw, packets, pps, cpu, cpuset) {
-        printf "%s,%s,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,0,%d,0,0,%s,,,,,%s,\n", \
-            backend, wid, cpuset, size, rate, round, duration, ts, slots, am, \
-            ac, aw, packets, pps, cpu >> csv;
+    # CSV 22 列：writer_id,subscriber_id,cpu_set,size,rate,round,duration_s,
+    # again_mode,again_count,again_wait_ms,duplicates,gaps,tx_packets,rx_packets,
+    # loss,pps,p50_us,p95_us,p99_us,max_us,tx_cpu_pct,rx_cpu_pct。writer 行只填
+    # 发布侧，subscriber 行只填接收侧；again_* 是发布侧指标，订阅者行填全部
+    # 写者的合计值。duplicates 是同一 seq 的重复投递数，gaps 是发布端放弃过的
+    # 序号数（不等于漏收）。
+    function writer_csv(wid, am, ac, aw, packets, pps, cpu, cpuset) {
+        printf "%s,,%s,%s,%s,%s,%s,%s,%s,%s,0,0,%d,0,0,%s,,,,,%s,\n", \
+            wid, cpuset, size, rate, round, duration, am, ac, aw, packets, \
+            pps, cpu >> csv;
     }
-    function subscriber_csv(sid, ts, slots, am, ac, aw, dup, gaps, tx_total, \
+    function subscriber_csv(sid, am, ac, aw, dup, gaps, tx_total, \
                             packets, pps, p50, p95, p99, mx, cpu, cpuset, \
                             unique) {
         # loss 用去重后的唯一包数衡量；重复投递单独记在 duplicates 列，
         # 否则会把重复算成负数丢包，误导成"收得比发得多"。
-        printf "%s,,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%d,%d,%d,%s,%s,%s,%s,%s,,%s\n", \
-            backend, sid, cpuset, size, rate, round, duration, ts, slots, am, \
-            ac, aw, dup, gaps, tx_total, packets, tx_total - unique, pps, \
+        printf ",%s,%s,%s,%s,%s,%s,%s,%s,%s,%d,%d,%d,%d,%d,%s,%s,%s,%s,%s,,%s\n", \
+            sid, cpuset, size, rate, round, duration, am, ac, aw, dup, gaps, \
+            tx_total, packets, tx_total - unique, pps, \
             p50, p95, p99, mx, cpu >> csv;
     }
     BEGIN {
@@ -717,8 +591,6 @@ aggregate_round()
         rx_unique_total = 0;
         again_count_total = 0;
         again_wait_total = 0.0;
-        topic_size_seen = "";
-        topic_slots_seen = "";
         again_mode_seen = "";
         # 读入每个进程的实际 CPU 亲和性（来自 /proc），CSV 的 cpu_set 列用它，
         # 而不是配置意图；多核时形如 "0-1"，逗号会破坏 CSV，故用分号。
@@ -743,21 +615,17 @@ aggregate_round()
         err = field($0, "pub_errors") + 0;
         ac = field($0, "again_count") + 0;
         aw = field($0, "again_wait_ms") + 0;
-        ts = field($0, "topic_size");
-        slots = field($0, "topic_slots");
         am = field($0, "again_mode");
         tx_total += p;
         tx_pps += pps;
         tx_cpu += c;
         again_count_total += ac;
         again_wait_total += aw;
-        topic_size_seen = ts;
-        topic_slots_seen = slots;
         again_mode_seen = am;
         ntx++;
         printf "WRITER writer_id=%s packets=%d pps=%.3f cpu=%.3f pub_errors=%d " \
-            "again_count=%d again_wait_ms=%.3f slots=%s\n", \
-            wid, p, pps, c, err, ac, aw, slots;
+            "again_count=%d again_wait_ms=%.3f\n", \
+            wid, p, pps, c, err, ac, aw;
         # packets 是成功发布数（只在 PLX_OK 后自增），pub_errors 是失败尝试数，
         # 二者互斥，所以不同把 pub_errors 计入包数或 loss。
         if (err != 0) {
@@ -772,7 +640,7 @@ aggregate_round()
             }
         }
         if (csv != "") {
-            writer_csv(wid, ts, slots, am, ac, aw, p, pps, c, tx_cpu_set[wid]);
+            writer_csv(wid, am, ac, aw, p, pps, c, tx_cpu_set[wid]);
         }
         next;
     }
@@ -792,10 +660,6 @@ aggregate_round()
         mx = field($0, "max_latency_us") + 0;
         c = field($0, "cpu_pct") + 0;
         time_err = field($0, "time_errors") + 0;
-        rts = field($0, "topic_size");
-        rslots = field($0, "topic_slots");
-        if (rts != "") { topic_size_seen = rts; }
-        if (rslots != "") { topic_slots_seen = rslots; }
         rx_pps[++nrx] = pps;
         rx_p99[nrx] = p99;
         rx_cpu_total += c;
@@ -824,7 +688,7 @@ aggregate_round()
             clock_errors++;
         }
         if (csv != "") {
-            subscriber_csv(sid, rts, rslots, again_mode_seen, again_count_total, \
+            subscriber_csv(sid, again_mode_seen, again_count_total, \
                 again_wait_total, dup, gaps, tx_total, p, pps, p50, p95, p99, \
                 mx, c, rx_cpu_set[sid], unique);
         }
@@ -856,9 +720,8 @@ aggregate_round()
                 tx_total, rx_total / nrx, rx_unique_total / nrx, \
                 tx_total - rx_unique_total / nrx;
         }
-        printf "ring: topic_size=%s slots=%s again_mode=%s again_count=%.0f again_wait_ms=%.3f\n", \
-            topic_size_seen, topic_slots_seen, again_mode_seen, \
-            again_count_total, again_wait_total;
+        printf "pub: again_mode=%s again_count=%.0f again_wait_ms=%.3f\n", \
+            again_mode_seen, again_count_total, again_wait_total;
         printf "duplicates_total=%.0f gaps_total=%.0f pub_errors_total=%.0f\n", \
             dup_total, gaps_total, pub_errors_total;
         printf "completeness: %s (errors=%d)\n", \

@@ -4,7 +4,8 @@
  * 历史:
  *   2026-11-10 按 doc/coding-standards.md 统一头文件保护、类型标签和接口注释。
  *   2026-11-11 明确发布阻塞语义；接口和 ABI 保持不变。
- *   2026-11-13 新增 plx_topic_init，用固定 max_size 向 daemon 申请 topic 区域。
+ *   2026-11-13 新增 plx_topic_init，统一各后端的 topic 初始化调用流程。
+ *   2026-11-26 本分支裁剪为仅保留 epoll 后端，删除共享内存相关说明。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -54,7 +55,7 @@ enum {
  * 功能：创建独立上下文。
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
- * 备注：上下文使用 plx_close 释放；shared memory 后端在 topic_init 时接入 daemon。
+ * 备注：上下文使用 plx_close 释放；订阅端点由本进程创建在 /tmp/plx-<uid>/ 下。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -67,14 +68,13 @@ plx_ctx_t *plx_open(const plx_config_t *cfg);
 void plx_close(plx_ctx_t *plx);
 
 /*
- * 功能：初始化一个 topic 的固定写入区域。
+ * 功能：初始化一个 topic，保留统一的调用流程。
  * 入参 plx：已打开上下文，不得为空。
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
- * 入参 max_size：该 topic 整个 ring 区域的总字节上限，必须大于 0。
- * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
- * 备注：shared memory 后端通过 daemon 按页分配一次，区域不动态扩容；
- *       同一 topic 重复初始化必须使用相同 max_size，发布和订阅前必须先初始化。
- *       epoll 后端不分配共享内存，此接口仅保留统一调用流程。
+ * 入参 max_size：保留参数，必须大于 0，当前后端忽略其数值。
+ * 返回值：成功返回 PLX_OK；参数非法返回 PLX_ERR_INVAL。
+ * 备注：epoll 后端每个 topic 对应一个 AF_UNIX 数据报地址，不预分配区域，
+ *       也不限制消息容量；此接口只做参数校验，不产生任何持久资源。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 

@@ -6,8 +6,6 @@
 #define _GNU_SOURCE
 #include "internal.h"
 
-#if PLX_BACKEND == PLX_BACKEND_EPOLL
-
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -857,12 +855,12 @@ int plx_backend_check(plx_ctx_t *plx)
 }
 
 /*
- * 功能：保留与 shared memory 后端一致的 topic 初始化调用流程。
+ * 功能：epoll 后端不需要固定 topic 区域，此接口为空操作。
  * 入参 plx：已打开上下文。
  * 入参 topic：公共层已校验的完整主题。
- * 入参 max_size：shared memory 区域大小，在 epoll 后端忽略。
+ * 入参 max_size：区域大小，本后端忽略。
  * 返回值：始终返回 PLX_OK。
- * 备注：epoll 继续使用原有 socket 数据面，不接触 daemon 或共享 arena。
+ * 备注：数据面完全由 AF_UNIX socket 与 epoll 承担，此处不分配任何资源。
  */
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
@@ -1101,7 +1099,7 @@ out:
  * 入参 data：payload 起始地址；len 为 0 时允许为空。
  * 入参 len：payload 长度，最大 4096 字节。
  * 返回值：发送路径完成返回 PLX_OK；参数或发送失败返回负数。
- * 备注：阻塞等待所选后端完成；不保留 data 副本，不经过 plexusd。
+ * 备注：不阻塞等待接收方消费；不保留 data 副本，不经过任何中心进程。
  */
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {
@@ -1329,6 +1327,3 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
     (void)memset(((plx_epoll_state_t *)plx->backend_state)->endpoint, 0, sizeof(((plx_epoll_state_t *)plx->backend_state)->endpoint)); /* 返回值仅为目标地址，无需处理。 */
     return result;
 }
-
-
-#endif

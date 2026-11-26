@@ -151,7 +151,7 @@ out:
  * 入参 topic：1～64 字节精确主题。
  * 入参 max_size：topic 区域总字节上限，必须大于 0。
  * 返回值：成功 PLX_OK，参数或后端分配失败返回负数。
- * 备注：shared memory 后端只通过 daemon 分配；epoll 后端为空操作。
+ * 备注：epoll 后端的数据面按 topic 地址组织，此接口只做参数校验。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
@@ -180,7 +180,7 @@ out:
  * 入参 data：payload 地址；len 为 0 时允许 NULL。
  * 入参 len：payload 长度，最大 4096 字节。
  * 返回值：成功 PLX_OK，队列满 PLX_ERR_AGAIN，其他失败为负数。
- * 备注：公共层只校验参数，不接触 socket、共享内存或文件系统。
+ * 备注：公共层只校验参数，不接触 socket 或文件系统。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {

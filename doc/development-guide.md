@@ -1,77 +1,85 @@
-# Plexus 初版开发指南
+# Plexus epoll 分支开发指南
 
 ## 1. 当前目标
 
-当前分支验证两条本机数据面：
+本分支是 `epoll` 参考基线：只保留 AF_UNIX 数据报 + epoll 一个后端，
+外加 `perf/` 压测工具。目的是给后续实现（包括共享内存版本）提供一个
+可独立构建、可复现、行为稳定的对照物。
 
-- epoll 保留原有 AF_UNIX 实现，用于对照；
-- shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
-- 公共 API 对 demo 保持统一，不引入 loan、通配符、QoS 或跨节点协议。
-
-shared memory 第一阶段只启用 daemon 的全局内存管理职责，不让 daemon 参与消息转发。
+- 公共 API 对 demo 与 perf 保持统一，不引入 loan、通配符、QoS 或跨节点协议；
+- `plx_topic_init` 在 epoll 后端不分配资源，仅做参数校验，保证调用方无需条件编译；
+- 不引入 daemon、共享内存、io_uring 或任何后台常驻进程。
 
 ## 2. 分层
 
 ### `src/lib/plexus.c`
 
-只做公共参数校验、订阅状态和七个 API 的后端分发。不包含 socket、共享内存偏移或目录缓存。
+只做公共参数校验、订阅状态和七个 API 的后端分发。不包含 socket、目录缓存或
+任何传输细节。FNV-1a 哈希（`plx_internal_topic_hash`）与 topic 合法性校验
+（`plx_internal_valid_topic`）也在这里，供后端复用。
 
 ### `src/lib/backend_epoll.c`
 
-拥有原 AF_UNIX socket、topic 目录、动态缓存、inotify 和 epoll 接收逻辑。`plx_backend_topic_init` 是空操作，保证 demo 无需条件编译。
+拥有 AF_UNIX socket、`/tmp/plx-<uid>/<topic-hash>/` 目录发现、动态缓存槽、
+inotify 失效通知和 epoll 批量接收逻辑。
 
-### `src/lib/backend_uring.c`
+- `plx_backend_init` 创建订阅端点 socket 与 `epoll` 实例；
+- `plx_backend_topic_init` 是空操作，只校验 `max_size > 0`；
+- `plx_backend_pub` 逐端点非阻塞 `sendto`；
+- `plx_backend_poll` 用 `recvmmsg` 批量收取数据报并逐帧回调；
+- 端点集合按 topic 目录缓存，`inotify` 可用时靠事件失效，不可用时退化为
+  `stat` 元数据比较。
 
-文件名仅为既有构建兼容，实际没有 io_uring。负责：
+### `inc/plexus/plexus.h`
 
-- topic_init 控制请求；
-- 全局 arena fd 和固定 topic 映射缓存；
-- MPSC 槽位预留、release/acquire 提交与读取；
-- 订阅槽注册、futex 等待/唤醒；
-- 本地映射清理。
+唯一的公开头文件。除它之外的后端结构（`plx_epoll_state_t`、
+`plx_cache_slot_s`、`plx_endpoint_list_s` 等）都是非公开实现，可随时调整。
 
-### `src/lib/shm_protocol.h`
+### `src/lib/internal.h`
 
-daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必须同步提升协议版本，并检查对齐、容量和溢出。
+后端与公共层之间的契约：`struct plx_ctx_s`、帧尺寸、批量上限和
+`plx_backend_*` 钩子声明。不对外安装。
 
-### `src/daemon/main.c`
+### `perf/`
 
-唯一全局 arena 分配者：
-
-- 单例锁；
-- 创建并按页扩展 POSIX shm；
-- 保存每个 topic 的固定偏移、区域大小、原始 `max_size` 和容量；
-- 初始化新 ring 元数据；
-- 通过 SEQPACKET 控制 socket 返回分配结果。
-
-daemon 不读取或转发业务 payload。
+独立于库的压测工具，用公共 API 压测，不修改库语义。多 topic 通过
+"每 topic 一个 `plx_ctx_t`" 实现。
 
 ## 3. 必守约束
 
-1. shared memory 业务写入只能发生在 daemon 返回的 `[offset, offset + region_size)` 内；
-2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
-3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
-4. 发布热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
-5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 write_pos、订阅者或消息；
-6. 公共层不得重新引入传输类型；
-7. 保持 `inc/plexus/plexus.h` 之外的后端结构为非公开实现；
-8. 遵守 `doc/coding-standards.md`。
+1. 公共层（`plexus.c`）不得直接接触 socket、文件系统或 epoll；
+2. `inc/plexus/plexus.h` 之外的后端结构必须保持非公开；
+3. 发布热路径不得新增 `open`/`stat`；目录变化只能通过缓存与 inotify 感知；
+4. `plx_pub` 的 `PLX_ERR_AGAIN` 是背压信号，不得当成致命错误；
+5. 回调内不得 close/unsubscribe/递归 poll，实现侧也不提供重入保护；
+6. 新增文件必须进 `git`，构建产物（`build/`、`perf/build/`）不得提交；
+7. 遵守 `doc/coding-standards.md`：goto 单出口、`(void)` 处理未用返回值、
+   中文注释保持现状风格。
 
 ## 4. 构建
-
-默认 epoll：
 
 ```sh
 make clean && make debug
 ```
 
-shared memory：
+产物：`build/lib/libplexus.so*`、`build/bin/procTX`、`build/bin/procRX`。
+`make release` 只构建库，不含 demo。
+
+带警告即错误的构建：
 
 ```sh
-make clean && make debug CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING"
+make clean && make debug CC=gcc \
+  CFLAGS='-O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread'
 ```
 
-切换宏会覆盖同名产物。Makefile 不需要链接 liburing；共享实现使用 POSIX shm、mmap、futex 和 C11 原子操作。
+perf 工具单独构建：
+
+```sh
+make -C perf clean && make -C perf
+```
+
+`perf/Makefile` 用 `$(wildcard ../src/lib/*.c)` 收集库源码，新增后端文件会被自动纳入，
+但本分支只有 `plexus.c` 与 `backend_epoll.c`。
 
 ## 5. 基本功能验证
 
@@ -81,38 +89,50 @@ sh script/run_demo.sh
 
 脚本顺序：
 
-1. 启动 daemon，等待 `arena ready`；
-2. RX 以 64 KiB 初始化 `demo.basic` 并订阅；
-3. TX 以相同大小幂等初始化并发布 `hello`；
+1. 检查 `build/bin/procRX`、`build/bin/procTX` 存在；
+2. 启动 RX，等待日志出现 `subscribed to`；
+3. 运行 TX 发布 `hello`；
 4. RX 在 `plx_poll` 回调校验 topic、长度和内容；
-5. 清理 RX 和 daemon。
+5. 取 RX 退出码，打印两段日志和 `Plexus demo passed.`。
+
+压测冒烟：
+
+```sh
+sh perf/script/run_perf.sh --no-build --topics-per-group 2 \
+  --rate 20000 --size 256 --duration 1 --repeat 1 --warmup-ms 100
+sh perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
+  --subscribers 1 --topics 1 --rate 5000 --size 256 --duration 1 \
+  --repeat 1 --warmup-ms 100
+```
 
 建议后续在 Linux 增加：
 
-- 未 init、不同 max_size、最小/非页对齐大小；
-- 两个进程交错 init，确认不重置 ring；
-- 多 topic 偏移不重叠；
-- 多发布者、多订阅者、慢订阅者；
-- daemon 重复启动和异常退出；
+- 多进程长时间并发与 `SIGKILL` 后的端点清理；
+- `inotify` 溢出与目录高速增删的竞态；
+- 多发布者、多订阅者、慢订阅者的边界；
 - 静态/动态内存检查和故障注入。
 
 ## 6. 调试边界
 
-控制面问题检查：
+发布侧问题检查：
 
-- `/tmp/plx-<uid>-daemon-v3.sock` 是否存在且 daemon 正常运行；
-- 控制请求/响应 magic、版本和结构大小；
-- arena 文件大小是否覆盖响应区域。
+- `/tmp/plx-<uid>/<topic-hash>/` 是否存在，目录里的 socket 是否对应活进程；
+- 缓存端点列表是否包含已死端点（`sendto` 返回 `ECONNREFUSED` 会被当成功）；
+- `plx_pub` 返回 `PLX_ERR_AGAIN` 时，是哪个端点的接收队列满了。
 
-数据面问题检查：
+接收侧问题检查：
 
-- topic 映射偏移和容量；
-- slot sequence 是否等于 `position + 1`；
-- 订阅槽状态、read_pos 和 write_pos；
-- waiting、wake_sequence 与 futex 返回值，运行态订阅者不应产生唤醒系统调用。
+- 订阅 socket 是否已 `bind` 并加入 `epoll`；
+- `recvmmsg` 的 `MSG_TRUNC` 是否触发（payload 超过 `PLX_MAX_PAYLOAD`）；
+- 帧长度字段与 topic 字段是否与发送端一致；
+- 回调内是否发生了 close/unsubscribe 等禁止操作。
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入本机共享 ring 初版。
+先把并发与异常路径的回归补齐，再评估端点探活（`connect` 探测或 `kill(pid, 0)`）、
+缓存槽回收，以及批量发送（`sendmmsg`）。不要在本分支引入 daemon 或共享内存，
+保持它作为纯 epoll 对照物的可读性。
 
-当前已知限制见 [known-limitations.md](known-limitations.md)，完整布局见 [shared-memory-design.md](shared-memory-design.md)。
+当前已知限制见 [known-limitations.md](known-limitations.md)，
+接口用法见 [api-usage.md](api-usage.md)，性能数据见
+[perf-topology-report.md](perf-topology-report.md)。

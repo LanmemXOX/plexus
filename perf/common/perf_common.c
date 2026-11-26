@@ -3,7 +3,6 @@
  * 功能: perfTX 与 perfRX 共用参数解析、单调计时和休眠工具。
  * 历史:
  *   2026-11-10 新增 perf 延迟与吞吐对比 demo 的公共实现。
- *   2026-11-24 新增 --print-topic-size-min，供启动脚本查询布局推导的下限。
  */
 
 #define _GNU_SOURCE 1 /* CPU_ZERO/CPU_SET 与 sched_setaffinity 需要 GNU 扩展 */
@@ -38,7 +37,6 @@ void perf_args_init(perf_args_t *args)
     args->topic_count = 1u;
     args->rate_pps = PERF_RATE_DEFAULT;
     args->payload_size = PERF_PAYLOAD_SIZE_DEFAULT;
-    args->topic_size = PERF_TOPIC_SIZE_DEFAULT;
     args->duration_s = PERF_DURATION_DEFAULT;
     args->timeout_ms = PERF_TIMEOUT_DEFAULT_MS;
     args->spin_us = PERF_SPIN_DEFAULT_US;
@@ -201,9 +199,7 @@ out:
  * 功能：解析 perfTX/perfRX 共用命令行参数。
  * 入参 argc：参数个数；argv：参数数组。
  * 入参 args：输出参数结构，不得为空。
- * 返回值：PERF_OK 表示成功；PERF_HELP 表示请求帮助；
- *         PERF_PRINT_TOPIC_SIZE_MIN 表示请求打印 topic 区域下限；
- *         PERF_ERR 表示参数非法。
+ * 返回值：PERF_OK 表示成功；PERF_HELP 表示请求帮助；PERF_ERR 表示参数非法。
  * 备注：--rate 在 RX 中只作为配置展示，不参与接收逻辑；--topic 与 --topics
  *       同时出现时以最后一个为准。
  */
@@ -228,12 +224,6 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
 
     for (index = 1; index < argc; index++) {
         value = argv[index];
-        compare_status = strcmp(value, "--print-topic-size-min");
-        if (compare_status == 0) {
-            result = PERF_PRINT_TOPIC_SIZE_MIN;
-            goto out;
-        }
-
         compare_status = strcmp(value, "--help");
         if (compare_status == 0) {
             args->help = true;
@@ -424,27 +414,6 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 goto out;
             }
             args->payload_size = parsed_value;
-            continue;
-        }
-
-        compare_status = strcmp(value, "--topic-size");
-        if (compare_status == 0) {
-            if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* 错误输出失败不改变参数解析结果 */
-                result = PERF_ERR;
-                goto out;
-            }
-            index++;
-            parse_status = perf_parse_u32(argv[index], PERF_TOPIC_SIZE_MIN,
-                                          PERF_TOPIC_SIZE_MAX, &parsed_value);
-            if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --topic-size\n");
-                /* 错误输出失败不改变参数解析结果 */
-                result = PERF_ERR;
-                goto out;
-            }
-            args->topic_size = parsed_value;
             continue;
         }
 
@@ -753,11 +722,6 @@ void perf_args_print_usage(const char *program)
                  (unsigned int)PERF_HEADER_SIZE,
                  (unsigned int)PLX_MAX_PAYLOAD,
                  (unsigned int)PERF_PAYLOAD_SIZE_DEFAULT);
-    (void)printf("  --topic-size BYTES shared-memory region per topic, "
-                 "%u..%u, default %u\n",
-                 (unsigned int)PERF_TOPIC_SIZE_MIN,
-                 (unsigned int)PERF_TOPIC_SIZE_MAX,
-                 (unsigned int)PERF_TOPIC_SIZE_DEFAULT);
     (void)printf("  --duration SEC     TX send duration, 1..%u, default %u\n",
                  (unsigned int)PERF_DURATION_MAX,
                  (unsigned int)PERF_DURATION_DEFAULT);
@@ -798,8 +762,6 @@ void perf_args_print_usage(const char *program)
                  (unsigned int)(PERF_WRITERS_MAX - 1u));
     (void)printf("  --subscriber-id N  this subscriber's id, 0..%u, default 0\n",
                  (unsigned int)(PERF_SUBSCRIBERS_MAX - 1u));
-    (void)printf("  --print-topic-size-min  print the layout-derived "
-                 "--topic-size lower bound\n");
     (void)printf("  --help             show this help\n");
 }
 
@@ -1355,9 +1317,8 @@ out:
  *         时钟失败。
  * 备注：所有进程以 O_APPEND 追加一行后轮询行数；集齐后由第一个成功独占
  *       创建 "<path>.start" 的进程算出统一窗口起点写进去，其余进程读取
- *       同一数值。相比固定 sleep，栅栏保证 TX 一定等到全部 RX 注册完成，
- *       避免 plx_shm_reserve 在 active_subscribers==0 时静默丢弃首段包，
- *       同时让所有进程的计时窗口落在同一时刻。
+ *       同一数值。相比固定 sleep，栅栏保证 TX 一定等到全部 RX 订阅完成，
+ *       避免发布早于订阅造成的首批丢包，同时让所有进程的计时窗口落在同一时刻。
  */
 int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
                       uint32_t timeout_ms, uint64_t lead_ns, uint64_t *start_ns)

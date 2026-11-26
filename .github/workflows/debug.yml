@@ -30,7 +30,7 @@ jobs:
             echo "::notice::No standalone action: debug line in the latest commit; skipping Debug build."
           fi
 
-      - name: Build Debug with epoll backend
+      - name: Build Debug
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           make clean
@@ -39,32 +39,31 @@ jobs:
             CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
             LDFLAGS="-Wl,--fatal-warnings"
 
-      - name: Verify epoll Debug artifacts
+      - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           test -f build/lib/libplexus.so.0.0.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
-          test -x build/bin/plexusd
           test -x build/bin/procTX
           test -x build/bin/procRX
+          test ! -e build/bin/plexusd
 
-      - name: Build Debug with shared-memory backend
+      - name: Run demo
+        if: steps.trigger.outputs.enabled == 'true'
+        run: sh script/run_demo.sh
+
+      - name: Build perf tools
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          make clean
-          make debug \
+          make -C perf clean
+          make -C perf \
             CC=gcc \
-            CPPFLAGS="-DPLX_BACKEND=PLX_BACKEND_IO_URING" \
-            CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" \
-            LDFLAGS="-Wl,--fatal-warnings"
+            CFLAGS="-std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -fPIC -pthread"
 
-      - name: Verify shared-memory Debug artifacts
+      - name: Verify perf artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.0.0
-          test -L build/lib/libplexus.so.0
-          test -L build/lib/libplexus.so
-          test -x build/bin/plexusd
-          test -x build/bin/procTX
-          test -x build/bin/procRX
+          test -x perf/build/bin/perfTX
+          test -x perf/build/bin/perfRX
+          test ! -e perf/build/bin/plexusd

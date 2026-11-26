@@ -1,8 +1,7 @@
 # 创建日期: 2026-11-10
-# 功能: 构建 perfTX、perfRX、plexusd 及其私有 Plexus 共享库。
+# 功能: 构建 perfTX、perfRX 及其私有 Plexus 共享库。
 # 历史:
 #   2026-11-10 新增 perf 延迟与吞吐对比 demo 的构建配置。
-#   2026-11-16 增加 plexusd 目标，支持 shared memory 后端压测。
 #   2026-11-25 强制镜像警告与 -Werror，新增 -MMD -MP 头文件依赖跟踪；
 #              调用方只能追加参数，不能覆盖基础编译选项。
 
@@ -22,13 +21,12 @@ PERF_LDLIBS := -pthread -lrt
 LIB_SRCS := $(wildcard ../src/lib/*.c)
 LIB_OBJS := $(patsubst ../src/lib/%.c,$(OBJ_DIR)/lib/%.o,$(LIB_SRCS))
 PERF_OBJS := $(OBJ_DIR)/perf_common.o $(OBJ_DIR)/perfTX_main.o \
-	$(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/daemon_main.o
+	$(OBJ_DIR)/perfRX_main.o
 DEPS := $(LIB_OBJS:.o=.d) $(PERF_OBJS:.o=.d)
-DAEMON := $(BIN_DIR)/plexusd
 
 .PHONY: all clean
 
-all: $(BIN_DIR)/perfTX $(BIN_DIR)/perfRX $(DAEMON)
+all: $(BIN_DIR)/perfTX $(BIN_DIR)/perfRX
 
 $(LIB_DIR)/libplexus.so: $(LIB_OBJS) | $(LIB_DIR)
 	$(CC) -shared -o $@ $(LIB_OBJS) $(LDFLAGS) $(PERF_LDLIBS)
@@ -42,11 +40,6 @@ $(BIN_DIR)/perfTX: $(OBJ_DIR)/perfTX_main.o $(OBJ_DIR)/perf_common.o \
 $(BIN_DIR)/perfRX: $(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/perf_common.o \
 		$(LIB_DIR)/libplexus.so | $(BIN_DIR)
 	$(CC) -o $@ $(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/perf_common.o \
-		-L$(LIB_DIR) -lplexus -Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) \
-		$(PERF_LDLIBS)
-
-$(DAEMON): $(OBJ_DIR)/daemon_main.o $(LIB_DIR)/libplexus.so | $(BIN_DIR)
-	$(CC) -o $@ $(OBJ_DIR)/daemon_main.o \
 		-L$(LIB_DIR) -lplexus -Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) \
 		$(PERF_LDLIBS)
 
@@ -69,10 +62,6 @@ $(OBJ_DIR)/perfTX_main.o: perfTX/main.c include/perf_common.h \
 
 $(OBJ_DIR)/perfRX_main.o: perfRX/main.c include/perf_common.h \
 		$(LIB_HDRS) | $(OBJ_DIR)
-	$(CC) $(PERF_CPPFLAGS) $(CPPFLAGS) $(PERF_CFLAGS) $(CFLAGS) -MMD -MP \
-		-c $< -o $@
-
-$(OBJ_DIR)/daemon_main.o: ../src/daemon/main.c $(LIB_HDRS) | $(OBJ_DIR)
 	$(CC) $(PERF_CPPFLAGS) $(CPPFLAGS) $(PERF_CFLAGS) $(CFLAGS) -MMD -MP \
 		-c $< -o $@
 

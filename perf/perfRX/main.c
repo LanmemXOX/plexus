@@ -7,12 +7,11 @@
  *              维护延迟直方图，输出逐 topic 明细与汇总统计。
  *   2026-11-16 支持 plx_topic_init；单进程 topic 数 >64 时改用进程级共享
  *              延迟直方图，避免大规模 topic 的常驻内存超限。
- *   2026-11-24 新增 --print-topic-size-min，输出由协议布局推导的最小区域。
  *   2026-11-25 测量稳定性改造：结束时刻只取一次供所有 topic 共用；预热帧不计
  *              入统计；单进程 topic 超过 16 个时共享直方图并在计时前预触达；
  *              新增 --rx-idle-mode（默认 block）；补充 CPU 时间输出。
  *   2026-11-25 拓扑扩展：按 writer_id 分桶维护序列，收齐 writers 个结束帧才退出；
- *              新增 --cpu 绑定、启动栅栏与 topic_slots 输出。
+ *              新增 --cpu 绑定与启动栅栏。
  */
 
 #include "perf_common.h"
@@ -365,8 +364,6 @@ int main(int argc, char **argv)
     uint64_t cpu_start_us = 0ull;
     uint64_t cpu_end_us = 0ull;
     uint64_t barrier_ns = 0ull;
-    uint64_t page_size = 0ull;
-    uint32_t topic_slots = 0u;
     double cpu_pct = 0.0;
     int parse_status = PERF_OK;
     int subscribe_status = PLX_OK;
@@ -389,11 +386,6 @@ int main(int argc, char **argv)
         perf_args_print_usage(argv[0]);
         goto out;
     }
-    if (parse_status == PERF_PRINT_TOPIC_SIZE_MIN) {
-        (void)printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
-        /* 标准输出失败不改变退出状态 */
-        goto out;
-    }
     if (parse_status != PERF_OK) {
         perf_args_print_usage(argv[0]);
         result = 1;
@@ -401,10 +393,6 @@ int main(int argc, char **argv)
     }
 
     shared_histograms = (args.topic_count > PERF_TOPIC_HISTOGRAM_MAX);
-    /* 记录实际区域大小推导出的槽数，便于 CSV 与报告区分名义 topic-size 与
-     * 真实环形深度；共享内存后端按页向上取整，12512 名义值只有 2 槽。 */
-    page_size = (uint64_t)sysconf(_SC_PAGESIZE);
-    topic_slots = perf_topic_slot_count(args.topic_size, (uint32_t)page_size);
     /* 拓扑脚本按轮转给出 --cpu；未指定时保持进程原有亲和性。 */
     if (args.pin_cpu != PERF_CPU_NONE) {
         bind_status = perf_cpu_bind(args.pin_cpu);
@@ -440,7 +428,7 @@ int main(int argc, char **argv)
             goto subscribe_fail;
         }
         init_status = plx_topic_init(topics[index].plx, topics[index].name,
-                                     (size_t)args.topic_size);
+                                     (size_t)PERF_TOPIC_INIT_SIZE);
         if (init_status != PLX_OK) {
             (void)fprintf(stderr,
                           "perfRX: plx_topic_init failed for %s: %d\n",
@@ -495,12 +483,11 @@ int main(int argc, char **argv)
      * 再做启动栅栏。顺序不能反：若先栅栏后注册，早到的写者会在
      * active_subscribers 仍为 0 时被静默丢弃。 */
     (void)printf("PERF_RX_READY topic=%s topics=%u timeout_ms=%u rate_pps=%u"
-                 " payload_size=%u topic_size=%u topic_slots=%u writers=%u"
+                 " payload_size=%u writers=%u"
                  " subscriber_id=%u pin_cpu=%d\n",
                  topics[0].name, (unsigned int)args.topic_count,
                  (unsigned int)args.timeout_ms, (unsigned int)args.rate_pps,
                  (unsigned int)args.payload_size,
-                 (unsigned int)args.topic_size, (unsigned int)topic_slots,
                  (unsigned int)args.writers,
                  (unsigned int)args.subscriber_id, args.pin_cpu);
     /* 输出失败不改变接收流程 */
@@ -670,7 +657,7 @@ int main(int argc, char **argv)
                  " out_of_order=%" PRIu64 " duplicates=%" PRIu64
                  " malformed=%" PRIu64
                  " time_errors=%" PRIu64 " over_limit=%" PRIu64
-                 " done=%d valid=%d topics=%u topic_size=%u topic_slots=%u"
+                 " done=%d valid=%d topics=%u"
                  " warmup_ms=%u rx_idle_mode=%s shared_histogram=%d"
                  " cpu_pct=%.3f writers=%u subscriber_id=%u pin_cpu=%d\n",
                  total_packets, total_bytes, elapsed_ns, actual_pps,
@@ -689,7 +676,6 @@ int main(int argc, char **argv)
                  total_time_errors, total_over_limit,
                  (done_count == args.topic_count) ? 1 : 0,
                  all_valid ? 1 : 0, (unsigned int)args.topic_count,
-                 (unsigned int)args.topic_size, (unsigned int)topic_slots,
                  (unsigned int)args.warmup_ms,
                  (args.rx_idle_mode == PERF_RX_IDLE_SPIN) ? "spin" : "block",
                  shared_histograms ? 1 : 0, cpu_pct,

@@ -1,7 +1,7 @@
 # Plexus build entry point.
 #
-#   make debug    build libplexus.so, plexusd, procTX and procRX
-#   make release  build libplexus.so and plexusd (no demos)
+#   make debug    build libplexus.so, procTX and procRX
+#   make release  build libplexus.so (no demos)
 #   make clean    remove the complete build tree
 #
 # CC/CFLAGS/CPPFLAGS/LDFLAGS/LDLIBS accept caller flags; mandatory project
@@ -30,19 +30,16 @@ LIB_VERSION := $(LIB_SONAME).0.0
 LIB := $(LIB_DIR)/$(LIB_VERSION)
 LIB_ABI := $(LIB_DIR)/$(LIB_SONAME)
 LIB_DEV := $(LIB_DIR)/$(LIB_NAME)
-DAEMON := $(BIN_DIR)/plexusd
 DEMOS := $(BIN_DIR)/procTX $(BIN_DIR)/procRX
 
 LIB_SRCS := $(sort $(wildcard src/lib/*.c))
-DAEMON_SRCS := $(sort $(wildcard src/daemon/*.c))
 PROCTX_SRCS := $(sort $(wildcard demo/procTX/*.c))
 PROCRX_SRCS := $(sort $(wildcard demo/procRX/*.c))
 
 LIB_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(LIB_SRCS))
-DAEMON_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(DAEMON_SRCS))
 PROCTX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCTX_SRCS))
 PROCRX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCRX_SRCS))
-OBJS := $(LIB_OBJS) $(DAEMON_OBJS) $(PROCTX_OBJS) $(PROCRX_OBJS)
+OBJS := $(LIB_OBJS) $(PROCTX_OBJS) $(PROCRX_OBJS)
 DEPS := $(OBJS:.o=.d)
 
 RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
@@ -56,12 +53,12 @@ all: debug
 
 debug: PLEXUS_MODE_CFLAGS += -O0 -g3
 debug: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_DEBUG=1
-debug: $(LIB_DEV) $(DAEMON) $(DEMOS)
+debug: $(LIB_DEV) $(DEMOS)
 	@printf 'Debug artifacts: %s %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)' '(includes procTX and procRX)'
 
 release: PLEXUS_MODE_CFLAGS += -O2 -DNDEBUG
 release: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_RELEASE=1
-release: $(LIB_DEV) $(DAEMON)
+release: $(LIB_DEV)
 	@printf 'Release artifacts: %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)'
 
 $(LIB): $(LIB_OBJS) | $(LIB_DIR)
@@ -76,13 +73,6 @@ $(LIB_ABI): $(LIB)
 
 $(LIB_DEV): $(LIB_ABI)
 	ln -sfn $(LIB_SONAME) $@
-
-$(DAEMON): $(DAEMON_OBJS) $(LIB_DEV) | $(BIN_DIR)
-	@test -n '$(DAEMON_SRCS)' || { \
-		printf 'error: no C sources in src/daemon; add the plexusd implementation first.\n' >&2; \
-		exit 1; \
-	}
-	$(CC) $(LDFLAGS) -o $@ $(DAEMON_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
 
 $(BIN_DIR)/procTX: $(PROCTX_OBJS) $(LIB_DEV) | $(BIN_DIR)
 	@test -n '$(PROCTX_SRCS)' || { \
