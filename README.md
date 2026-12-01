@@ -13,7 +13,7 @@ Linux 本机发布/订阅中间件，当前版本 **v0.1.0**。公共 API 与 de
 v0.1.0 已完成初版预期目标：
 
 - 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
-- 公共 API、双进程 demo、topic 扩容测试和 perf 压测工具可用；
+- 公共 API、双进程 demo 和 perf 压测工具可用；topic 扩容验收点已整理为 CI 清单；
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
 - 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.0。
 
@@ -38,10 +38,9 @@ Plexus/
 ├── demo/
 │   ├── procTX/           初始化 topic 并发布
 │   └── procRX/           初始化同一 topic、订阅并校验
-├── script/               双进程 + daemon 演示与 topic 扩容测试脚本
-├── test/                 共享内存 topic 扩容测试源码
+├── script/               双进程 + daemon 演示脚本
 ├── perf/                 多 topic / 多进程组压测工具
-└── doc/                  设计、API、验证记录和已知限制
+└── doc/                  设计、API、验证记录、CI 清单和已知限制
 ```
 
 ## 公共接口
@@ -132,6 +131,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 本工作区已在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）完成 v0.1.0 发布复测：
 严格 `-Werror` Debug 构建、demo、257/769/1025/1537 topic 扩容测试和 perf 冒烟；
 复测日期 2026-12-01，命令与实际输出见 [验证记录](doc/verification.md)。
+原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 
 GitHub Action 只在 commit message 第二行起出现独立行 `action: debug`（或手动触发）时构建

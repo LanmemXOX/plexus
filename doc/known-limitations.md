@@ -46,8 +46,9 @@
 - 本工作区已在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）完成构建、demo、257/769/1025/1537
   topic 扩容测试、v3 运行时回归与 perf 冒烟；初始验证日期 2026-11-26，v0.1.0 发布复测日期
   2026-12-01，命令与实际输出见 [验证记录](verification.md)。该记录不写死提交哈希，
-  避免文档与分支 HEAD 对不上。
-- 已覆盖：编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`、
+  避免文档与分支 HEAD 对不上。原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见
+  [CI 验收清单](ci-checklist.md)。
+- 已覆盖（v0.1.0 发布时的手工验证与脚本）：编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`、
   v3 的条件唤醒、超时边界、零长度与最大 payload、固定容量背压，以及 `run_perf.sh`/`run_topology.sh` 冒烟。
 - 未覆盖：多进程长时间并发、异常退出/daemon 崩溃恢复、恶意客户端、`mmap`/`flock` 故障注入和生产容量验收；
   这些仍不能由当前 demo/测试证明。

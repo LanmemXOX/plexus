@@ -54,13 +54,16 @@ sh perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 两个脚本均通过 `bash -n` 语法检查。
 
-## topic 扩容测试
+## topic 扩容测试（v0.1.0 发布时）
 
 ```sh
 sh script/test_shm_topic_growth.sh
 ```
 
-脚本为每个边界值启动独立的 `plexusd`，运行 `test/shm_topic_growth.c`。测试使用的单 topic
+> 该测试程序及驱动脚本已在 v0.1.0 发布后从仓库移除；后续 CI 应按
+> [CI 验收清单](ci-checklist.md) 重新实现等价覆盖。以下保留当时的实际输出记录。
+
+当时脚本为每个边界值启动独立的 `plexusd`，运行 `test/shm_topic_growth.c`。测试使用的单 topic
 区域大小由 `src/lib/shm_protocol.h` 的布局在编译期算出：
 
 ```c
@@ -80,7 +83,7 @@ N=1537 init=ok repeat=ok diff_size=ok pubsub=3
 shared-memory topic growth tests passed.
 ```
 
-覆盖内容：
+当时覆盖内容：
 
 - `257` 和 `769`：验证解除全局 256 topic 限制后，超过旧上限仍能初始化并收发。
 - `1025`：跨越初始 1024 条记录/索引容量，触发动态记录数组和哈希索引扩容。
@@ -143,8 +146,9 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
    产物为 `libplexus.so.0.1.0`、`libplexus.so.0`、`libplexus.so`、`plexusd`、
    `procTX`、`procRX`。
 2. `sh script/run_demo.sh` 输出 `Plexus demo passed.`。
-3. `sh script/test_shm_topic_growth.sh`：257/769/1025/1537 四个规模全部
+3. 原 `script/test_shm_topic_growth.sh`（v0.1.0 发布后已移除）：257/769/1025/1537 四个规模全部
    `init=ok repeat=ok diff_size=ok pubsub=3`，末行 `shared-memory topic growth tests passed.`。
+   后续 CI 验收项见 [CI 验收清单](ci-checklist.md)。
 4. `run_perf.sh` 冒烟：2 topic × 20,000 pps × 1 s，tx/rx 各 40,000 包，
    `loss=0`、`tx_pub_errors=0`、`seq_gaps=0`、`malformed=0`，
    `aggregate_rx_pps=39987.9`，p50/p95/p99/max = 0/0/1/86 µs。

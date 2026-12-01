@@ -98,6 +98,8 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 - daemon 重复启动和异常退出；
 - 静态/动态内存检查和故障注入。
 
+正式 CI 的必测项、扩容边界值和通过标准见 [CI 验收清单](ci-checklist.md)。
+
 ## 6. 调试边界
 
 控制面问题检查：
