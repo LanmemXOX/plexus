@@ -1,9 +1,9 @@
 # Plexus API 使用说明
 
-本文描述当前仓库**已经实现**的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.1.0 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写，并在本机实际编译运行通过
-（验证日期 2026-11-26，Linux 6.8、GCC 15.2）。
+（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，Linux 6.8、GCC 15.2）。
 
 ## 1. 当前接口
 
@@ -26,6 +26,15 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - topic 只做完整字符串全等匹配。
 - 回调及 `plx_msg_t` 中指针仅在本次同步回调期间有效。
 - 回调内禁止 close、unsubscribe 和递归 poll。
+
+公开版本宏：
+
+```c
+#define PLX_VERSION_MAJOR 0u
+#define PLX_VERSION_MINOR 1u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.1.0"
+```
 
 ### 1.1 上限
 

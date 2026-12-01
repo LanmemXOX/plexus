@@ -1,6 +1,6 @@
 # 当前版本已知限制
 
-本文对应 daemon 全局 arena + 固定 topic 区域初版。所列内容是明确的阶段边界，不代表已经通过实机并发验收。
+本文对应 Plexus v0.1.0 的 daemon 全局 arena + 固定 topic 区域。所列内容是明确的阶段边界，不代表已经通过实机并发验收。
 
 ## 1. daemon 与区域生命周期
 
@@ -20,7 +20,7 @@
 
 ## 3. 并发与事件
 
-1. 初版使用全局 arena `flock` 协调注册和发布；多 topic 之间也会受到独占注册锁影响，后续再拆分。
+1. v0.1.0 使用全局 arena `flock` 协调注册和发布；多 topic 之间也会受到独占注册锁影响，后续再拆分。
 2. 发布提交后若某个 futex 唤醒失败，接口可能返回 `PLX_ERR_IO`，但消息已经写入；重试可能产生重复消息。
 3. 固定 16 个订阅槽，槽满返回 `PLX_ERR_AGAIN`。
 4. 回调内禁止 close、unsubscribe 和递归 poll；批量接收与共享游标尚不支持这些重入操作。
@@ -36,16 +36,17 @@
 1. 控制 socket 仅做本机同 UID 的固定消息协议，不包含跨节点认证或 TLS。
 2. `PLXD_CONTROL_TIMEOUT_SEC` 只限制客户端控制 socket 的发送/接收等待，不覆盖所有可能阻塞的 mmap/flock 操作。
 3. daemon 顺序处理控制连接，慢客户端会影响其他 init 请求；业务 pub/poll 不经过该控制循环。
-4. 客户端按 API 只映射 daemon 返回区域，但本版本不把共享内存边界解释为对恶意进程的内存安全沙箱。
+4. 客户端按 API 只映射 daemon 返回区域，但 v0.1.0 不把共享内存边界解释为对恶意进程的内存安全沙箱。
 5. `flock`、`mmap`、`shm_open` 和 futex 的故障注入仍需 Linux 实机覆盖。
 
 ## 5. 验证边界
 
 - GitHub Action 只在 commit message 第二行起出现独立行 `action: debug`（或手动触发）时运行，
   当前验证编译、产物、`script/run_demo.sh` 与 perf 工具构建，不等于并发、协议交互或异常路径验收。
-- 本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成构建、demo、257/769/1025/1537
-  topic 扩容测试、v3 运行时回归与 perf 冒烟；验证日期 2026-11-26，命令与实际输出见
-  [验证记录](verification.md)。该记录不写死提交哈希，避免文档与分支 HEAD 对不上。
+- 本工作区已在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）完成构建、demo、257/769/1025/1537
+  topic 扩容测试、v3 运行时回归与 perf 冒烟；初始验证日期 2026-11-26，v0.1.0 发布复测日期
+  2026-12-01，命令与实际输出见 [验证记录](verification.md)。该记录不写死提交哈希，
+  避免文档与分支 HEAD 对不上。
 - 已覆盖：编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`、
   v3 的条件唤醒、超时边界、零长度与最大 payload、固定容量背压，以及 `run_perf.sh`/`run_topology.sh` 冒烟。
 - 未覆盖：多进程长时间并发、异常退出/daemon 崩溃恢复、恶意客户端、`mmap`/`flock` 故障注入和生产容量验收；

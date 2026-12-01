@@ -1,12 +1,31 @@
 # Plexus
 
-Linux C11 本机发布/订阅中间件初版。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.1.0**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
 - 控制 socket 只服务于 `plx_topic_init`，daemon 从不接触业务 payload；
 - 同一 topic 的多个订阅者共享一份 ring，各自维护读游标，不做按订阅者复制；
 - 后端实现位于 `src/lib/backend_shm.c`，文件名与实现一致，不再保留历史名称。
+
+## 版本状态
+
+v0.1.0 已完成初版预期目标：
+
+- 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
+- 公共 API、双进程 demo、topic 扩容测试和 perf 压测工具可用；
+- 设计、API、开发指南、验证记录和已知限制文档齐全；
+- 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.0。
+
+v0.1.0 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
+
+## 语言与编码规范
+
+源码风格遵循 [编码规范](doc/coding-standards.md)：局部变量在函数开头集中声明、单一出口、
+`goto` 统一清理，按 C89 风格执行，不采用 C11 允许的语句间混合声明。
+
+构建工具链使用 C11，因为共享 ring 依赖 `<stdatomic.h>`、`_Atomic`、`_Alignas` 和
+`_Static_assert`；这是编译器语言标准要求，不作为源码书写风格。
 
 ## 目录
 
@@ -47,7 +66,9 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so*
+build/lib/libplexus.so.0.1.0   # 版本化库文件
+build/lib/libplexus.so.0       # SONAME 链接
+build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
 build/bin/procTX   # Debug
 build/bin/procRX   # Debug
@@ -95,7 +116,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## 初版限制
+## v0.1.0 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
 - 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
@@ -108,9 +129,10 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 ## 验证边界
 
-本工作区已在 16 vCPU Linux 容器（Ubuntu 6.8、GCC 15.2）完成构建、demo、257/769/1025/1537
-topic 扩容测试与 perf 冒烟；验证日期 2026-11-26，命令与实际输出见 [验证记录](doc/verification.md)。
-该记录不写死提交哈希，需要精确对应版本时以文件内记录的日期与环境为准。
+本工作区已在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）完成 v0.1.0 发布复测：
+严格 `-Werror` Debug 构建、demo、257/769/1025/1537 topic 扩容测试和 perf 冒烟；
+复测日期 2026-12-01，命令与实际输出见 [验证记录](doc/verification.md)。
+该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 
 GitHub Action 只在 commit message 第二行起出现独立行 `action: debug`（或手动触发）时构建
 并运行 demo，编译通过不等于并发或异常路径验收。

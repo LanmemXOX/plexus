@@ -2,9 +2,11 @@
 
 ## 代码与环境
 
-- 验证对象：`main` 分支裁剪后的共享内存后端（协议版本 `PLX_SHM_PROTOCOL_VERSION = 3`），
-  仓库中不再包含 epoll / io_uring 数据面实现。
-- 环境：Linux `6.8.0-111-generic`，16 vCPU，GCC 15.2.0，x86_64；验证日期 2026-11-26。
+- 验证对象：Plexus v0.1.0，`main` 分支的共享内存后端
+  （共享内存协议版本 `PLX_SHM_PROTOCOL_VERSION = 3`），仓库中不再包含 epoll / io_uring
+  数据面实现。
+- 环境：Linux `6.8.0-111-generic`，16 vCPU，GCC 15.2.0，x86_64；初始验证日期 2026-11-26，
+  v0.1.0 发布复测日期 2026-12-01。
 - 说明：以下命令都在工作区根目录执行，`build/` 不作为提交内容。
 
 ## 构建与 demo
@@ -16,7 +18,7 @@ make clean && make debug CC=gcc \
 sh script/run_demo.sh
 ```
 
-构建结果：`0 warning`，生成 `build/lib`、`build/bin`，产物为 `libplexus.so.0.0.0`、
+构建结果：`0 warning`，生成 `build/lib`、`build/bin`，产物为 `libplexus.so.0.1.0`、
 `libplexus.so.0`、`libplexus.so`、`plexusd`、`procTX`、`procRX`。demo 输出：
 
 ```text
@@ -97,7 +99,7 @@ shared-memory topic growth tests passed.
 ## v3 优化后的补充回归（已完成）
 
 本次共享协议升级为 v3，必须重启 daemon 和全部客户端。以下项目已在 2026-11-24 的 16 vCPU
-Linux 容器（Ubuntu 6.8、GCC 15.2）上实际执行（第 1–5 项在同一天的头一轮 v3 验证中执行，
+Linux 容器（Linux 6.8、GCC 15.2）上实际执行（第 1–5 项在同一天的头一轮 v3 验证中执行，
 第 6–7 项在随后一轮执行；两轮均针对同一份 v3 协议代码，其后的提交只调整测试常量、perf 与文档，
 不改库代码），探针程序临时编译于 `/tmp`，不进入仓库：
 
@@ -132,3 +134,23 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 `perf/` 入库后测得，口径与原始 CSV 说明见 [perf-topology-report.md](perf-topology-report.md)。
 本次裁剪只删除 epoll 对照后端的代码与文档，没有重新运行整套拓扑矩阵，因此
 `perf-topology-report.md` 中的数字仍是那次测量的结果，不应据此推算当前分支的新性能。
+
+## v0.1.0 发布复测（2026-12-01）
+
+在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）上，对 v0.1.0 重新执行了以下检查：
+
+1. 严格 Debug 构建：`make debug` 使用 `-Werror -Wpedantic`，结果 `0 warning`；
+   产物为 `libplexus.so.0.1.0`、`libplexus.so.0`、`libplexus.so`、`plexusd`、
+   `procTX`、`procRX`。
+2. `sh script/run_demo.sh` 输出 `Plexus demo passed.`。
+3. `sh script/test_shm_topic_growth.sh`：257/769/1025/1537 四个规模全部
+   `init=ok repeat=ok diff_size=ok pubsub=3`，末行 `shared-memory topic growth tests passed.`。
+4. `run_perf.sh` 冒烟：2 topic × 20,000 pps × 1 s，tx/rx 各 40,000 包，
+   `loss=0`、`tx_pub_errors=0`、`seq_gaps=0`、`malformed=0`，
+   `aggregate_rx_pps=39987.9`，p50/p95/p99/max = 0/0/1/86 µs。
+5. `run_topology.sh` 冒烟：writer 5,000 包 / 4,998.4 pps / `pub_errors=0`；
+   subscriber 5,000 包 / 5,000 unique / `duplicates=0` / `gaps=0` / p99 = 48 µs；
+   `completeness: pass`、`consistency: pass`，末行 `perf-topology passed`。
+
+本轮未重新运行完整 T1/T2/T3 拓扑矩阵，也未补充崩溃恢复、长时间并发和故障注入验证；
+这些边界仍以 [known-limitations.md](known-limitations.md) 为准。

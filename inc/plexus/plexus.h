@@ -7,6 +7,7 @@
  *   2026-11-13 新增 plx_topic_init，用固定 max_size 向 daemon 申请 topic 区域。
  *   2026-11-26 本分支裁剪为只保留共享内存后端，删除 epoll 相关说明。
  *   2026-11-26 plx_poll 备注改为共享 ring 口径，与当前实现一致。
+ *   2026-12-01 发布 v0.1.0，增加库版本宏。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -19,7 +20,13 @@
 extern "C" {
 #endif
 
-/* 本版本只验证最小直接收发路径，不冻结正式 ABI。 */
+/* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
+#define PLX_VERSION_MAJOR 0u
+#define PLX_VERSION_MINOR 1u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.1.0"
+
+/* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
 #define PLX_MAX_PAYLOAD 4096u
 

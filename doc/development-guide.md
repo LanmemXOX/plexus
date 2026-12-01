@@ -1,8 +1,8 @@
-# Plexus 初版开发指南
+# Plexus v0.1.0 开发指南
 
 ## 1. 当前目标
 
-当前分支只有一条本机数据面：
+v0.1.0 只有一条本机数据面：
 
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
@@ -60,6 +60,9 @@ make clean && make debug
 ```
 
 不需要链接 liburing；共享实现使用 POSIX shm、mmap、futex 和 C11 原子操作。
+源码风格遵循 [编码规范](coding-standards.md)：局部变量在函数开头集中声明，采用单一出口和
+`goto` 统一清理，按 C89 风格执行，不采用 C11 允许的语句间混合声明。构建工具链使用 C11，
+是因为共享 ring 依赖 `<stdatomic.h>`、`_Atomic`、`_Alignas` 和 `_Static_assert`。
 
 ## 5. 基本功能验证
 
@@ -112,6 +115,6 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入本机共享 ring 初版。
+先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.0 的本机共享 ring。
 
 当前已知限制见 [known-limitations.md](known-limitations.md)，完整布局见 [shared-memory-design.md](shared-memory-design.md)。
