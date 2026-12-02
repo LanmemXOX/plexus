@@ -31,7 +31,7 @@
 #define PERF_LATENCY_BUCKETS 100001u
 /* 单进程 topic 数超过该值时，所有 topic 共享一个进程级延迟直方图，限制常驻内存。 */
 #define PERF_TOPIC_HISTOGRAM_MAX 16u
-/* plx_subscribe 成功时返回订阅 ID，当前实现恒为 1；退订时使用同一 ID。 */
+/* plx_subscribe 返回唯一订阅 ID；perf 当前仍每上下文一个订阅，首个 ID 为 1。 */
 #define PERF_SUBSCRIBE_OK 1
 #define PERF_SUBSCRIPTION_ID 1
 
@@ -326,8 +326,8 @@ out:
  * 功能：perfRX 入口，等待数据帧和结束帧并输出延迟、吞吐与序列统计。
  * 入参 argc：命令行参数个数；argv：命令行参数数组。
  * 返回值：0 表示收到结束帧且数据有效；1 表示参数、等待或接收失败。
- * 备注：--rate 仅用于配置展示；--topics 的每个 topic 各用一个 plx 上下文，
- *       因为库对单个上下文只允许一个订阅。
+ * 备注：--rate 仅用于配置展示；--topics 的每个 topic 当前仍各用一个 plx 上下文，
+ *       v0.1.5 后续会适配为单上下文多订阅。
  */
 int main(int argc, char **argv)
 {

@@ -6,6 +6,7 @@
  *   2026-11-12 将 socket 类型和端点缓存完整移入具体后端。
  *   2026-11-26 裁剪为只保留共享内存后端，删除编译期后端选择与数据报帧解析。
  *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
+ *   2026-12-03 上下文改为订阅列表，每个订阅独立持有回调和后端绑定。
  */
 #ifndef PLEXUS_INTERNAL_H
 #define PLEXUS_INTERNAL_H
@@ -17,13 +18,25 @@
 #include <stdint.h>
 
 #define PLX_POLL_BATCH 32u
+#define PLX_MAX_SUBSCRIPTIONS 64u
 
-struct plx_ctx_s {
-    void *backend_state;
-    bool subscribed;
+typedef struct plx_backend_sub_s plx_backend_sub_t;
+typedef struct plx_subscription_s plx_subscription_t;
+
+struct plx_subscription_s {
+    plx_sub_id_t id;
     char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
     void *user_data;
+    plx_backend_sub_t *backend;
+    plx_subscription_t *next;
+};
+
+struct plx_ctx_s {
+    void *backend_state;
+    plx_subscription_t *subscriptions;
+    plx_sub_id_t next_sub_id;
+    size_t subscription_count;
 };
 
 /*
@@ -51,8 +64,8 @@ int plx_backend_check(plx_ctx_t *plx);
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
-int plx_backend_subscribe(plx_ctx_t *plx);
-int plx_backend_unsubscribe(plx_ctx_t *plx);
+int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 
 #endif /* PLEXUS_INTERNAL_H */

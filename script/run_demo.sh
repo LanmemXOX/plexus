@@ -47,7 +47,7 @@ if ! grep -q "arena ready" "$DAEMON_LOG"; then
     exit 1
 fi
 
-# RX 先初始化同一固定大小并注册订阅，避免 TX 发布时还没有读者。
+# RX 先初始化两个固定大小的 topic 并注册订阅，避免 TX 发布时还没有读者。
 "$BIN/procRX" >"$RX_LOG" 2>&1 &
 RX_PID=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -66,7 +66,7 @@ if ! grep -q "subscribed to" "$RX_LOG"; then
     exit 1
 fi
 
-# TX 重复初始化同一大小是幂等操作，随后直接写 daemon 分配的 ring。
+# TX 对两个 topic 重复初始化同一大小是幂等操作，随后直接写 daemon 分配的 ring。
 "$BIN/procTX" >"$TX_LOG" 2>&1
 set +e
 wait "$RX_PID"

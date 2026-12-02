@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.1.0
+适用版本：v0.1.1
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -55,7 +55,7 @@
 - **通过标准**：
   - 退出码为 0；
   - 无 warning；
-  - 存在 `build/lib/libplexus.so.0.1.0`、`libplexus.so.0`、`libplexus.so`；
+  - 存在 `build/lib/libplexus.so.0.1.1`、`libplexus.so.0`、`libplexus.so`；
   - 存在 `build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX`。
 
 ### CI-DEMO-01：基础收发 demo
@@ -70,7 +70,8 @@
 - **通过标准**：
   - 脚本退出码为 0；
   - 输出 `Plexus demo passed.`；
-  - RX 收到的 topic 为 `demo.basic`，长度为 5，内容为 `hello`。
+  - RX 收到 `demo.basic` 和 `demo.second`，长度均为 5；
+  - `demo.basic` 内容为 `hello`，`demo.second` 内容为 `world`。
 
 ### CI-GROWTH-01 至 CI-GROWTH-04：topic 扩容与初始化语义
 
@@ -108,7 +109,7 @@
    - 使用不同的、更大的 `max_size` 初始化，必须返回 `PLX_ERR_INVAL`。
 5. 对首、中、尾三个 topic 分别执行真实收发：
    - 创建订阅上下文并初始化同一 topic，大小与发布端一致；
-   - `plx_subscribe` 必须成功，当前订阅 ID 为 `1`；
+   - `plx_subscribe` 必须成功并返回正订阅 ID；
    - 发布固定 payload `growth-ok`；
    - `plx_poll(..., 100)` 必须返回 `1`；
    - 回调中的 topic、长度和 payload 必须完全匹配；

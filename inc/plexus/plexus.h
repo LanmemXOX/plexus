@@ -8,6 +8,7 @@
  *   2026-11-26 本分支裁剪为只保留共享内存后端，删除 epoll 相关说明。
  *   2026-11-26 plx_poll 备注改为共享 ring 口径，与当前实现一致。
  *   2026-12-01 发布 v0.1.0，增加库版本宏。
+ *   2026-12-03 单上下文支持多订阅，订阅 ID 不再恒为 1；发布 v0.1.1。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -23,8 +24,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.1.0"
+#define PLX_VERSION_PATCH 1u
+#define PLX_VERSION_STRING "0.1.1"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -63,7 +64,8 @@ enum {
  * 功能：创建独立上下文。
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
- * 备注：上下文使用 plx_close 释放；首次 topic_init 时才连接 daemon 并映射 arena。
+ * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
+ *       上下文使用 plx_close 释放；首次 topic_init 时才连接 daemon 并映射 arena。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -101,18 +103,18 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
 /*
  * 功能：为上下文注册一个订阅。
- * 入参 plx：上下文，不得为空且当前不得已有订阅。
+ * 入参 plx：上下文，不得为空。
  * 入参 pattern：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
  * 入参 cb：消息回调，不得为空。
  * 入参 ud：回调用户数据，可为 NULL，原样传给回调。
- * 返回值：成功返回订阅 ID（当前恒为 1）；失败返回 PLX_ERR_* 负数错误码。
- * 备注：每个上下文当前最多只能有一个订阅。
+ * 返回值：成功返回唯一正订阅 ID；失败返回 PLX_ERR_* 负数错误码。
+ * 备注：同一上下文可注册多个订阅；超过内部上限返回 PLX_ERR_LIMIT。
  */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
 
 /*
- * 功能：取消当前订阅并清理本机订阅资源。
+ * 功能：取消指定订阅并清理本机订阅资源。
  * 入参 plx：上下文，可以为 NULL（此时返回 PLX_ERR_NOTFOUND）。
  * 入参 id：plx_subscribe 返回的订阅 ID。
  * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
@@ -123,7 +125,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 
 /*
  * 功能：等待并同步处理本机订阅事件。
- * 入参 plx：上下文，不得为空且必须已有订阅。
+ * 入参 plx：上下文，不得为空且必须至少有一个订阅。
  * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
  * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
  * 备注：一次调用最多处理内部批量常量条已提交消息，返回 1 后由调用方继续 poll；

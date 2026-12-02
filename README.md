@@ -1,6 +1,6 @@
 # Plexus
 
-Linux 本机发布/订阅中间件，当前版本 **v0.1.0**。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.1.1**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
@@ -10,14 +10,21 @@ Linux 本机发布/订阅中间件，当前版本 **v0.1.0**。公共 API 与 de
 
 ## 版本状态
 
-v0.1.0 已完成初版预期目标：
+v0.1.1 在 v0.1.0 基础上完成：
+
+- 单上下文多订阅：`plx_subscribe` 可多次调用，返回唯一订阅 ID；
+- `plx_poll` 分派同一上下文内的全部订阅；
+- demo 改为两个 topic，验证单上下文同时接收；
+- API、运行时流程和 perf 说明同步。
+
+v0.1.0 的初版目标保持有效：
 
 - 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
 - 公共 API、双进程 demo 和 perf 压测工具可用；topic 扩容验收点已整理为 CI 清单；
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
-- 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.0。
+- 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.1。
 
-v0.1.0 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
+v0.1.1 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
 后续 v0.1.5 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
 当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
@@ -67,7 +74,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.1.0   # 版本化库文件
+build/lib/libplexus.so.0.1.1   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -98,7 +105,8 @@ sh script/run_demo.sh
 ```
 
 脚本先启动 `plexusd` 并等待 arena 就绪，再启动 RX 和 TX。两个 demo 都以 64 KiB
-初始化 `demo.basic`；RX 先订阅，TX 随后发布五字节 `hello`。
+初始化 `demo.basic` 和 `demo.second`；RX 在单个上下文中订阅两个 topic，TX 随后分别发布
+五字节 `hello` 和 `world`。
 
 手工运行时必须先启动 `build/bin/plexusd`：
 
@@ -117,7 +125,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## v0.1.0 已知限制
+## v0.1.1 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
 - 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
@@ -133,6 +141,9 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 本工作区已在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）完成 v0.1.0 发布复测：
 严格 `-Werror` Debug 构建、demo、257/769/1025/1537 topic 扩容测试和 perf 冒烟；
 复测日期 2026-12-01，命令与实际输出见 [验证记录](doc/verification.md)。
+
+v0.1.1 开发验证（2026-12-03）覆盖：严格 Debug 构建、双 topic demo、
+单上下文多订阅/按 ID 退订临时测试、perf 构建与冒烟。
 原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 

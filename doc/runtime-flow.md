@@ -1,8 +1,8 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.1.0
-说明：本文只描述当前实现；v0.1.5 的目标变化在文末单列。
+适用基线：v0.1.1
+说明：本文描述当前实现；v0.1.5 的目标变化在文末单列。
 
 ## 1. 总览
 
@@ -33,7 +33,8 @@
 - socket 只用于 `plx_topic_init` 的控制请求，不承载业务 payload；
 - 数据面是共享内存 ring；
 - daemon 不参与发布/订阅的数据搬运；
-- 当前每个 topic 初始化都会建立一次控制 socket 连接。
+- 当前每个 topic 初始化都会建立一次控制 socket 连接；
+- v0.1.1 / v0.1.2 继续保持每 topic 一次连接，v0.1.3 随 topic 引用计数一起改为进程级长连接。
 
 ## 2. 初始化路径
 
@@ -59,6 +60,8 @@ plx_topic_init(topic, max_size)
 
 ## 3. 订阅路径
 
+同一上下文可以多次调用 `plx_subscribe`；每次注册一个独立订阅槽并返回唯一 ID。
+
 ```text
 plx_subscribe(topic)
   ├── 查找已 init 的 topic
@@ -73,7 +76,7 @@ plx_subscribe(topic)
   │     └── state = ACTIVE
   ├── active_subscribers++
   ├── flock(arena_fd, LOCK_UN)
-  └── 返回订阅 ID（当前恒为 1）
+  └── 返回唯一订阅 ID（v0.1.1 起为正数，不再恒为 1）
 ```
 
 ## 4. 发布路径
@@ -112,25 +115,29 @@ plx_pub(topic, data, len)
 ```text
 plx_poll(timeout_ms)
   └── 循环：
-        ├── while handled < PLX_POLL_BATCH：
-        │     ├── plx_shm_receive()
-        │     ├── 读 read_pos 对应 slot
+        ├── 遍历所有订阅：
+        │     ├── plx_shm_receive(subscription)
+        │     ├── 读该订阅 read_pos 对应 slot
         │     ├── 校验 slot.sequence == read_pos + 1
-        │     ├── 回调 callback()
+        │     ├── 回调该订阅的 callback(user_data)
         │     └── read_pos++
-        ├── handled > 0 -> 返回 1
+        ├── 处理到消息 -> 返回 1
         ├── timeout_ms == 0 -> 返回 0
-        ├── waiting = 1
-        ├── expected = wake_sequence
-        ├── 再检查一次 receive()
-        │     └── 有数据 -> 继续读取
-        ├── futex(WAIT, &wake_sequence, expected)
-        ├── waiting = 0
+        ├── 选择一个订阅等待：
+        │     ├── waiting = 1
+        │     ├── expected = wake_sequence
+        │     ├── 再检查所有订阅
+        │     ├── 单订阅：futex(WAIT) 使用完整剩余超时
+        │     ├── 多订阅：futex(WAIT) 使用 10ms 短超时后重新扫描
+        │     └── waiting = 0
         └── 根据 futex 返回：
-              ├── 0 / EAGAIN -> 继续循环
-              ├── ETIMEDOUT -> 返回 0
-              └── EINTR -> 用原截止点重试
+              ├── 0 / EAGAIN / EINTR -> 继续循环
+              ├── ETIMEDOUT -> 检查总超时后继续或返回 0
+              └── 其他错误 -> 返回 PLX_ERR_IO
 ```
+
+多订阅当前使用短超时轮询等待，保证任意订阅到达后最迟约 10ms 被重新扫描；
+后续可改为 eventfd / epoll 或 futex_waitv。
 
 ## 6. 三套机制的关系
 
@@ -152,9 +159,9 @@ flock   → 只负责共享元数据互斥
 
 ## 7. v0.1.5 的目标变化
 
-当前模型是“每 topic 一次 socket + 背压发布 + 一上下文一订阅”。
+当前 v0.1.1 模型是“每 topic 一次 socket + 背压发布 + 单上下文多订阅”。
 
-v0.1.5 计划改为：
+v0.1.3 起先把控制 socket 改为进程级长连接；v0.1.5 继续完成最新值发布/订阅：
 
 ```text
 一个进程
@@ -164,7 +171,7 @@ v0.1.5 计划改为：
   └── 最新值发布/订阅
 
 控制 socket ：
-  一次连接，注册任意数量 topic
+  v0.1.3 起一次连接，注册任意数量 topic
 
 发布：
   写入路径不扫描订阅者，不因订阅者慢而返回 busy

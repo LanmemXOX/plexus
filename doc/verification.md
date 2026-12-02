@@ -1,5 +1,9 @@
 # 验证记录
 
+> 历史说明：本文验证对象为 v0.1.0。当前 v0.1.1 开发分支起 demo 改为两个 topic、单上下文多订阅，
+> 订阅 ID 不再恒为 1，重复订阅同一 topic 不再返回错误；当前 API 行为以
+> [API 使用说明](api-usage.md) 为准。
+
 ## 代码与环境
 
 - 验证对象：Plexus v0.1.0，`main` 分支的共享内存后端
@@ -115,7 +119,7 @@ Linux 容器（Linux 6.8、GCC 15.2）上实际执行（第 1–5 项在同一�
 3. **零长度与最大 payload**：`len=0` → `poll=1 len=0`；`len=4096` → `poll=1 len=4096 last=0x5A`；
    `len=4097` → `-1`（`PLX_ERR_INVAL`）。
 4. **单订阅者背压**：65536 B 区域得到 14 个槽，第 15 次发布开始返回 `PLX_ERR_AGAIN`（-11），
-   `drained count=14` 后可继续发布；同一上下文重复订阅返回 -1，第 17 个订阅者返回 -11（16 槽上限）。
+   `drained count=14` 后可继续发布；v0.1.0 时同一上下文重复订阅返回 -1，第 17 个订阅者返回 -11（16 槽上限）。
 5. **多线程收发**：单线程发布 + 主线程 poll 共 20000 包，`recv=20000 pub_ok=20000 again=184 err=0`。
 6. **基准冒烟**：1 组 × 16 topic、100k pps、256 B、2 s → 3,200,000 包，逐进程
    `tx_pps=1,599,788.8`，`loss=0`、`tx_pub_errors=0`、`seq_gaps=0`、`malformed=0`，
@@ -158,3 +162,18 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 
 本轮未重新运行完整 T1/T2/T3 拓扑矩阵，也未补充崩溃恢复、长时间并发和故障注入验证；
 这些边界仍以 [known-limitations.md](known-limitations.md) 为准。
+
+## v0.1.1 开发验证（2026-12-03）
+
+在 16 vCPU Linux 容器（Linux 6.8、GCC 15.2）上完成：
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.1`、`libplexus.so.0`、`libplexus.so`、`plexusd`、
+   `procTX`、`procRX`。
+2. `sh script/run_demo.sh`：单上下文订阅 `demo.basic` 和 `demo.second`，
+   两个 topic 各收到 5 字节并校验通过，末行 `Plexus demo passed.`。
+3. 单上下文多订阅临时测试：两个订阅返回不同 ID；退订第一个后，
+   第二个订阅仍可接收消息，退出码 0。
+4. perf 构建与冒烟：2 topic × 20,000 pps × 1 s，40,000 包，
+   `loss=0`、`pub_errors=0`、`seq_gaps=0`、`malformed=0`，
+   `perf comparison passed`。

@@ -1,8 +1,8 @@
-# Plexus v0.1.0 开发指南
+# Plexus v0.1.1 开发指南
 
 ## 1. 当前目标
 
-v0.1.0 只有一条本机数据面：
+v0.1.1 只有一条本机数据面：
 
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
@@ -73,8 +73,8 @@ sh script/run_demo.sh
 脚本顺序：
 
 1. 启动 daemon，等待 `arena ready`；
-2. RX 以 64 KiB 初始化 `demo.basic` 并订阅；
-3. TX 以相同大小幂等初始化并发布 `hello`；
+2. RX 以 64 KiB 初始化 `demo.basic` 和 `demo.second`，并在单个上下文中订阅两个 topic；
+3. TX 以相同大小幂等初始化并分别发布 `hello` 和 `world`；
 4. RX 在 `plx_poll` 回调校验 topic、长度和内容；
 5. 清理 RX 和 daemon。
 
@@ -117,7 +117,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.0 的本机共享 ring。
+先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.1 的本机共享 ring。
 
 后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
 

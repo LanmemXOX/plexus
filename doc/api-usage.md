@@ -1,9 +1,9 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.1.0 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.1.1 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写，并在本机实际编译运行通过
-（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，Linux 6.8、GCC 15.2）。
+（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，v0.1.1 多订阅验证日期 2026-12-03，Linux 6.8、GCC 15.2）。
 
 ## 1. 当前接口
 
@@ -22,7 +22,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 - topic 非空，长度不超过 `PLX_MAX_TOPIC = 64`。
 - payload 不超过 `PLX_MAX_PAYLOAD = 4096`。
-- 每个上下文最多一个订阅。
+- 同一上下文可以有多个订阅；每个订阅返回唯一 ID。
 - topic 只做完整字符串全等匹配。
 - 回调及 `plx_msg_t` 中指针仅在本次同步回调期间有效。
 - 回调内禁止 close、unsubscribe 和递归 poll。
@@ -33,7 +33,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.1.0"
+#define PLX_VERSION_STRING "0.1.1"
 ```
 
 ### 1.1 上限
@@ -48,7 +48,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 typedef struct plx_ctx_s plx_ctx_t;    /* 不透明上下文 */
-typedef int plx_sub_id_t;              /* 订阅 ID，当前成功时恒为 1 */
+typedef int plx_sub_id_t;              /* 订阅 ID，成功时为正数且上下文内唯一 */
 
 typedef struct plx_config_s {
     uint32_t size;                     /* 唯一字段，只用于 ABI 大小校验 */
@@ -72,10 +72,10 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 | 错误码 | 值 | 含义 |
 | --- | --- | --- |
 | `PLX_OK` | 0 | 成功；`plx_pub` 返回它只表示本机发送/写入路径完成，不表示对端已执行回调 |
-| `PLX_ERR_INVAL` | -1 | 参数非法：空指针、空 topic、topic 超长、payload 超长、`timeout_ms < -1`、`max_size == 0`、重复订阅，或同一 topic 使用不同 `max_size` |
+| `PLX_ERR_INVAL` | -1 | 参数非法：空指针、空 topic、topic 超长、payload 超长、`timeout_ms < -1`、`max_size == 0`，或同一 topic 使用不同 `max_size` |
 | `PLX_ERR_NOMEM` | -2 | 内存不足：上下文分配失败，或 topic 区域超过 `PLXD_MAX_ARENA_BYTES`（1 GiB），或全局 arena / topic 记录耗尽 |
 | `PLX_ERR_NOTFOUND` | -5 | 订阅 ID 或当前订阅不存在；对**未 init 的 topic** 发布或订阅 |
-| `PLX_ERR_LIMIT` | -7 | 保留值，当前实现不会返回 |
+| `PLX_ERR_LIMIT` | -7 | 上下文订阅数量超过内部上限 |
 | `PLX_ERR_PROTO` | -9 | 协议错误：控制响应不符合帧格式，或 ring 头校验失败 |
 | `PLX_ERR_AGAIN` | -11 | 背压：ring 满（最慢订阅者落后达到容量），或 16 个订阅槽已占满 |
 | `PLX_ERR_IO` | -12 | daemon 控制连接、映射或 `mmap` 等系统操作失败 |
@@ -256,18 +256,19 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 ```
 
 为上下文注册一个订阅。`pattern` 是完整 topic 字符串，不是通配表达式。
+同一上下文可以多次调用，每次注册一个独立订阅。
 
 参数约束：
 
 - `plx` 非空。
 - `cb` 非空。
-- 当前上下文尚未订阅，重复订阅返回 `PLX_ERR_INVAL`。
 - `pattern` 非空且长度 1..64 字节。
 - `ud` 会原样传给回调，可为 `NULL`。
+- 同一上下文订阅数量超过内部上限返回 `PLX_ERR_LIMIT`。
 
-返回值：成功返回正数订阅 ID（当前实现恒为 `1`）；
+返回值：成功返回正数订阅 ID，上下文内唯一；
 失败返回 `PLX_ERR_INVAL`、`PLX_ERR_NOTFOUND`（topic 未 init）、
-`PLX_ERR_AGAIN`（订阅槽满）、`PLX_ERR_IO` 之一。
+`PLX_ERR_AGAIN`（订阅槽满）、`PLX_ERR_LIMIT` 或 `PLX_ERR_IO` 之一。
 
 订阅要求 topic 已初始化。新订阅从当前写位置开始，不读取历史消息。
 每个 ring 有 16 个固定订阅槽，槽满返回 `PLX_ERR_AGAIN`。
@@ -408,14 +409,13 @@ void plx_close(plx_ctx_t *plx);
 客户端不回收 topic 区域，也不 `shm_unlink` 全局 arena。
 
 - `plx` 可以为 `NULL`，此时返回 `PLX_ERR_NOTFOUND`。
-- `id` 必须是 `plx_subscribe` 返回的订阅 ID，当前实现要求 `id == 1`。
+- `id` 必须是 `plx_subscribe` 返回的任一有效订阅 ID。
 - 成功返回 `PLX_OK`。
-- `plx` 为空、ID 无效或当前没有订阅返回 `PLX_ERR_NOTFOUND`。
-- 后端清理或 `unlink` 失败返回 `PLX_ERR_IO`。
+- `plx` 为空或 ID 无效返回 `PLX_ERR_NOTFOUND`。
+- 后端清理失败返回 `PLX_ERR_IO`。
 
-退订只有在后端清理成功后才清除公共订阅状态。
-若取得独占锁或其他清理步骤失败，可使用相同上下文和订阅 ID 重试；
-在退订成功前不能覆盖式重新订阅。
+退订只有在后端清理成功后才从公共订阅列表移除。
+若取得独占锁或其他清理步骤失败，可使用相同上下文和订阅 ID 重试。
 
 `plx_close` 会尽力退订，然后释放所有 topic 映射和 arena fd。
 由于 `close` 没有返回值，持续系统调用失败时无法向调用者报告残留状态；
@@ -692,8 +692,8 @@ data=hello
   需要保留时请自行复制。
 - **持续接收要循环 poll**：一次 `plx_poll` 最多处理 `PLX_POLL_BATCH`（当前 32）个事件，
   队列中还有数据时下一次调用立即返回。
-- **一个上下文一个订阅**：重复调用 `plx_subscribe` 返回 `PLX_ERR_INVAL`。
-  需要多个 topic 时创建多个上下文。
+- **一个上下文可以有多个订阅**：每次 `plx_subscribe` 返回唯一 ID，
+  `plx_unsubscribe` 按 ID 移除；一个进程只应创建一个上下文。
 - **topic 是精确匹配**：没有通配符、前缀、正则或大小写折叠；
   `demo.basic` 与 `demo.Basic` 是两个 topic。
 - **回调里不要执行重入或生命周期操作**：回调在 `plx_poll` 调用线程中同步执行；
@@ -707,11 +707,14 @@ data=hello
 
 ## 11. demo
 
-`procTX` 与 `procRX` 都执行：
+`procTX` 与 `procRX` 都对两个 topic 执行：
 
 ```c
 plx_topic_init(plx, "demo.basic", 64u * 1024u);
+plx_topic_init(plx, "demo.second", 64u * 1024u);
 ```
+
+`procRX` 在单个上下文中订阅两个 topic，`procTX` 分别发布 `hello` 和 `world`。
 
 运行：
 
@@ -720,7 +723,7 @@ make clean && make debug
 sh script/run_demo.sh
 ```
 
-脚本启动 daemon、RX、TX，并校验完整 topic、五字节长度和 `hello` 内容。
+脚本启动 daemon、RX、TX，并校验两个 topic 的完整 topic、五字节长度和 payload。
 业务数据始终只在 daemon 分配的共享区域中传递。
 
 更完整的实现边界见 [development-guide.md](development-guide.md)、

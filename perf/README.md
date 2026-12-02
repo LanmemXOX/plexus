@@ -65,21 +65,18 @@ perf/
 
 ## 多 topic 的实现方式
 
-库的 `struct plx_ctx_s`（`src/lib/internal.h`）只保存一个 topic、一个订阅槽
-和一个回调，`plx_subscribe` 每上下文只允许一个订阅，`plx_unsubscribe` 只接受
-订阅 id `1`。因此**多 topic 用"每 topic 一个 `plx_ctx_t`"实现**，没有改库的
-订阅模型：
+库的 `struct plx_ctx_s`（`src/lib/internal.h`）当前支持一个上下文多个订阅，
+但 perf 工具仍保留“每 topic 一个 `plx_ctx_t`”的实现，等待 v0.1.5 后续适配：
 
 - `perfTX`：`--topics a,b,c` 时打开 3 个上下文，每个上下文持有自己的 topic、
-  自己的序号 `seq` 和自己的下一发送时刻，按"最早到期优先"合并调度，因此各
+  自己的序号 `seq` 和自己的下一发送时刻，按“最早到期优先”合并调度，因此各
   topic 的实际速率互相独立，不会因为某个 topic 掉队而拖累其它 topic。
-- `perfRX`：同样是每 topic 一个上下文、一个订阅、一个回调 `user_data`，
+- `perfRX`：同样每 topic 一个上下文、一个订阅、一个回调 `user_data`，
   每个 topic 有独立的序列统计；单进程 topic 数 ≤16 时保留逐 topic 延迟直方图，
   >16 时改用进程级共享直方图以限制内存。主循环对每个上下文调用一次
   `plx_poll(ctx, 0)`，因此单进程可同时接收全部 topic。
-- 之所以不扩成"单上下文多订阅"：那会改动 `plx_ctx_s` 的订阅语义、回调分派和
-  `plx_unsubscribe` 的 id 规则，`demo/procRX` 与公共 API 的既有行为都需要重新
-  验证；用多上下文可以在**完全不改公共 API 语义**的前提下满足压测需求。
+- 后续适配方向：把多 topic 合并到单上下文多订阅，减少上下文和重复映射；
+  该改动需要同步调整 perfTX 的调度和 perfRX 的回调分派。
 - 代价是每个 topic 一个固定 ring 映射和一个上下文。每进程 topic 数由
   `PERF_TOPICS_MAX`（1024）约束，进程组数由脚本的 `--groups`（32）约束；
   全局 topic 数只受 1 GiB arena 和系统内存约束
@@ -618,8 +615,8 @@ mount -o remount,size=1G /dev/shm
   布局下限..1 GiB（v3 为 12512..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
-- 每个上下文最多一个订阅，多 topic 用"每 topic 一个上下文"实现，最多
-  `PERF_TOPICS_MAX`（1024）个 topic / 进程；多进程组由脚本并发启动多个进程完成，
+- perf 当前仍按“每 topic 一个上下文”实现，最多
+  `PERF_TOPICS_MAX`（1024）个 topic / 进程；后续会适配单上下文多订阅。多进程组由脚本并发启动多个进程完成，
   最多 `--groups 32` 组（即 32 个 TX + 32 个 RX 进程同时收发）。
 - 每个上下文有独立的 ring 映射和进程状态开销，不需要按 topic 增加 socket fd。
 - 单进程 topic 数越多，每进程可达 pps 越低；追求总吞吐时应增加进程组，

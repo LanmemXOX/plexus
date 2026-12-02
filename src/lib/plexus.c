@@ -5,9 +5,11 @@
  *   2026-11-12 将 AF_UNIX、目录缓存和传输细节完整迁入具体后端。
  *   2026-11-26 裁剪为只保留共享内存后端，删除数据报帧解析。
  *   2026-11-26 精简公共层：删除多余局部变量、统一返回值判断和清理段。
+ *   2026-12-03 支持单上下文多订阅，按订阅 ID 管理列表。
  */
 #include "internal.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,7 +46,8 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
  * 功能：打开并初始化一个 Plexus 上下文。
  * 入参 cfg：NULL 使用默认配置；非 NULL 时校验 size 字段。
  * 返回值：成功返回上下文指针，失败返回 NULL。
- * 备注：传输资源由共享内存后端持有，首次 topic_init 才连接 daemon。
+ * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
+ *       传输资源由共享内存后端持有，首次 topic_init 才连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
@@ -58,6 +61,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
     if (plx == NULL) {
         goto out;
     }
+    plx->next_sub_id = 1;
     result = plx_backend_init(plx);
     if (result != PLX_OK) {
         plx_backend_destroy(plx);
@@ -77,11 +81,19 @@ out:
  */
 void plx_close(plx_ctx_t *plx)
 {
+    plx_subscription_t *subscription = NULL;
+
     if (plx == NULL) {
         goto out;
     }
-    if (plx->subscribed) {
-        (void)plx_backend_unsubscribe(plx); /* close 不返回错误，继续释放其余资源。 */
+    while (plx->subscriptions != NULL) {
+        subscription = plx->subscriptions;
+        plx->subscriptions = subscription->next;
+        (void)plx_backend_unsubscribe(plx, subscription); /* close 不返回错误，继续释放其余订阅。 */
+        free(subscription);
+        if (plx->subscription_count > 0u) {
+            plx->subscription_count--;
+        }
     }
     plx_backend_destroy(plx);
     free(plx);
@@ -147,68 +159,95 @@ out:
 
 /*
  * 功能：订阅精确 topic 并登记同步回调。
- * 入参 plx：已打开且未订阅的上下文。
+ * 入参 plx：已打开上下文，可同时持有多个订阅。
  * 入参 pattern：完整主题字符串，不支持通配符。
  * 入参 cb：非空回调。
  * 入参 ud：原样传递的用户指针。
- * 返回值：成功返回 1，失败返回 PLX_ERR_* 负数。
- * 备注：后端成功后才公开 subscribed 状态。
+ * 返回值：成功返回唯一正订阅 ID，失败返回 PLX_ERR_* 负数。
+ * 备注：后端成功后才把订阅加入公共列表。
  */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
                            void *ud)
 {
     size_t topic_len = 0u;
+    plx_subscription_t *subscription = NULL;
     int result = PLX_OK;
 
-    if (plx == NULL || cb == NULL || plx->subscribed ||
-        !plx_internal_valid_topic(pattern, &topic_len)) {
+    if (plx == NULL || cb == NULL ||
+        !plx_internal_valid_topic(pattern, &topic_len) ||
+        plx->next_sub_id <= 0) {
         result = PLX_ERR_INVAL;
+        goto out;
+    }
+    if (plx->subscription_count >= PLX_MAX_SUBSCRIPTIONS ||
+        plx->next_sub_id == INT_MAX) {
+        result = PLX_ERR_LIMIT;
         goto out;
     }
     result = plx_backend_check(plx);
     if (result != PLX_OK) {
         goto out;
     }
-    (void)memcpy(plx->topic, pattern, topic_len + 1u); /* 返回值仅为目标地址。 */
-    plx->callback = cb;
-    plx->user_data = ud;
-    result = plx_backend_subscribe(plx);
-    if (result != PLX_OK) {
-        goto subscribe_fail;
+    subscription = calloc(1u, sizeof(*subscription));
+    if (subscription == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto out;
     }
-    plx->subscribed = true;
-    result = 1;
-    goto out;
+    subscription->id = plx->next_sub_id;
+    (void)memcpy(subscription->topic, pattern, topic_len + 1u); /* 返回值仅为目标地址。 */
+    subscription->callback = cb;
+    subscription->user_data = ud;
+    result = plx_backend_subscribe(plx, subscription);
+    if (result != PLX_OK) {
+        free(subscription);
+        subscription = NULL;
+        goto out;
+    }
+    subscription->next = plx->subscriptions;
+    plx->subscriptions = subscription;
+    plx->subscription_count++;
+    plx->next_sub_id++;
+    result = subscription->id;
+    subscription = NULL;
 
-subscribe_fail:
-    (void)memset(plx->topic, 0, sizeof(plx->topic)); /* 返回值仅为目标地址。 */
-    plx->callback = NULL;
-    plx->user_data = NULL;
 out:
+    free(subscription);
     return result;
 }
 
 /*
- * 功能：退订当前 topic 并释放后端订阅资源。
+ * 功能：按订阅 ID 退订并释放后端订阅资源。
  * 入参 plx：具有有效订阅的上下文。
- * 入参 id：当前唯一订阅 ID 1。
+ * 入参 id：plx_subscribe 返回的订阅 ID。
  * 返回值：成功 PLX_OK，状态或清理失败返回负数。
- * 备注：后端清理失败时保留公共状态，允许使用相同 ID 重试。
+ * 备注：后端清理失败时保留公共和后端状态，允许使用相同 ID 重试。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
 {
+    plx_subscription_t **link = NULL;
+    plx_subscription_t *subscription = NULL;
     int result = PLX_OK;
 
-    if (plx == NULL || id != 1 || !plx->subscribed) {
+    if (plx == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    result = plx_backend_unsubscribe(plx);
+    link = &plx->subscriptions;
+    while (*link != NULL && (*link)->id != id) {
+        link = &(*link)->next;
+    }
+    subscription = *link;
+    if (subscription == NULL) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
+    result = plx_backend_unsubscribe(plx, subscription);
     if (result == PLX_OK) {
-        plx->subscribed = false;
-        (void)memset(plx->topic, 0, sizeof(plx->topic)); /* 返回值仅为目标地址。 */
-        plx->callback = NULL;
-        plx->user_data = NULL;
+        *link = subscription->next;
+        free(subscription);
+        if (plx->subscription_count > 0u) {
+            plx->subscription_count--;
+        }
     }
 
 out:
@@ -226,8 +265,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
 {
     int result = PLX_OK;
 
-    if (plx == NULL || timeout_ms < -1 || !plx->subscribed ||
-        plx->callback == NULL) {
+    if (plx == NULL || timeout_ms < -1 || plx->subscriptions == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }

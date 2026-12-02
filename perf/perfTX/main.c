@@ -327,7 +327,7 @@ int main(int argc, char **argv)
         args.spin_us = perf_spin_calibrate(PERF_SPIN_CALIB_SAMPLES);
     }
 
-    /* 每上下文最多一个订阅，因此多 topic 各开一个上下文。 */
+    /* perf 当前仍每 topic 一个上下文，后续适配单上下文多订阅。 */
     for (index = 0u; index < args.topic_count; index++) {
         topics[index].name = args.topics[index];
         topics[index].plx = plx_open(NULL);

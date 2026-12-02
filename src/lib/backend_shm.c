@@ -9,6 +9,7 @@
  *              文件由 backend_uring.c 更名为 backend_shm.c。
  *   2026-11-26 合并同构的资源名与 flock 辅助函数，拆分 ring 校验并简化计数。
  *   2026-11-26 poll 等待状态统一在出口清除，避免异常路径遗留唤醒标志。
+ *   2026-12-03 订阅改为每订阅独立绑定，plx_poll 遍历多订阅。
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -46,11 +47,14 @@ struct plx_shm_topic_s {
     plx_shm_topic_t *next;
 };
 
+struct plx_backend_sub_s {
+    plx_shm_topic_t *topic;
+    size_t subscriber_index;
+};
+
 typedef struct plx_shm_state_s {
     int arena_fd;
     plx_shm_topic_t *topics;
-    plx_shm_topic_t *subscription;
-    size_t subscriber_index;
 } plx_shm_state_t;
 
 /* 按给定格式生成当前用户的 daemon 资源名。 */
@@ -407,12 +411,12 @@ out:
     return result;
 }
 
-/* 从当前订阅游标读取已提交 payload，直接以共享地址同步回调。 */
-static int plx_shm_receive(plx_ctx_t *plx, bool *received)
+/* 从订阅对应的 ring 读取已提交 payload，直接以共享地址同步回调。 */
+static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 {
-    plx_shm_state_t *state = plx->backend_state;
-    plx_shm_ring_t *ring = state->subscription->ring;
-    plx_shm_subscriber_t *subscriber = &ring->subscribers[state->subscriber_index];
+    plx_backend_sub_t *binding = subscription->backend;
+    plx_shm_ring_t *ring = binding->topic->ring;
+    plx_shm_subscriber_t *subscriber = &ring->subscribers[binding->subscriber_index];
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
     plx_shm_slot_t *slot = NULL;
     plx_msg_t message;
@@ -434,10 +438,10 @@ static int plx_shm_receive(plx_ctx_t *plx, bool *received)
         result = PLX_ERR_PROTO;
         goto out;
     }
-    message.topic = plx->topic;
+    message.topic = subscription->topic;
     message.data = slot->payload;
     message.len = payload_len;
-    plx->callback(&message, plx->user_data);
+    subscription->callback(&message, subscription->user_data);
     atomic_store_explicit(&subscriber->read_pos, position + 1u,
                           memory_order_release);
     *received = true;
@@ -515,7 +519,6 @@ int plx_backend_init(plx_ctx_t *plx)
         goto out;
     }
     state->arena_fd = -1;
-    state->subscriber_index = SIZE_MAX;
     plx->backend_state = state;
 
 out:
@@ -533,15 +536,10 @@ void plx_backend_destroy(plx_ctx_t *plx)
     plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
     plx_shm_topic_t *next = NULL;
-    int result = PLX_OK;
     int rv = 0;
 
     if (state == NULL) {
         goto out;
-    }
-    if (state->subscription != NULL) {
-        result = plx_backend_unsubscribe(plx);
-        (void)result; /* destroy 继续释放其余本地映射。 */
     }
     entry = state->topics;
     while (entry != NULL) {
@@ -677,9 +675,11 @@ out:
  * 返回值：成功 PLX_OK，未初始化 NOTFOUND，槽满 AGAIN，其他失败为负数。
  * 备注：新订阅从当前 write_pos 开始，不接收历史消息。
  */
-int plx_backend_subscribe(plx_ctx_t *plx)
+int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
     plx_shm_state_t *state = plx->backend_state;
+    plx_shm_topic_t *topic_entry = NULL;
+    plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     uint64_t position = 0u;
@@ -689,16 +689,22 @@ int plx_backend_subscribe(plx_ctx_t *plx)
     int rv = 0;
     int result = PLX_OK;
 
-    if (state->subscription != NULL || state->subscriber_index != SIZE_MAX) {
+    if (state == NULL || subscription == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    state->subscription = plx_shm_find_topic(state, plx->topic);
-    if (state->subscription == NULL) {
+    topic_entry = plx_shm_find_topic(state, subscription->topic);
+    if (topic_entry == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    ring = state->subscription->ring;
+    binding = calloc(1u, sizeof(*binding));
+    if (binding == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    binding->topic = topic_entry;
+    ring = topic_entry->ring;
     result = plx_shm_flock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
         goto subscribe_fail;
@@ -716,7 +722,8 @@ int plx_backend_subscribe(plx_ctx_t *plx)
                                       (uint64_t)(uintptr_t)state;
             atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_ACTIVE,
                                   memory_order_release);
-            state->subscriber_index = index;
+            binding->subscriber_index = index;
+            subscription->backend = binding;
             registered = true;
             break;
         }
@@ -731,20 +738,21 @@ int plx_backend_subscribe(plx_ctx_t *plx)
     if (result != PLX_OK) {
         goto registered_fail;
     }
+    binding = NULL;
     goto out;
 
 registered_fail:
     atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE, memory_order_release);
     (void)atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
                                     memory_order_acq_rel);
-    state->subscriber_index = SIZE_MAX;
+    subscription->backend = NULL;
     goto subscribe_fail;
 unlock_fail:
     rv = plx_shm_flock(state->arena_fd, LOCK_UN);
     (void)rv; /* 保留原始注册错误。 */
 subscribe_fail:
-    state->subscription = NULL;
-    state->subscriber_index = SIZE_MAX;
+    free(binding);
+    binding = NULL;
 out:
     return result;
 }
@@ -755,38 +763,38 @@ out:
  * 返回值：成功 PLX_OK，状态或锁操作失败返回负数。
  * 备注：客户端不释放 topic 区域，也不 shm_unlink 全局 arena。
  */
-int plx_backend_unsubscribe(plx_ctx_t *plx)
+int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
     plx_shm_state_t *state = plx->backend_state;
+    plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     uint32_t previous = 0u;
     int rv = 0;
     int result = PLX_OK;
 
-    if (state == NULL) {
+    if (state == NULL || subscription == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    if (state->subscription == NULL) {
-        state->subscriber_index = SIZE_MAX;
+    binding = subscription->backend;
+    if (binding == NULL || binding->topic == NULL ||
+        binding->subscriber_index >= PLX_SHM_MAX_SUBSCRIBERS) {
+        result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    if (state->subscriber_index >= PLX_SHM_MAX_SUBSCRIBERS) {
-        result = PLX_ERR_INVAL;
-        goto out;
-    }
-    ring = state->subscription->ring;
+    ring = binding->topic->ring;
     result = plx_shm_flock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
         goto out;
     }
-    subscriber = &ring->subscribers[state->subscriber_index];
+    subscriber = &ring->subscribers[binding->subscriber_index];
     atomic_store_explicit(&subscriber->read_pos,
         atomic_load_explicit(&ring->write_pos, memory_order_acquire),
         memory_order_release);
     atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
     atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE, memory_order_release);
+    subscriber->owner_token = 0u;
     previous = atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
                                          memory_order_acq_rel);
     if (previous == 0u) {
@@ -795,11 +803,10 @@ int plx_backend_unsubscribe(plx_ctx_t *plx)
         result = PLX_ERR_IO;
     }
     rv = plx_shm_flock(state->arena_fd, LOCK_UN);
-    if (rv != PLX_OK && result == PLX_OK) {
-        result = rv;
-    }
-    state->subscription = NULL;
-    state->subscriber_index = SIZE_MAX;
+    (void)rv; /* 槽位已经清理，解锁失败不阻止释放本地绑定。 */
+    subscription->backend = NULL;
+    free(binding);
+    binding = NULL;
 
 out:
     return result;
@@ -815,25 +822,30 @@ out:
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
     plx_shm_state_t *state = plx->backend_state;
+    plx_subscription_t *subscription = NULL;
+    plx_backend_sub_t *binding = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     struct timespec deadline;
     struct timespec remaining;
+    struct timespec slice;
+    const struct timespec *wait_timeout = NULL;
     uint32_t expected = 0u;
     uint32_t handled = 0u;
     bool received = false;
+    bool progress = false;
     bool expired = false;
     bool waiting = false;
     long rv = 0;
     int result = PLX_OK;
 
-    if (state == NULL || state->subscription == NULL ||
-        state->subscriber_index >= PLX_SHM_MAX_SUBSCRIBERS) {
+    if (state == NULL || plx->subscriptions == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    subscriber = &state->subscription->ring->subscribers[state->subscriber_index];
     (void)memset(&deadline, 0, sizeof(deadline)); /* 返回值仅为目标地址。 */
     (void)memset(&remaining, 0, sizeof(remaining)); /* 返回值仅为目标地址。 */
+    (void)memset(&slice, 0, sizeof(slice)); /* 返回值仅为目标地址。 */
+    slice.tv_nsec = 10L * 1000L * 1000L;
     if (timeout_ms > 0) {
         result = plx_shm_deadline(timeout_ms, &deadline);
         if (result != PLX_OK) {
@@ -841,67 +853,100 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         }
     }
     for (;;) {
-        while (handled < PLX_POLL_BATCH) {
-            result = plx_shm_receive(plx, &received);
+        progress = false;
+        for (subscription = plx->subscriptions;
+             subscription != NULL && handled < PLX_POLL_BATCH;
+             subscription = subscription->next) {
+            result = plx_shm_receive(subscription, &received);
             if (result != PLX_OK) {
                 goto out;
             }
-            if (!received) {
-                break;
+            if (received) {
+                handled++;
+                progress = true;
             }
-            handled++;
         }
-        if (handled > 0u) {
+        if (handled > 0u && (!progress || handled >= PLX_POLL_BATCH)) {
             result = 1;
             goto out;
         }
         if (timeout_ms == 0) {
-            result = 0;
+            result = handled > 0u ? 1 : 0;
             goto out;
         }
+
+        /* 多订阅暂以短超时轮询等待；单订阅保持原来的完整 futex 等待。 */
+        subscription = plx->subscriptions;
+        binding = subscription->backend;
+        subscriber = &binding->topic->ring->subscribers[binding->subscriber_index];
         atomic_store_explicit(&subscriber->waiting, 1u, memory_order_release);
         waiting = true;
         expected = atomic_load_explicit(&subscriber->wake_sequence,
                                         memory_order_acquire);
-        result = plx_shm_receive(plx, &received);
-        if (result != PLX_OK) {
-            goto out;
+        progress = false;
+        for (subscription = plx->subscriptions;
+             subscription != NULL && handled < PLX_POLL_BATCH;
+             subscription = subscription->next) {
+            result = plx_shm_receive(subscription, &received);
+            if (result != PLX_OK) {
+                goto out;
+            }
+            if (received) {
+                handled++;
+                progress = true;
+            }
         }
-        if (received) {
-            handled++;
+        if (progress) {
+            atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+            waiting = false;
             continue;
         }
+        wait_timeout = NULL;
         if (timeout_ms > 0) {
             result = plx_shm_remaining(&deadline, &remaining, &expired);
             if (result != PLX_OK) {
                 goto out;
             }
             if (expired) {
-                result = 0;
+                result = handled > 0u ? 1 : 0;
                 goto out;
+            }
+            wait_timeout = &remaining;
+        }
+        if (plx->subscription_count > 1u) {
+            if (wait_timeout == NULL ||
+                remaining.tv_sec > 0 ||
+                remaining.tv_nsec > slice.tv_nsec) {
+                wait_timeout = &slice;
             }
         }
         rv = syscall(SYS_futex, (uint32_t *)(void *)&subscriber->wake_sequence,
-                     FUTEX_WAIT, expected,
-                     timeout_ms > 0 ? &remaining : NULL, NULL, 0);
+                     FUTEX_WAIT, expected, wait_timeout, NULL, 0);
         atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
         waiting = false;
-        if (rv == 0 || errno == EAGAIN) {
+        if (rv == 0 || errno == EAGAIN || errno == EINTR) {
             continue;
         }
         if (errno == ETIMEDOUT) {
-            result = 0;
-            goto out;
+            if (timeout_ms > 0) {
+                result = plx_shm_remaining(&deadline, &remaining, &expired);
+                if (result != PLX_OK) {
+                    goto out;
+                }
+                if (expired) {
+                    result = handled > 0u ? 1 : 0;
+                    goto out;
+                }
+            }
+            continue;
         }
-        if (errno != EINTR) {
-            result = PLX_ERR_IO;
-            goto out;
-        }
+        result = PLX_ERR_IO;
+        goto out;
     }
 
 out:
     /* 任何退出路径都必须撤销等待标志，否则后续发布端会多走一次唤醒。 */
-    if (waiting) {
+    if (waiting && subscriber != NULL) {
         atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
     }
     return result;
