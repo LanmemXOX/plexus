@@ -29,6 +29,9 @@
 
 #define PLXD_PATH_SIZE 128u
 #define PLXD_LISTEN_BACKLOG 16
+#define PLXD_MAX_CLIENTS 64u
+#define PLXD_MAX_CLIENT_TOPICS 1024u
+#define PLXD_INDEX_TOMBSTONE SIZE_MAX
 
 typedef struct plxd_topic_record_s {
     char topic[PLX_MAX_TOPIC + 1u];
@@ -36,7 +39,17 @@ typedef struct plxd_topic_record_s {
     uint64_t offset;
     uint64_t region_size;
     uint64_t capacity;
+    size_t refcount;
+    bool active;
 } plxd_topic_record_t;
+
+typedef struct plxd_client_s {
+    int fd;
+    uid_t uid;
+    pid_t pid;
+    size_t topic_count;
+    size_t topics[PLXD_MAX_CLIENT_TOPICS];
+} plxd_client_t;
 
 typedef struct plxd_state_s {
     int lock_fd;
@@ -48,9 +61,12 @@ typedef struct plxd_state_s {
     plxd_arena_header_t *mapping;
     plxd_topic_record_t *topics;
     size_t topic_count;
+    size_t active_topic_count;
     size_t topic_capacity;
     size_t *topic_index;
     size_t topic_index_capacity;
+    size_t topic_index_tombstones;
+    plxd_client_t clients[PLXD_MAX_CLIENTS];
     char arena_name[64];
     char socket_path[PLXD_PATH_SIZE];
     char lock_path[PLXD_PATH_SIZE];
@@ -143,6 +159,7 @@ static size_t plxd_topic_index_lookup(const plxd_state_t *state,
                                       const char *topic, uint64_t hash)
 {
     size_t bucket = 0u;
+    size_t entry = 0u;
     size_t result = 0u;
 
     if (state->topic_index == NULL || state->topic_index_capacity == 0u) {
@@ -150,10 +167,13 @@ static size_t plxd_topic_index_lookup(const plxd_state_t *state,
     }
     bucket = (size_t)(hash % (uint64_t)state->topic_index_capacity);
     while (state->topic_index[bucket] != 0u) {
-        if (strcmp(state->topics[state->topic_index[bucket] - 1u].topic,
-                   topic) == 0) {
-            result = state->topic_index[bucket];
-            goto out;
+        entry = state->topic_index[bucket];
+        if (entry != PLXD_INDEX_TOMBSTONE) {
+            if (state->topics[entry - 1u].active &&
+                strcmp(state->topics[entry - 1u].topic, topic) == 0) {
+                result = entry;
+                goto out;
+            }
         }
         bucket++;
         if (bucket == state->topic_index_capacity) {
@@ -165,20 +185,61 @@ out:
     return result;
 }
 
-/* 把 topic 记录编号写入开放寻址索引。 */
+/* 把 topic 记录编号写入开放寻址索引，优先复用墓碑。 */
 static void plxd_topic_index_insert(plxd_state_t *state, size_t record_index,
                                     uint64_t hash)
 {
     size_t bucket = 0u;
+    size_t first_tombstone = PLXD_INDEX_TOMBSTONE;
 
     bucket = (size_t)(hash % (uint64_t)state->topic_index_capacity);
     while (state->topic_index[bucket] != 0u) {
+        if (state->topic_index[bucket] == PLXD_INDEX_TOMBSTONE &&
+            first_tombstone == PLXD_INDEX_TOMBSTONE) {
+            first_tombstone = bucket;
+        }
         bucket++;
         if (bucket == state->topic_index_capacity) {
             bucket = 0u;
         }
     }
+    if (first_tombstone != PLXD_INDEX_TOMBSTONE) {
+        bucket = first_tombstone;
+        if (state->topic_index_tombstones > 0u) {
+            state->topic_index_tombstones--;
+        }
+    }
     state->topic_index[bucket] = record_index + 1u;
+}
+
+/* 从索引中删除 topic，留下墓碑供后续插入复用。 */
+static void plxd_topic_index_delete(plxd_state_t *state, const char *topic,
+                                    uint64_t hash)
+{
+    size_t bucket = 0u;
+    size_t entry = 0u;
+
+    if (state->topic_index == NULL || state->topic_index_capacity == 0u) {
+        goto out;
+    }
+    bucket = (size_t)(hash % (uint64_t)state->topic_index_capacity);
+    while (state->topic_index[bucket] != 0u) {
+        entry = state->topic_index[bucket];
+        if (entry != PLXD_INDEX_TOMBSTONE &&
+            state->topics[entry - 1u].active &&
+            strcmp(state->topics[entry - 1u].topic, topic) == 0) {
+            state->topic_index[bucket] = PLXD_INDEX_TOMBSTONE;
+            state->topic_index_tombstones++;
+            goto out;
+        }
+        bucket++;
+        if (bucket == state->topic_index_capacity) {
+            bucket = 0u;
+        }
+    }
+
+out:
+    return;
 }
 
 /* 重建 topic 索引，旧索引在全部记录迁移后释放。 */
@@ -201,7 +262,11 @@ static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
     old_index = state->topic_index;
     state->topic_index = index;
     state->topic_index_capacity = capacity;
+    state->topic_index_tombstones = 0u;
     for (position = 0u; position < state->topic_count; position++) {
+        if (!state->topics[position].active) {
+            continue;
+        }
         plxd_topic_index_insert(state, position,
                                 plx_internal_topic_hash(state->topics[position].topic));
     }
@@ -221,7 +286,7 @@ static int plxd_topic_index_prepare(plxd_state_t *state)
 
     if (state->topic_index_capacity == 0u) {
         capacity = 1024u;
-    } else if (state->topic_count + 1u >
+    } else if (state->active_topic_count + 1u >
                (state->topic_index_capacity * 3u) / 4u) {
         if (state->topic_index_capacity > SIZE_MAX / 2u) {
             result = PLX_ERR_NOMEM;
@@ -270,6 +335,115 @@ static int plxd_topics_reserve(plxd_state_t *state)
 
 out:
     return result;
+}
+
+/* 检查客户端会话是否已经引用某个 topic 记录。 */
+static bool plxd_client_has_topic(const plxd_client_t *client,
+                                  size_t record_index)
+{
+    size_t index = 0u;
+    bool found = false;
+
+    for (index = 0u; index < client->topic_count; index++) {
+        if (client->topics[index] == record_index) {
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
+
+/* 把 topic 记录加入客户端会话；同一 topic 只记录一次。 */
+static int plxd_client_add_topic(plxd_client_t *client, size_t record_index)
+{
+    int result = PLX_OK;
+
+    if (plxd_client_has_topic(client, record_index)) {
+        goto out;
+    }
+    if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    client->topics[client->topic_count] = record_index;
+    client->topic_count++;
+
+out:
+    return result;
+}
+
+/* 逻辑销毁 topic：移除索引和记录，不回收物理区域。 */
+static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
+{
+    plxd_topic_record_t *record = NULL;
+    uint64_t hash = 0u;
+
+    if (record_index >= state->topic_count) {
+        goto out;
+    }
+    record = &state->topics[record_index];
+    if (!record->active) {
+        goto out;
+    }
+    hash = plx_internal_topic_hash(record->topic);
+    plxd_topic_index_delete(state, record->topic, hash);
+    record->active = false;
+    record->refcount = 0u;
+    record->topic[0] = '\0';
+    if (state->active_topic_count > 0u) {
+        state->active_topic_count--;
+    }
+    state->mapping->topic_count = (uint64_t)state->active_topic_count;
+
+out:
+    return;
+}
+
+/* 释放客户端会话持有的全部 topic 引用。 */
+static void plxd_client_release_topics(plxd_state_t *state,
+                                       plxd_client_t *client)
+{
+    plxd_topic_record_t *record = NULL;
+    size_t index = 0u;
+    size_t record_index = 0u;
+
+    for (index = 0u; index < client->topic_count; index++) {
+        record_index = client->topics[index];
+        if (record_index >= state->topic_count) {
+            continue;
+        }
+        record = &state->topics[record_index];
+        if (!record->active || record->refcount == 0u) {
+            continue;
+        }
+        record->refcount--;
+        if (record->refcount == 0u) {
+            plxd_topic_destroy(state, record_index);
+        }
+    }
+    client->topic_count = 0u;
+}
+
+/* 关闭并清空一个客户端会话。 */
+static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
+{
+    int rv = 0;
+
+    if (client->fd < 0) {
+        goto out;
+    }
+    plxd_client_release_topics(state, client);
+    do {
+        rv = close(client->fd);
+    } while (rv < 0 && errno == EINTR);
+    (void)rv; /* 关闭失败也必须清空槽位。 */
+    client->fd = -1;
+    client->uid = 0u;
+    client->pid = 0;
+    client->topic_count = 0u;
+
+out:
+    return;
 }
 
 /* 按精确 topic 在动态记录数组中查找分配记录。 */
@@ -376,7 +550,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
 }
 
 /* 校验请求并执行幂等 topic 分配。 */
-static int plxd_allocate_topic(plxd_state_t *state,
+static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                                const plxd_init_request_t *request,
                                plxd_init_response_t *response)
 {
@@ -387,6 +561,7 @@ static int plxd_allocate_topic(plxd_state_t *state,
     uint64_t end = 0u;
     uint64_t hash = 0u;
     size_t topic_len = 0u;
+    size_t record_index = 0u;
     size_t index = 0u;
     int result = PLX_OK;
 
@@ -426,9 +601,21 @@ static int plxd_allocate_topic(plxd_state_t *state,
             result = PLX_ERR_INVAL;
             goto out;
         }
+        record_index = (size_t)(record - state->topics);
+        if (!plxd_client_has_topic(client, record_index)) {
+            result = plxd_client_add_topic(client, record_index);
+            if (result != PLX_OK) {
+                goto out;
+            }
+            record->refcount++;
+        }
         response->offset = record->offset;
         response->region_size = record->region_size;
         response->capacity = record->capacity;
+        goto out;
+    }
+    if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
+        result = PLX_ERR_LIMIT;
         goto out;
     }
     result = plxd_topics_reserve(state);
@@ -452,18 +639,27 @@ static int plxd_allocate_topic(plxd_state_t *state,
     if (result != PLX_OK) {
         goto out;
     }
-    record = &state->topics[state->topic_count];
+    record_index = state->topic_count;
+    record = &state->topics[record_index];
     (void)memset(record, 0, sizeof(*record)); /* 返回值仅为目标地址。 */
     (void)memcpy(record->topic, request->topic, topic_len + 1u); /* 返回值仅为目标地址。 */
     record->requested_size = request->max_size;
     record->offset = state->arena_used;
     record->region_size = region_size;
     record->capacity = capacity;
+    record->refcount = 1u;
+    record->active = true;
     plxd_initialize_ring(state, record);
-    plxd_topic_index_insert(state, state->topic_count, hash);
+    plxd_topic_index_insert(state, record_index, hash);
     state->topic_count++;
+    state->active_topic_count++;
     state->arena_used = end;
-    state->mapping->topic_count = (uint64_t)state->topic_count;
+    state->mapping->topic_count = (uint64_t)state->active_topic_count;
+    result = plxd_client_add_topic(client, record_index);
+    if (result != PLX_OK) {
+        plxd_topic_destroy(state, record_index);
+        goto out;
+    }
     response->offset = record->offset;
     response->region_size = record->region_size;
     response->capacity = record->capacity;
@@ -472,49 +668,143 @@ out:
     return result;
 }
 
-/* 处理一个固定大小的控制请求并返回响应。 */
-static void plxd_handle_client(plxd_state_t *state, int client_fd)
+/* 处理一个控制连接上的单个请求；keep 表示连接是否继续保留。 */
+static int plxd_handle_client(plxd_state_t *state, plxd_client_t *client,
+                              bool *keep)
 {
     plxd_init_request_t request;
     plxd_init_response_t response;
     ssize_t io_size = 0;
     int result = PLX_OK;
 
+    *keep = true;
     (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
     (void)memset(&response, 0, sizeof(response)); /* 返回值仅为目标地址。 */
     response.magic = PLX_SHM_PROTOCOL_MAGIC;
     response.version = PLX_SHM_PROTOCOL_VERSION;
     response.response_size = sizeof(response);
     do {
-        io_size = recv(client_fd, &request, sizeof(request), MSG_TRUNC);
+        io_size = recv(client->fd, &request, sizeof(request),
+                       MSG_TRUNC | MSG_DONTWAIT);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
+    if (io_size < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            goto out;
+        }
+        *keep = false;
+        goto out;
+    }
+    if (io_size == 0) {
+        *keep = false;
+        goto out;
+    }
     if (io_size != (ssize_t)sizeof(request)) {
         response.status = PLX_ERR_INVAL;
     } else {
-        result = plxd_allocate_topic(state, &request, &response);
+        result = plxd_allocate_topic(state, client, &request, &response);
         response.status = result;
     }
     do {
-        io_size = send(client_fd, &response, sizeof(response), MSG_NOSIGNAL);
+        io_size = send(client->fd, &response, sizeof(response), MSG_NOSIGNAL);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size != (ssize_t)sizeof(response)) {
         (void)fprintf(stderr, "plexusd: failed to send control response\n");
+        *keep = false;
     }
+
+out:
+    return result;
 }
 
-/* 顺序处理控制连接，直到收到退出信号。 */
+/* 查找空闲客户端槽。 */
+static plxd_client_t *plxd_client_find_free(plxd_state_t *state)
+{
+    plxd_client_t *client = NULL;
+    size_t index = 0u;
+
+    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+        if (state->clients[index].fd < 0) {
+            client = &state->clients[index];
+            break;
+        }
+    }
+    return client;
+}
+
+/* 接受一个新控制连接并登记 peer credentials。 */
+static int plxd_client_accept(plxd_state_t *state, int fd)
+{
+    struct ucred cred;
+    struct timeval timeout;
+    socklen_t cred_len = sizeof(cred);
+    plxd_client_t *client = NULL;
+    int rv = 0;
+    int result = PLX_OK;
+
+    (void)memset(&cred, 0, sizeof(cred)); /* 返回值仅为目标地址。 */
+    (void)memset(&timeout, 0, sizeof(timeout)); /* 返回值仅为目标地址。 */
+    rv = getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len);
+    if (rv < 0 || cred_len != sizeof(cred) || cred.uid != getuid()) {
+        result = PLX_ERR_INVAL;
+        goto close_fail;
+    }
+    client = plxd_client_find_free(state);
+    if (client == NULL) {
+        result = PLX_ERR_LIMIT;
+        goto close_fail;
+    }
+    timeout.tv_sec = PLXD_CONTROL_TIMEOUT_SEC;
+    rv = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    if (rv < 0) {
+        result = PLX_ERR_IO;
+        goto close_fail;
+    }
+    client->fd = fd;
+    client->uid = cred.uid;
+    client->pid = cred.pid;
+    client->topic_count = 0u;
+    goto out;
+
+close_fail:
+    do {
+        rv = close(fd);
+    } while (rv < 0 && errno == EINTR);
+    (void)rv; /* 拒绝路径不再报告关闭错误。 */
+out:
+    return result;
+}
+
+/* 处理持久控制连接，直到收到退出信号。 */
 static int plxd_serve(plxd_state_t *state)
 {
-    struct pollfd pfd;
+    struct pollfd pfds[1u + PLXD_MAX_CLIENTS];
+    size_t client_map[1u + PLXD_MAX_CLIENTS];
+    plxd_client_t *client = NULL;
+    bool keep = true;
+    size_t nfds = 0u;
+    size_t index = 0u;
+    size_t slot = 0u;
     int client_fd = -1;
     int rv = 0;
     int result = PLX_OK;
 
-    (void)memset(&pfd, 0, sizeof(pfd)); /* 返回值仅为目标地址。 */
-    pfd.fd = state->listen_fd;
-    pfd.events = POLLIN;
     while (!s_plxd_stop) {
-        rv = poll(&pfd, 1u, -1);
+        nfds = 0u;
+        (void)memset(pfds, 0, sizeof(pfds)); /* 返回值仅为目标地址。 */
+        pfds[nfds].fd = state->listen_fd;
+        pfds[nfds].events = POLLIN;
+        client_map[nfds] = PLXD_MAX_CLIENTS;
+        nfds++;
+        for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+            if (state->clients[index].fd < 0) {
+                continue;
+            }
+            pfds[nfds].fd = state->clients[index].fd;
+            pfds[nfds].events = POLLIN;
+            client_map[nfds] = index;
+            nfds++;
+        }
+        rv = poll(pfds, nfds, -1);
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
@@ -522,37 +812,57 @@ static int plxd_serve(plxd_state_t *state)
             result = PLX_ERR_IO;
             goto out;
         }
-        if ((pfd.revents & POLLIN) == 0) {
-            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-                result = PLX_ERR_IO;
-                goto out;
-            }
-            continue;
+        if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            result = PLX_ERR_IO;
+            goto out;
         }
-        client_fd = accept4(state->listen_fd, NULL, NULL, SOCK_CLOEXEC);
-        if (client_fd < 0) {
-            if (errno == EINTR || errno == ECONNABORTED) {
+        if ((pfds[0].revents & POLLIN) != 0) {
+            client_fd = accept4(state->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+            if (client_fd < 0) {
+                if (errno != EINTR && errno != ECONNABORTED) {
+                    result = PLX_ERR_IO;
+                    goto out;
+                }
+            } else {
+                (void)plxd_client_accept(state, client_fd);
+                client_fd = -1;
+            }
+        }
+        for (slot = 1u; slot < nfds; slot++) {
+            if (pfds[slot].revents == 0) {
                 continue;
             }
-            result = PLX_ERR_IO;
-            goto out;
-        }
-        plxd_handle_client(state, client_fd);
-        do {
-            rv = close(client_fd);
-        } while (rv < 0 && errno == EINTR);
-        client_fd = -1;
-        if (rv < 0) {
-            result = PLX_ERR_IO;
-            goto out;
+            index = client_map[slot];
+            if (index >= PLXD_MAX_CLIENTS) {
+                continue;
+            }
+            client = &state->clients[index];
+            if (client->fd < 0) {
+                continue;
+            }
+            if ((pfds[slot].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                plxd_client_clear(state, client);
+                continue;
+            }
+            if ((pfds[slot].revents & POLLIN) != 0) {
+                keep = true;
+                rv = plxd_handle_client(state, client, &keep);
+                if (rv != PLX_OK) {
+                    result = rv;
+                    goto out;
+                }
+                if (!keep) {
+                    plxd_client_clear(state, client);
+                }
+            }
         }
     }
 
 out:
-    if (client_fd >= 0) {
-        rv = close(client_fd);
-        (void)rv; /* 退出路径继续释放监听资源。 */
+    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+        plxd_client_clear(state, &state->clients[index]);
     }
+    (void)client_fd;
     return result;
 }
 
@@ -567,6 +877,7 @@ int main(void)
     plxd_state_t state;
     struct sockaddr_un address;
     long page_size = 0;
+    size_t index = 0u;
     int rv = 0;
     int result = 1;
 
@@ -575,6 +886,9 @@ int main(void)
     state.lock_fd = -1;
     state.arena_fd = -1;
     state.listen_fd = -1;
+    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+        state.clients[index].fd = -1;
+    }
     (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲供脚本观察就绪状态。 */
     if (signal(SIGINT, plxd_handle_signal) == SIG_ERR) {
         (void)fprintf(stderr, "plexusd: failed to install SIGINT handler\n");

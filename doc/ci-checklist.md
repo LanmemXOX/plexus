@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.1.2
+适用版本：v0.1.3
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -55,7 +55,7 @@
 - **通过标准**：
   - 退出码为 0；
   - 无 warning；
-  - 存在 `build/lib/libplexus.so.0.1.2`、`libplexus.so.0`、`libplexus.so`；
+  - 存在 `build/lib/libplexus.so.0.1.3`、`libplexus.so.0`、`libplexus.so`；
   - 存在 `build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX`。
 
 ### CI-DEMO-01：基础收发 demo

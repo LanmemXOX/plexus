@@ -1,7 +1,7 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.1.2
+适用基线：v0.1.3
 说明：本文描述当前实现；v0.1.5 的目标变化在文末单列。
 
 ## 1. 总览
@@ -33,8 +33,8 @@
 - socket 只用于 `plx_topic_init` 的控制请求，不承载业务 payload；
 - 数据面是共享内存 ring；
 - daemon 不参与发布/订阅的数据搬运；
-- 当前每个 topic 初始化都会建立一次控制 socket 连接；
-- v0.1.1 / v0.1.2 继续保持每 topic 一次连接，v0.1.3 随 topic 引用计数一起改为进程级长连接。
+- 一个进程只建立一条控制连接，注册任意数量 topic；
+- 连接关闭时 daemon 释放该进程的全部 topic 引用，引用归零立即逻辑销毁。
 
 ## 2. 初始化路径
 
@@ -47,15 +47,20 @@ plx_topic_init(topic, max_size)
   ├── 查本地 topic 缓存
   │     └── 已存在：检查 max_size，直接返回
   ├── 未存在：
-  │     ├── socket(AF_UNIX, SOCK_SEQPACKET)
-  │     ├── connect(/tmp/plx-<uid>-daemon-v3.sock)
-  │     ├── send(INIT_TOPIC, topic, max_size)
+  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v4.sock)
+  │     ├── send(INIT_TOPIC, topic, max_size)（复用 control_fd）
   │     ├── recv(offset, region_size, capacity)
-  │     ├── close(socket)
   │     ├── shm_open(global arena)
   │     ├── mmap(topic region)
   │     └── 加入本上下文 topic 缓存
   └── 返回 PLX_OK / 错误码
+
+plx_close
+  ├── 退订全部订阅
+  ├── munmap 全部 topic
+  ├── close(control_fd)
+  │     └── daemon 感知连接关闭，释放该进程全部 topic 引用
+  └── close(arena_fd)
 ```
 
 ## 3. 订阅路径
@@ -154,11 +159,9 @@ futex   → 只负责“叫醒订阅者”
 flock   → 只负责共享元数据互斥
 ```
 
-## 7. v0.1.5 的目标变化
+## 7. 后续变化
 
-当前 v0.1.2 模型是“每 topic 一次 socket + 背压发布 + 单上下文多订阅”。
-
-v0.1.3 起先把控制 socket 改为进程级长连接；v0.1.5 继续完成最新值发布/订阅：
+当前 v0.1.3 已具备：
 
 ```text
 一个进程
@@ -168,7 +171,7 @@ v0.1.3 起先把控制 socket 改为进程级长连接；v0.1.5 继续完成最�
   └── 最新值发布/订阅
 
 控制 socket ：
-  v0.1.3 起一次连接，注册任意数量 topic
+  一次连接，注册任意数量 topic
 
 发布：
   写入路径不扫描订阅者，不因订阅者慢而返回 busy
@@ -178,3 +181,5 @@ v0.1.3 起先把控制 socket 改为进程级长连接；v0.1.5 继续完成最�
   只取最新可读消息
   不逐条补发，不记录 gap
 ```
+
+v0.1.4 继续补物理区域回收；v0.1.5 完成 perf 适配和验收。

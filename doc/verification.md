@@ -188,3 +188,15 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 4. 错误码：`PLX_ERR_BUSY = -11`，`PLX_ERR_AGAIN` 保留为 deprecated alias；
    发布路径不再返回 busy。
 5. perf 工具只验证构建；其逐条完整性语义待 v0.1.5 适配。
+
+## v0.1.3 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.3`，共享内存协议版本为 v4。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. 最新值测试：一次 poll 只收到最新的 `e`，第二次 poll 无消息。
+4. 引用计数/逻辑销毁：一个进程 init `ref.topic` 并保持连接时，
+   arena header `topic_count=1`；进程退出后连接关闭，daemon 逻辑销毁 topic，
+   `topic_count=0`。
+5. 进程级控制连接：同一上下文注册两个 topic 只使用一条控制连接。
+6. perf 工具只验证构建；其逐条完整性语义待 v0.1.5 适配。

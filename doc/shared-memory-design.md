@@ -1,8 +1,8 @@
-# Plexus daemon 全局共享内存方案（v0.1.2）
+# Plexus daemon 全局共享内存方案（v0.1.3）
 
 ## 1. 目标与边界
 
-v0.1.2 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
+v0.1.3 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 
 - daemon 创建全局 POSIX shm arena，并按页扩展；
 - 每个 topic 的写入区域由 daemon 分配，记录固定 `offset / region_size / capacity`；
@@ -12,7 +12,7 @@ v0.1.2 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 - 本分支只保留这一条共享内存数据面，没有编译期后端选择，`plx_topic_init` 是每个
   topic 使用前的必经步骤。
 
-v0.1.2 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
+v0.1.3 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
 
 ## 2. 进程与数据路径
 
@@ -25,7 +25,7 @@ procTX / procRX
        | 创建/扩展全局 arena，返回 offset + region_size + capacity
        |
        v
-全局 POSIX shm：/plx-<uid>-arena-v3
+全局 POSIX shm：/plx-<uid>-arena-v4
        |
        +-- 第 0 页：arena header
        +-- topic A：固定页范围，ring header + slots
@@ -68,7 +68,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 - `magic / version / header_size / page_size`：识别布局；
 - `mapped_size`：当前按页扩展后的文件大小；
-- `max_size`：v0.1.2 全局上限 1 GiB；
+- `max_size`：v0.1.3 全局上限 1 GiB；
 - `topic_count`：已经分配的固定 topic 数。
 
 第一个 topic 从第 1 页开始，后续区域连续、页对齐、不重叠。
@@ -93,24 +93,29 @@ capacity = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)
 
 控制面使用当前用户的 `AF_UNIX SOCK_SEQPACKET`：
 
-- socket：`/tmp/plx-<uid>-daemon-v3.sock`；
-- 单例锁：`/tmp/plx-<uid>-daemon-v3.lock`；
-- arena：`/plx-<uid>-arena-v3`。
+- socket：`/tmp/plx-<uid>-daemon-v4.sock`；
+- 单例锁：`/tmp/plx-<uid>-daemon-v4.lock`；
+- arena：`/plx-<uid>-arena-v4`。
 
-v3 的共享布局与 v2 不兼容，切换前必须停止旧客户端和 daemon，清理旧实例后使用同一版本重启。
+v4 的控制连接改为进程级长连接，与旧版“每 topic 一次连接”不兼容；切换前必须停止旧客户端和 daemon。
 
 请求包含 magic、版本、结构大小、操作码、完整 topic 和 `max_size`。响应包含状态、偏移、页对齐区域大小和容量。
+同一进程的一条控制连接可连续发送多个注册请求，topic 数与连接数无关。
 
 daemon 顺序执行：
 
 1. 校验协议、topic 终止与尾部零填充、最小布局和全局上限；
-2. 若 topic 已存在，检查 `max_size` 一致并直接返回原记录；
+2. 若 topic 已存在，检查 `max_size` 一致；同一会话只记录一次引用；
 3. 否则从 `arena_used` 分配页对齐区域；
 4. `ftruncate` 扩展全局文件并更新 daemon 自己的 mmap；
 5. 只初始化新 topic 的 ring 元数据，release 发布 `PLX_SHM_RING_READY`；
-6. 保存 topic 记录并返回响应。
+6. 保存 topic 记录、增加引用，并把记录编号加入该会话；
+7. 连接关闭或客户端退出时，释放该会话的全部 topic 引用；
+8. 引用归零时逻辑销毁 topic：移除哈希索引和记录，`arena header` 的 `topic_count` 递减；
+   物理区域回收留到后续版本。
 
-lib 收到响应后打开全局 arena，按返回偏移 mmap 一次并加入上下文 topic 缓存。后续发布只遍历该缓存，不再 `shm_open` 或 `mmap`。
+lib 在首次 topic_init 时建立控制连接并在上下文生命周期内复用；收到响应后打开全局 arena，
+按返回偏移 mmap 一次并加入上下文 topic 缓存。后续发布只遍历该缓存，不再 `shm_open` 或 `mmap`。
 
 ## 6. 并发与事件
 
@@ -150,16 +155,16 @@ FREE -> REGISTERING -> ACTIVE
 - 客户端不得 `shm_unlink` 全局 arena；
 - daemon 正常退出时关闭控制 socket、解除 arena 名称并释放锁；
 - daemon 重启视为新实例：清理旧名称并重新分配，不恢复旧 topic；
-- daemon 运行期间不回收单个 topic，因此不会发生区域复用 ABA；
+- topic 引用归零后只做逻辑销毁，不回收物理区域，因此不会发生区域复用 ABA；
 - 已映射客户端在 daemon 异常退出后可能暂时继续访问旧页，但这不是受支持的恢复语义。
 
-## 8. v0.1.2 限制
+## 8. v0.1.3 限制
 
 - 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
 - 每 topic 固定 16 个订阅槽；
-- topic 区域不回收、不缩容、不扩容；
+- 物理 topic 区域不回收、不缩容、不扩容；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
-- `flock` 是 v0.1.2 的全局协调锁，后续可按 topic 拆分；
+- `flock` 是 v0.1.3 的全局协调锁，后续可按 topic 拆分；
 - 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
 - 本轮只做条件唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
 - 性能优化尚无本机或 Action 压测证据，不能引用设计会话中的理论延迟作为本项目实测值；

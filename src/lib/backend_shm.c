@@ -54,6 +54,7 @@ struct plx_backend_sub_s {
 
 typedef struct plx_shm_state_s {
     int arena_fd;
+    int control_fd;
     plx_shm_topic_t *topics;
 } plx_shm_state_t;
 
@@ -160,34 +161,26 @@ out:
     return entry;
 }
 
-/* 通过 SOCK_SEQPACKET 控制面向 daemon 申请固定 topic 区域。 */
-static int plx_shm_request_topic(const char *topic, size_t max_size,
-                                 plxd_init_response_t *response)
+/* 建立进程级控制连接；已有连接时直接复用。 */
+static int plx_shm_control_connect(plx_shm_state_t *state)
 {
     struct sockaddr_un address;
     struct timeval timeout;
-    plxd_init_request_t request;
     char path[sizeof(address.sun_path)];
-    ssize_t io_size = 0;
     int fd = -1;
     int rv = 0;
     int result = PLX_OK;
 
+    if (state->control_fd >= 0) {
+        goto out;
+    }
     (void)memset(&address, 0, sizeof(address)); /* 返回值仅为目标地址。 */
     (void)memset(&timeout, 0, sizeof(timeout)); /* 返回值仅为目标地址。 */
-    (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
-    (void)memset(response, 0, sizeof(*response)); /* 返回值仅为目标地址。 */
     (void)memset(path, 0, sizeof(path)); /* 返回值仅为目标地址。 */
     result = plx_shm_format_name(path, sizeof(path), PLXD_SOCKET_PATH_FORMAT);
     if (result != PLX_OK) {
         goto out;
     }
-    request.magic = PLX_SHM_PROTOCOL_MAGIC;
-    request.version = PLX_SHM_PROTOCOL_VERSION;
-    request.request_size = sizeof(request);
-    request.operation = PLXD_OP_INIT_TOPIC;
-    request.max_size = max_size;
-    (void)memcpy(request.topic, topic, strlen(topic) + 1u); /* 返回值仅为目标地址。 */
     fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         result = PLX_ERR_IO;
@@ -213,15 +206,60 @@ static int plx_shm_request_topic(const char *topic, size_t max_size,
         result = PLX_ERR_IO;
         goto close_fail;
     }
+    state->control_fd = fd;
+    fd = -1;
+    goto out;
+
+close_fail:
+    rv = close(fd);
+    (void)rv; /* 保留原始连接错误。 */
+out:
+    return result;
+}
+
+/* 关闭控制连接；daemon 据此释放本进程注册的全部 topic。 */
+static void plx_shm_control_close(plx_shm_state_t *state)
+{
+    int rv = 0;
+
+    if (state->control_fd >= 0) {
+        do {
+            rv = close(state->control_fd);
+        } while (rv < 0 && errno == EINTR);
+        state->control_fd = -1;
+    }
+}
+
+/* 通过进程级 SOCK_SEQPACKET 控制连接申请固定 topic 区域。 */
+static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
+                                 size_t max_size,
+                                 plxd_init_response_t *response)
+{
+    plxd_init_request_t request;
+    ssize_t io_size = 0;
+    int result = PLX_OK;
+
+    (void)memset(&request, 0, sizeof(request)); /* 返回值仅为目标地址。 */
+    (void)memset(response, 0, sizeof(*response)); /* 返回值仅为目标地址。 */
+    request.magic = PLX_SHM_PROTOCOL_MAGIC;
+    request.version = PLX_SHM_PROTOCOL_VERSION;
+    request.request_size = sizeof(request);
+    request.operation = PLXD_OP_INIT_TOPIC;
+    request.max_size = max_size;
+    (void)memcpy(request.topic, topic, strlen(topic) + 1u); /* 返回值仅为目标地址。 */
+    result = plx_shm_control_connect(state);
+    if (result != PLX_OK) {
+        goto out;
+    }
     do {
-        io_size = send(fd, &request, sizeof(request), MSG_NOSIGNAL);
+        io_size = send(state->control_fd, &request, sizeof(request), MSG_NOSIGNAL);
     } while (io_size < 0 && errno == EINTR);
     if (io_size != (ssize_t)sizeof(request)) {
         result = PLX_ERR_IO;
         goto close_fail;
     }
     do {
-        io_size = recv(fd, response, sizeof(*response), MSG_TRUNC);
+        io_size = recv(state->control_fd, response, sizeof(*response), MSG_TRUNC);
     } while (io_size < 0 && errno == EINTR);
     if (io_size != (ssize_t)sizeof(*response) ||
         response->magic != PLX_SHM_PROTOCOL_MAGIC ||
@@ -231,12 +269,10 @@ static int plx_shm_request_topic(const char *topic, size_t max_size,
         goto close_fail;
     }
     result = response->status;
+    goto out;
 
 close_fail:
-    rv = close(fd);
-    if (rv < 0 && result == PLX_OK) {
-        result = PLX_ERR_IO;
-    }
+    plx_shm_control_close(state);
 out:
     return result;
 }
@@ -260,7 +296,7 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     (void)memset(&response, 0, sizeof(response)); /* 返回值仅为目标地址。 */
     (void)memset(&info, 0, sizeof(info)); /* 返回值仅为目标地址。 */
     (void)memset(arena_name, 0, sizeof(arena_name)); /* 返回值仅为目标地址。 */
-    result = plx_shm_request_topic(topic, max_size, &response);
+    result = plx_shm_request_topic(state, topic, max_size, &response);
     if (result != PLX_OK) {
         goto out;
     }
@@ -493,6 +529,7 @@ int plx_backend_init(plx_ctx_t *plx)
         goto out;
     }
     state->arena_fd = -1;
+    state->control_fd = -1;
     plx->backend_state = state;
 
 out:
@@ -524,6 +561,7 @@ void plx_backend_destroy(plx_ctx_t *plx)
         entry = next;
     }
     state->topics = NULL;
+    plx_shm_control_close(state);
     if (state->arena_fd >= 0) {
         rv = close(state->arena_fd);
         (void)rv; /* close 无错误返回通道。 */

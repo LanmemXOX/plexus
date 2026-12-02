@@ -426,7 +426,7 @@ cleanup_stale()
     pkill -x perfTX 2>/dev/null || true
     pkill -x plexusd 2>/dev/null || true
     rm -f /dev/shm/plx-* 2>/dev/null || true
-    rm -f /tmp/plx-*-daemon-v3.sock /tmp/plx-*-daemon-v3.lock 2>/dev/null || true
+    rm -f /tmp/plx-*-daemon-v4.sock /tmp/plx-*-daemon-v4.lock 2>/dev/null || true
 }
 
 trap 'cleanup' EXIT

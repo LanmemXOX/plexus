@@ -5,6 +5,7 @@
  * 历史：
  *   2026-11-16 改为只受 arena 大小约束，不再限制全局 topic 数量。
  *   2026-11-24 v3 拆分热点 cache line，按等待状态唤醒并只保存 payload。
+ *   2026-12-03 v4 控制面改为进程级长连接，引入 topic 引用计数。
  *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
@@ -17,7 +18,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 3u
+#define PLX_SHM_PROTOCOL_VERSION 4u
 #define PLX_SHM_MAX_SUBSCRIBERS 16u
 #define PLX_SHM_MIN_SLOTS 2u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
@@ -25,9 +26,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v3"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v3.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v3.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v4"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v4.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v4.lock"
 
 /* 全局 arena 保留第一页作为头，topic 区域从后续页边界开始。 */
 typedef struct plxd_arena_header_s {

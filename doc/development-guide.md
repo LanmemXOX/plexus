@@ -1,8 +1,8 @@
-# Plexus v0.1.2 开发指南
+# Plexus v0.1.3 开发指南
 
 ## 1. 当前目标
 
-v0.1.2 只有一条本机数据面：
+v0.1.3 只有一条本机数据面：
 
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
@@ -38,7 +38,8 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 - 创建并按页扩展 POSIX shm；
 - 保存每个 topic 的固定偏移、区域大小、原始 `max_size` 和容量；
 - 初始化新 ring 元数据；
-- 通过 SEQPACKET 控制 socket 返回分配结果。
+- 通过 SEQPACKET 控制 socket 处理进程级长连接；
+- 维护 topic 引用计数，连接关闭时释放引用并在归零后逻辑销毁记录。
 
 daemon 不读取或转发业务 payload。
 
@@ -104,7 +105,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v3.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v4.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
@@ -117,7 +118,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.2 的本机共享 ring。
+先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.3 的本机共享 ring。
 
 后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
 

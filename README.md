@@ -1,6 +1,6 @@
 # Plexus
 
-Linux 本机发布/订阅中间件，当前版本 **v0.1.2**。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.1.3**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
@@ -9,6 +9,13 @@ Linux 本机发布/订阅中间件，当前版本 **v0.1.2**。公共 API 与 de
 - 后端实现位于 `src/lib/backend_shm.c`，文件名与实现一致，不再保留历史名称。
 
 ## 版本状态
+
+v0.1.3 在 v0.1.2 基础上完成：
+
+- 控制面改为进程级长连接，一条连接注册任意数量 topic；
+- daemon 维护 topic 引用计数，连接关闭时释放该进程引用；
+- 引用归零后逻辑销毁 topic 记录，物理区域回收留到 v0.1.4；
+- 共享内存协议版本提升到 v4。
 
 v0.1.2 在 v0.1.1 基础上完成：
 
@@ -29,9 +36,9 @@ v0.1.0 的初版目标保持有效：
 - 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
 - 公共 API、双进程 demo 和 perf 压测工具可用；topic 扩容验收点已整理为 CI 清单；
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
-- 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.2。
+- 共享内存协议版本为 v4，库版本与本文档统一标记为 v0.1.3。
 
-v0.1.2 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
+v0.1.3 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
 后续 v0.1.5 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
 当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
@@ -81,7 +88,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.1.2   # 版本化库文件
+build/lib/libplexus.so.0.1.3   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -132,13 +139,13 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## v0.1.2 已知限制
+## v0.1.3 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
 - 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
 - 未初始化 topic 的发布/订阅返回 `PLX_ERR_NOTFOUND`；
 - 发布不因慢订阅者阻塞；订阅者只取最新可读值，中间消息可能被覆盖；
-- 不做单 topic 区域回收、daemon 崩溃恢复或跨节点传输；
+- 不做物理 topic 区域回收、daemon 崩溃恢复或跨节点传输；
 - 回调在 `plx_poll` 调用线程同步执行，禁止回调内 close、unsubscribe 和递归 poll。
 
 详见 [共享内存设计](doc/shared-memory-design.md)、[API 使用说明](doc/api-usage.md) 和 [已知限制](doc/known-limitations.md)。
@@ -153,6 +160,8 @@ v0.1.1 开发验证（2026-12-03）覆盖：严格 Debug 构建、双 topic demo
 单上下文多订阅/按 ID 退订临时测试、perf 构建与冒烟。
 v0.1.2 开发验证（2026-12-03）覆盖：严格 Debug 构建、双 topic demo、
 最新值只取最后一条、错误码改名；perf 工具只验证构建，完整性适配待 v0.1.5。
+v0.1.3 开发验证（2026-12-03）覆盖：进程级控制连接、topic 引用计数、
+关闭后逻辑销毁（topic_count 1→0）；demo 和最新值测试保持通过。
 原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 
