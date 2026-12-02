@@ -119,4 +119,6 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.0 的本机共享 ring。
 
+后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
+
 当前已知限制见 [known-limitations.md](known-limitations.md)，完整布局见 [shared-memory-design.md](shared-memory-design.md)。

@@ -18,6 +18,8 @@ v0.1.0 已完成初版预期目标：
 - 共享内存协议版本为 v3，库版本与本文档统一标记为 v0.1.0。
 
 v0.1.0 仍是单机版本，不包含 daemon 崩溃恢复、topic 区域回收、跨节点传输和恶意客户端防护。
+后续 v0.1.5 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
+当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
 ## 语言与编码规范
 
@@ -40,7 +42,7 @@ Plexus/
 │   └── procRX/           初始化同一 topic、订阅并校验
 ├── script/               双进程 + daemon 演示脚本
 ├── perf/                 多 topic / 多进程组压测工具
-└── doc/                  设计、API、验证记录、CI 清单和已知限制
+└── doc/                  设计、API、验证记录、CI 清单、功能规划、运行时流程和已知限制
 ```
 
 ## 公共接口
