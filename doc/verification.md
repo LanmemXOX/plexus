@@ -200,3 +200,14 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
    `topic_count=0`。
 5. 进程级控制连接：同一上下文注册两个 topic 只使用一条控制连接。
 6. perf 工具只验证构建；其逐条完整性语义待 v0.1.5 适配。
+
+## v0.1.4 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.4`。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. 区域复用：先创建 64 KiB 的 `reuse.a`，arena header
+   `topics=1 mapped=69632`；销毁后创建同大小 `reuse.b`，
+   仍为 `topics=1 mapped=69632`，说明区域被复用而不是继续扩展。
+4. 最新值测试和 topic 引用计数测试保持通过。
+5. perf 工具只验证构建；其逐条完整性语义待 v0.1.5 适配。

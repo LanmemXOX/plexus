@@ -6,6 +6,8 @@
  *   2026-11-13 实现按页分配、topic_init 控制协议和 ring 初始化。
  *   2026-11-16 移除全局 topic 数量上限，改为动态记录与哈希索引。
  *   2026-11-26 复用库内 topic 哈希，统一信号和资源名辅助函数并规范返回值判断。
+ *   2026-12-03 v4 控制面改为多持久连接，引入 topic 引用计数和逻辑销毁。
+ *   2026-12-03 v0.1.4 增加空闲区域链表，逻辑销毁后物理复用 topic 区域。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -32,6 +34,12 @@
 #define PLXD_MAX_CLIENTS 64u
 #define PLXD_MAX_CLIENT_TOPICS 1024u
 #define PLXD_INDEX_TOMBSTONE SIZE_MAX
+
+typedef struct plxd_free_block_s {
+    uint64_t offset;
+    uint64_t size;
+    struct plxd_free_block_s *next;
+} plxd_free_block_t;
 
 typedef struct plxd_topic_record_s {
     char topic[PLX_MAX_TOPIC + 1u];
@@ -66,6 +74,7 @@ typedef struct plxd_state_s {
     size_t *topic_index;
     size_t topic_index_capacity;
     size_t topic_index_tombstones;
+    plxd_free_block_t *free_blocks;
     plxd_client_t clients[PLXD_MAX_CLIENTS];
     char arena_name[64];
     char socket_path[PLXD_PATH_SIZE];
@@ -372,11 +381,66 @@ out:
     return result;
 }
 
-/* 逻辑销毁 topic：移除索引和记录，不回收物理区域。 */
+/* 按 offset 顺序插入空闲块并合并相邻块。 */
+static void plxd_free_list_insert(plxd_state_t *state, plxd_free_block_t *block)
+{
+    plxd_free_block_t *previous = NULL;
+    plxd_free_block_t *current = state->free_blocks;
+
+    while (current != NULL && current->offset < block->offset) {
+        previous = current;
+        current = current->next;
+    }
+    block->next = current;
+    if (previous == NULL) {
+        state->free_blocks = block;
+    } else {
+        previous->next = block;
+    }
+    if (current != NULL && block->offset + block->size == current->offset) {
+        block->size += current->size;
+        block->next = current->next;
+        free(current);
+        current = NULL;
+    }
+    if (previous != NULL &&
+        previous->offset + previous->size == block->offset) {
+        previous->size += block->size;
+        previous->next = block->next;
+        free(block);
+    }
+}
+
+/* 把一个 topic 区域加入空闲链表。 */
+static int plxd_free_region(plxd_state_t *state, uint64_t offset, uint64_t size)
+{
+    plxd_free_block_t *block = NULL;
+    int result = PLX_OK;
+
+    if (size == 0u) {
+        goto out;
+    }
+    block = calloc(1u, sizeof(*block));
+    if (block == NULL) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    block->offset = offset;
+    block->size = size;
+    plxd_free_list_insert(state, block);
+    block = NULL;
+
+out:
+    free(block);
+    return result;
+}
+
+/* 逻辑销毁 topic：移除索引和记录，并把区域加入空闲链表。 */
 static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
 {
     plxd_topic_record_t *record = NULL;
     uint64_t hash = 0u;
+    int result = PLX_OK;
 
     if (record_index >= state->topic_count) {
         goto out;
@@ -392,6 +456,10 @@ static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
     record->topic[0] = '\0';
     if (state->active_topic_count > 0u) {
         state->active_topic_count--;
+    }
+    result = plxd_free_region(state, record->offset, record->region_size);
+    if (result != PLX_OK) {
+        (void)fprintf(stderr, "plexusd: failed to track freed topic region\n");
     }
     state->mapping->topic_count = (uint64_t)state->active_topic_count;
 
@@ -512,6 +580,55 @@ out:
     return result;
 }
 
+/* 从空闲链表或 arena 尾部分配一个页对齐 topic 区域。 */
+static int plxd_alloc_region(plxd_state_t *state, uint64_t size,
+                             uint64_t *offset)
+{
+    plxd_free_block_t **link = &state->free_blocks;
+    plxd_free_block_t **best = NULL;
+    plxd_free_block_t *block = NULL;
+    uint64_t end = 0u;
+    int result = PLX_OK;
+
+    while (*link != NULL) {
+        if ((*link)->size >= size &&
+            (best == NULL || (*link)->size < (*best)->size)) {
+            best = link;
+        }
+        link = &(*link)->next;
+    }
+    if (best != NULL) {
+        block = *best;
+        *offset = block->offset;
+        if (block->size == size) {
+            *best = block->next;
+            free(block);
+        } else {
+            block->offset += size;
+            block->size -= size;
+        }
+        goto out;
+    }
+    if (state->arena_used > UINT64_MAX - size) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    end = state->arena_used + size;
+    if (end > PLXD_MAX_ARENA_BYTES) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    result = plxd_extend_arena(state, end);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    *offset = state->arena_used;
+    state->arena_used = end;
+
+out:
+    return result;
+}
+
 /* 在新分配区域初始化 ring 元数据，不接触既有 topic。 */
 static void plxd_initialize_ring(plxd_state_t *state,
                                  const plxd_topic_record_t *record)
@@ -558,7 +675,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     const void *nul = NULL;
     uint64_t region_size = 0u;
     uint64_t capacity = 0u;
-    uint64_t end = 0u;
+    uint64_t offset = 0u;
     uint64_t hash = 0u;
     size_t topic_len = 0u;
     size_t record_index = 0u;
@@ -626,16 +743,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     if (result != PLX_OK) {
         goto out;
     }
-    if (state->arena_used > UINT64_MAX - region_size) {
-        result = PLX_ERR_NOMEM;
-        goto out;
-    }
-    end = state->arena_used + region_size;
-    if (end > PLXD_MAX_ARENA_BYTES) {
-        result = PLX_ERR_NOMEM;
-        goto out;
-    }
-    result = plxd_extend_arena(state, end);
+    result = plxd_alloc_region(state, region_size, &offset);
     if (result != PLX_OK) {
         goto out;
     }
@@ -644,7 +752,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     (void)memset(record, 0, sizeof(*record)); /* 返回值仅为目标地址。 */
     (void)memcpy(record->topic, request->topic, topic_len + 1u); /* 返回值仅为目标地址。 */
     record->requested_size = request->max_size;
-    record->offset = state->arena_used;
+    record->offset = offset;
     record->region_size = region_size;
     record->capacity = capacity;
     record->refcount = 1u;
@@ -653,7 +761,6 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     plxd_topic_index_insert(state, record_index, hash);
     state->topic_count++;
     state->active_topic_count++;
-    state->arena_used = end;
     state->mapping->topic_count = (uint64_t)state->active_topic_count;
     result = plxd_client_add_topic(client, record_index);
     if (result != PLX_OK) {
@@ -1026,5 +1133,10 @@ out:
     state.topics = NULL;
     free(state.topic_index);
     state.topic_index = NULL;
+    while (state.free_blocks != NULL) {
+        plxd_free_block_t *block = state.free_blocks;
+        state.free_blocks = block->next;
+        free(block);
+    }
     return result;
 }
