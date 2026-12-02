@@ -39,9 +39,9 @@
 `demo/procTX` 和 `demo/procRX`，也不修改根 `Makefile`。库只有共享内存后端，
 因此压测必须先运行 `plexusd`，脚本会自动完成 daemon 的启动和清理。
 
-> **v0.1.2 语义变化**：当前库已改为最新值发布/订阅，发布路径不再返回
-> `PLX_ERR_BUSY`，订阅者可能跳过中间消息。perf 工具仍按旧的背压/逐条模型
-> 使用，等待 v0.1.5 适配；当前 perf 指标不能作为最新值语义的完整性验收。
+> **最新值语义**：v0.1.2 起发布路径不再返回 `PLX_ERR_BUSY`，订阅者可能跳过
+> 中间消息。v0.1.5 起 perf 工具已适配：`loss` / `gaps` 只表示被覆盖的中间消息，
+> 不作为失败条件；完整性只要求 END 和无畸形帧，一致性只要求无重复投递。
 
 ## 目录结构
 
@@ -69,21 +69,16 @@ perf/
 
 ## 多 topic 的实现方式
 
-库的 `struct plx_ctx_s`（`src/lib/internal.h`）当前支持一个上下文多个订阅，
-但 perf 工具仍保留“每 topic 一个 `plx_ctx_t`”的实现，等待 v0.1.5 后续适配：
+v0.1.5 起 perf 工具已适配单上下文：
 
-- `perfTX`：`--topics a,b,c` 时打开 3 个上下文，每个上下文持有自己的 topic、
-  自己的序号 `seq` 和自己的下一发送时刻，按“最早到期优先”合并调度，因此各
-  topic 的实际速率互相独立，不会因为某个 topic 掉队而拖累其它 topic。
-- `perfRX`：同样每 topic 一个上下文、一个订阅、一个回调 `user_data`，
-  每个 topic 有独立的序列统计；单进程 topic 数 ≤16 时保留逐 topic 延迟直方图，
-  >16 时改用进程级共享直方图以限制内存。主循环对每个上下文调用一次
-  `plx_poll(ctx, 0)`，因此单进程可同时接收全部 topic。
-- 后续适配方向：把多 topic 合并到单上下文多订阅，减少上下文和重复映射；
-  该改动需要同步调整 perfTX 的调度和 perfRX 的回调分派。
-- 代价是每个 topic 一个固定 ring 映射和一个上下文。每进程 topic 数由
-  `PERF_TOPICS_MAX`（1024）约束，进程组数由脚本的 `--groups`（32）约束；
-  全局 topic 数只受 1 GiB arena 和系统内存约束
+- `perfTX`：`--topics a,b,c` 只打开一个 `plx_ctx_t`，所有 topic 共享同一条
+  控制连接；每个 topic 仍保留自己的序号 `seq` 和下一发送时刻，按“最早到期优先”
+  合并调度。
+- `perfRX`：只打开一个上下文，用多次 `plx_subscribe` 注册全部 topic；
+  `plx_poll(ctx, 0)` 一次分派所有订阅。单进程 topic 数 ≤16 时保留逐 topic
+  延迟直方图，>16 时改用进程级共享直方图以限制内存。
+- 每进程 topic 数由 `PERF_TOPICS_MAX`（1024）约束，进程组数由脚本的
+  `--groups`（32）约束；全局 topic 数只受 1 GiB arena 和系统内存约束
   （见「shared memory 的 topic 数量与内存」）。真正卡住吞吐的是
   "每进程 topic 数"：单进程 topic 越多，调度开销越大。
 
@@ -129,7 +124,7 @@ ring 头 `sizeof(plx_shm_ring_t)` = 4288 B、每个槽 `sizeof(plx_shm_slot_t)` 
 **槽位与速率的匹配（历史背压模型）**：v0.1.1 及以前，最小区域（12512 B，2 个槽）
 在多写者或多订阅者并发时会在瞬时突发下打满，`plx_pub` 返回 `PLX_ERR_AGAIN`
 （现名 `PLX_ERR_BUSY`）。v0.1.2 起发布路径不再返回该错误，订阅者只取最新值，
-因此下面的 `pub_errors` / `gaps` 结论只对旧背压实现有效，perf 工具等待 v0.1.5 适配。
+因此 v0.1.5 起 `pub_errors` 预期为 0，`loss` / `gaps` 只作覆盖统计，不再作为失败条件。
 
 `run_topology.sh` 因此在未显式给 `--topic-size` 时按拓扑自动放大：
 `subscribers>=2` 或 `writers>=2` 用 `1048576`（253 槽），
@@ -380,8 +375,9 @@ perf/script/run_topology.sh --cpus 0,1 \
    若给了 `--csv` 则每轮追加一行 16 列的机器可读记录。
 
 校验规则：每个进程组要求 TX `pub_errors=0`、`end_sent=1`、RX `done=1`、
-`valid=1`、`seq_gaps=0`、`malformed=0`，且 TX/RX 包数相等；任一进程组不满足
-则立即以非 0 退出并保留该轮日志。全部轮次成功时删除临时日志。
+`valid=1`、`malformed=0`；`loss` / `seq_gaps` 只表示最新值模型下被覆盖的中间
+消息，不作为失败条件。任一进程组不满足上述条件则立即以非 0 退出并保留该轮日志。
+全部轮次成功时删除临时日志。
 
 脚本头部使用 `set -u -e -o pipefail`：任何未定义变量、未捕获的失败命令或
 管道中段失败都会让脚本立即以非 0 退出，而不是带着错误继续跑下一轮。
@@ -409,9 +405,9 @@ perf/script/run_topology.sh --cpus 0,1 \
 5. 收集每个写者、每个订阅者的输出，按写者求和得到发布流 pps，按订阅者给出
    pps 与 p99 的 min/median/max，CPU 汇总所有进程并折算成单核百分比；
 6. 校验分两条独立结论打印，不再合成一句 `validation failed`：
-   `completeness`（完整性）= 每个订阅者去重后包数等于 `tx_total`、`malformed=0`、
-   `done=1`；`consistency`（一致性）= `seq_gaps=0` 且 `duplicates=0`。
-   共享 ring 单次写入不应出现重复或漏收，**任意一类失败都让脚本非 0 退出**。
+   `completeness`（完整性）= 收到 END、`malformed=0`、`done=1`；
+   `consistency`（一致性）= `duplicates=0`。`seq_gaps` 和 `loss` 是最新值模型下
+   允许的覆盖现象，只作统计，不作为失败条件。**任意一类失败都让脚本非 0 退出**。
    写者的 `pub_errors` 单独打印为 `WARN` 并计入 `pub_errors_total`；`--keep-logs`
    可强制保留日志；
 7. 给了 `--csv` 时按 24 列写每个写者一行、每个订阅者一行（含
@@ -544,7 +540,8 @@ mount -o remount,size=1G /dev/shm
 
 下表为 16 vCPU 容器的实测峰值；PSS 取所有 `plexusd`/`perfTX`/`perfRX`
 `/proc/<pid>/smaps_rollup` 之和，arena 为 `/dev/shm` 逻辑文件大小。全部场景
-`loss=0`、`seq_gaps=0`、`malformed=0`，每进程 topic 数不超过 1024。
+`malformed=0`，每进程 topic 数不超过 1024。下表是历史背压模型的容量实测；
+最新值模型下 `loss` / `seq_gaps` 不再作为判据。
 
 | 总 topic | 组 × 每进程 | topic-size | payload | 峰值 PSS | arena | 结果 |
 | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -615,13 +612,12 @@ mount -o remount,size=1G /dev/shm
   传输不在本工具范围。
 - 共享内存的 topic 区域由 daemon 固定分配，全局 topic 数不受限，只受 1 GiB
   arena 与系统内存约束；单 topic 的 `--topic-size` 范围是
-  布局下限..1 GiB（v3 为 12512..1073741824，可用
+  布局下限..1 GiB（v4 为 12512..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
-- perf 当前仍按“每 topic 一个上下文”实现，最多
-  `PERF_TOPICS_MAX`（1024）个 topic / 进程；后续会适配单上下文多订阅。多进程组由脚本并发启动多个进程完成，
-  最多 `--groups 32` 组（即 32 个 TX + 32 个 RX 进程同时收发）。
-- 每个上下文有独立的 ring 映射和进程状态开销，不需要按 topic 增加 socket fd。
+- perf 使用单进程单上下文；最多 `PERF_TOPICS_MAX`（1024）个 topic / 进程。
+  多进程组由脚本并发启动多个进程完成，最多 `--groups 32` 组。
+- 每个进程只有一条控制连接；topic 数不增加 socket fd。
 - 单进程 topic 数越多，每进程可达 pps 越低；追求总吞吐时应增加进程组，
   而不是增加每进程 topic 数。
 - 多 topic 时 RX 以无阻塞轮询处理所有上下文，会占用一个核；这是为了多上下文

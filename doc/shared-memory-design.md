@@ -1,8 +1,8 @@
-# Plexus daemon 全局共享内存方案（v0.1.4）
+# Plexus daemon 全局共享内存方案（v0.1.5）
 
 ## 1. 目标与边界
 
-v0.1.4 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
+v0.1.5 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 
 - daemon 创建全局 POSIX shm arena，并按页扩展；
 - 每个 topic 的写入区域由 daemon 分配，记录固定 `offset / region_size / capacity`；
@@ -12,7 +12,7 @@ v0.1.4 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 - 本分支只保留这一条共享内存数据面，没有编译期后端选择，`plx_topic_init` 是每个
   topic 使用前的必经步骤。
 
-v0.1.4 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
+v0.1.5 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
 
 ## 2. 进程与数据路径
 
@@ -68,7 +68,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 - `magic / version / header_size / page_size`：识别布局；
 - `mapped_size`：当前按页扩展后的文件大小；
-- `max_size`：v0.1.4 全局上限 1 GiB；
+- `max_size`：v0.1.5 全局上限 1 GiB；
 - `topic_count`：已经分配的固定 topic 数。
 
 第一个 topic 从第 1 页开始，后续区域连续、页对齐、不重叠。
@@ -158,13 +158,13 @@ FREE -> REGISTERING -> ACTIVE
 - topic 引用归零后区域进入空闲链表并可复用；当前没有代际标识，复用边界依赖引用计数和正常关闭；
 - 已映射客户端在 daemon 异常退出后可能暂时继续访问旧页，但这不是受支持的恢复语义。
 
-## 8. v0.1.4 限制
+## 8. v0.1.5 限制
 
 - 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
 - 每 topic 固定 16 个订阅槽；
 - 空闲区域只复用，不主动缩容、不整理碎片；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
-- `flock` 是 v0.1.4 的全局协调锁，后续可按 topic 拆分；
+- `flock` 是 v0.1.5 的全局协调锁，后续可按 topic 拆分；
 - 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
 - 本轮只做条件唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
 - 性能优化尚无本机或 Action 压测证据，不能引用设计会话中的理论延迟作为本项目实测值；

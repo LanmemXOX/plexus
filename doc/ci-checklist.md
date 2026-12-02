@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.1.4
+适用版本：v0.1.5
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -55,7 +55,7 @@
 - **通过标准**：
   - 退出码为 0；
   - 无 warning；
-  - 存在 `build/lib/libplexus.so.0.1.4`、`libplexus.so.0`、`libplexus.so`；
+  - 存在 `build/lib/libplexus.so.0.1.5`、`libplexus.so.0`、`libplexus.so`；
   - 存在 `build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX`。
 
 ### CI-DEMO-01：基础收发 demo
@@ -128,8 +128,8 @@
 
 ### CI-PERF-01：perf 冒烟
 
-> v0.1.2 起库改为最新值发布/订阅，perf 工具尚未适配逐条接收语义。
-> 当前 CI 只验证 perf 构建；完整 `run_perf.sh` / `run_topology.sh` 门槛待 v0.1.5 适配后恢复。
+> v0.1.5 起 perf 工具已适配最新值语义：`loss` / `gaps` 表示被覆盖的中间消息，
+> 不作为失败条件；完整性只要求 END、无畸形帧，一致性只要求无重复投递。
 
 - **目的**：确认压测工具仍可构建并完成基本端到端收发。
 - **建议命令**：
@@ -147,8 +147,9 @@
 
 - **通过标准**：
   - 两条脚本均退出码为 0；
-  - `loss=0`、`tx_pub_errors=0`、`seq_gaps=0`、`malformed=0`；
-  - topology 用例 `completeness: pass`、`consistency: pass`。
+  - `tx_pub_errors=0`、`malformed=0`；
+  - `loss` / `seq_gaps` 只作覆盖统计，不作为失败条件；
+  - topology 用例 `completeness: pass`、`consistency: pass`（END 正常、无畸形、无重复）。
 
 ## 4. perf 不能替代功能回归
 

@@ -12,6 +12,7 @@
  *   2026-12-03 发布 v0.1.2：最新值发布/订阅，PLX_ERR_AGAIN 改名为 PLX_ERR_BUSY。
  *   2026-12-03 发布 v0.1.3：进程级控制连接、topic 引用计数与逻辑销毁。
  *   2026-12-03 发布 v0.1.4：空闲区域复用，物理回收 topic 区域。
+ *   2026-12-03 发布 v0.1.5：perf 适配单上下文与最新值语义。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -27,8 +28,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 4u
-#define PLX_VERSION_STRING "0.1.4"
+#define PLX_VERSION_PATCH 5u
+#define PLX_VERSION_STRING "0.1.5"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u

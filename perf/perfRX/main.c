@@ -13,6 +13,7 @@
  *              新增 --rx-idle-mode（默认 block）；补充 CPU 时间输出。
  *   2026-11-25 拓扑扩展：按 writer_id 分桶维护序列，收齐 writers 个结束帧才退出；
  *              新增 --cpu 绑定、启动栅栏与 topic_slots 输出。
+ *   2026-12-03 v0.1.5 改为单上下文多订阅；最新值模型下任一 END 即结束。
  */
 
 #include "perf_common.h"
@@ -31,13 +32,10 @@
 #define PERF_LATENCY_BUCKETS 100001u
 /* 单进程 topic 数超过该值时，所有 topic 共享一个进程级延迟直方图，限制常驻内存。 */
 #define PERF_TOPIC_HISTOGRAM_MAX 16u
-/* plx_subscribe 返回唯一订阅 ID；perf 当前仍每上下文一个订阅，首个 ID 为 1。 */
-#define PERF_SUBSCRIBE_OK 1
-#define PERF_SUBSCRIPTION_ID 1
 
-/* 单个 topic 的接收状态：上下文、延迟直方图与序列统计。 */
+/* 单个 topic 的接收状态：订阅 ID、延迟直方图与序列统计。 */
 typedef struct perf_rx_topic_s {
-    plx_ctx_t *plx;
+    plx_sub_id_t sub_id;
     const char *name;
     uint64_t *latency_buckets;
     bool shared_histogram;
@@ -127,9 +125,8 @@ static void perf_rx_callback(plx_msg_t *msg, void *user_data)
             state->writer_done[writer] = true;
             state->done_writers++;
         }
-        if (state->done_writers >= state->writers) {
-            state->done = true;
-        }
+        /* 最新值模型下多写者的 END 帧可能互相覆盖；收到任一 END 即结束本轮。 */
+        state->done = true;
         goto out;
     }
     if (header.flags != PERF_FLAG_DATA) {
@@ -326,8 +323,8 @@ out:
  * 功能：perfRX 入口，等待数据帧和结束帧并输出延迟、吞吐与序列统计。
  * 入参 argc：命令行参数个数；argv：命令行参数数组。
  * 返回值：0 表示收到结束帧且数据有效；1 表示参数、等待或接收失败。
- * 备注：--rate 仅用于配置展示；--topics 的每个 topic 当前仍各用一个 plx 上下文，
- *       v0.1.5 后续会适配为单上下文多订阅。
+ * 备注：--rate 仅用于配置展示；--topics 的所有 topic 共享一个 plx 上下文，
+ *       通过多次 plx_subscribe 注册，plx_poll 一次分派全部订阅。
  */
 int main(int argc, char **argv)
 {
@@ -359,7 +356,6 @@ int main(int argc, char **argv)
     uint32_t bucket = 0u;
     uint32_t handled = 0u;
     uint32_t idle_passes = 0u;
-    uint32_t block_index = 0u;
     int block_target = PERF_IDLE_BLOCK_MS;
     uint64_t remaining_ms = 0ull;
     uint64_t cpu_start_us = 0ull;
@@ -368,6 +364,7 @@ int main(int argc, char **argv)
     uint64_t page_size = 0ull;
     uint32_t topic_slots = 0u;
     double cpu_pct = 0.0;
+    plx_ctx_t *plx = NULL;
     int parse_status = PERF_OK;
     int subscribe_status = PLX_OK;
     int init_status = PLX_OK;
@@ -414,6 +411,12 @@ int main(int argc, char **argv)
         }
     }
     (void)memset(topics, 0, sizeof(topics)); /* 返回值仅为目标指针，无需检查 */
+    plx = plx_open(NULL);
+    if (plx == NULL) {
+        (void)fprintf(stderr, "perfRX: plx_open failed\n");
+        result = 1;
+        goto mem_fail;
+    }
     aggregate = (uint64_t *)calloc((size_t)PERF_LATENCY_BUCKETS,
                                    sizeof(uint64_t));
     if (aggregate == NULL) {
@@ -428,18 +431,8 @@ int main(int argc, char **argv)
         topics[index].min_latency_ns = UINT64_MAX;
         /* 每个 topic 都期望收到 writers 个发布者的结束帧。 */
         topics[index].writers = args.writers;
-        /* 先把本槽纳入清理范围：plx_open 失败时该槽的 plx 仍为 NULL，清理
-         * 循环会跳过它；成功时则保证后续任一步失败都不会漏掉这个上下文。 */
         prepared = index + 1u;
-        topics[index].plx = plx_open(NULL);
-        if (topics[index].plx == NULL) {
-            (void)fprintf(stderr, "perfRX: plx_open failed for topic %s\n",
-                          topics[index].name);
-            /* 错误输出失败不改变退出状态 */
-            failed = true;
-            goto subscribe_fail;
-        }
-        init_status = plx_topic_init(topics[index].plx, topics[index].name,
+        init_status = plx_topic_init(plx, topics[index].name,
                                      (size_t)args.topic_size);
         if (init_status != PLX_OK) {
             (void)fprintf(stderr,
@@ -467,16 +460,16 @@ int main(int argc, char **argv)
             buckets = NULL;
         }
 
-        subscribe_status = plx_subscribe(topics[index].plx,
-                                         topics[index].name,
+        subscribe_status = plx_subscribe(plx, topics[index].name,
                                          perf_rx_callback, &topics[index]);
-        if (subscribe_status != PERF_SUBSCRIBE_OK) {
+        if (subscribe_status <= 0) {
             (void)fprintf(stderr, "perfRX: plx_subscribe failed for %s: %d\n",
                           topics[index].name, subscribe_status);
             /* 错误输出失败不改变退出状态 */
             failed = true;
             goto subscribe_fail;
         }
+        topics[index].sub_id = subscribe_status;
         topics[index].subscribed = true;
     }
 
@@ -536,18 +529,17 @@ int main(int argc, char **argv)
     while (failed == false) {
         done_count = 0u;
         handled = 0u;
+        poll_status = plx_poll(plx, 0);
+        if (poll_status < 0) {
+            (void)fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
+            /* 错误输出失败不改变退出状态 */
+            failed = true;
+            break;
+        }
+        if (poll_status > 0) {
+            handled++;
+        }
         for (index = 0u; index < args.topic_count; index++) {
-            poll_status = plx_poll(topics[index].plx, 0);
-            if (poll_status < 0) {
-                (void)fprintf(stderr, "perfRX: plx_poll failed on %s: %d\n",
-                              topics[index].name, poll_status);
-                /* 错误输出失败不改变退出状态 */
-                failed = true;
-                break;
-            }
-            if (poll_status > 0) {
-                handled++;
-            }
             if (topics[index].done == true) {
                 done_count++;
             }
@@ -595,15 +587,13 @@ int main(int argc, char **argv)
                 block_target = (remaining_ms == 0ull) ? 1 : (int)remaining_ms;
             }
         }
-        poll_status = plx_poll(topics[block_index % args.topic_count].plx,
-                               block_target);
+        poll_status = plx_poll(plx, block_target);
         if (poll_status < 0) {
             (void)fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
             /* 错误输出失败不改变退出状态 */
             failed = true;
             break;
         }
-        block_index++;
     }
 
     end_ns = perf_clock_now_ns();
@@ -709,9 +699,8 @@ clock_fail:
 
 cleanup_subscription:
     for (index = 0u; index < prepared; index++) {
-        if ((topics[index].plx != NULL) && (topics[index].subscribed == true)) {
-            unsubscribe_status = plx_unsubscribe(topics[index].plx,
-                                                PERF_SUBSCRIPTION_ID);
+        if ((plx != NULL) && (topics[index].subscribed == true)) {
+            unsubscribe_status = plx_unsubscribe(plx, topics[index].sub_id);
             if (unsubscribe_status != PLX_OK) {
                 failed = true;
             }
@@ -719,11 +708,11 @@ cleanup_subscription:
         }
     }
 subscribe_fail:
+    if (plx != NULL) {
+        (void)plx_close(plx); /* 关闭失败无法恢复，忽略返回值 */
+        plx = NULL;
+    }
     for (index = 0u; index < prepared; index++) {
-        if (topics[index].plx != NULL) {
-            (void)plx_close(topics[index].plx); /* 关闭失败无法恢复，忽略返回值 */
-            topics[index].plx = NULL;
-        }
         if ((topics[index].latency_buckets != NULL) &&
             (topics[index].shared_histogram == false)) {
             free(topics[index].latency_buckets);

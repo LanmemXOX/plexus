@@ -711,11 +711,10 @@ END {
         tp = (key in tx_packets) ? tx_packets[key] + 0 : 0;
         rp = rx_packets[key] + 0;
         loss = (tp > 0) ? tp - rp : 0;
+        # 最新值模型允许跳过中间消息：loss/gaps 只作信息，不作为失败条件。
         ok = ((key in rx_valid) && rx_valid[key] == 1 &&
               (key in rx_done) && rx_done[key] == 1 &&
-              (key in rx_gaps) && rx_gaps[key] + 0 == 0 &&
-              (key in rx_bad) && rx_bad[key] + 0 == 0 &&
-              loss == 0) ? "yes" : "no";
+              (key in rx_bad) && rx_bad[key] + 0 == 0) ? "yes" : "no";
         printf "%-4s %-18s %9d %9d %7d %10s %8s %8s %8s %10s %6s %5s %5s\n",
             kv[1], kv[2], tp, rp, loss, rx_pps[key], rx_p50[key],
             rx_p95[key], rx_p99[key], rx_max[key], rx_gaps[key],
@@ -727,10 +726,10 @@ END {
         "grp", "topics", "tx_pkts", "rx_pkts", "tx_pps", "rx_pps",
         "p50_us", "p99_us", "max_us", "tx_cpu%", "rx_cpu%", "verdict";
     for (grp in proc_rx_packets) {
+        # 最新值模型不要求收齐全部序号；只要求正常结束、无畸形帧、无发布错误。
         ok = ((proc_rx_done[grp] == 1) && (proc_rx_valid[grp] == 1) &&
-              (proc_rx_gaps[grp] + 0 == 0) && (proc_rx_bad[grp] + 0 == 0) &&
-              (proc_tx_errors[grp] + 0 == 0) &&
-              (proc_tx_packets[grp] + 0) == (proc_rx_packets[grp] + 0)) ? "pass" : "FAIL";
+              (proc_rx_bad[grp] + 0 == 0) &&
+              (proc_tx_errors[grp] + 0 == 0)) ? "pass" : "FAIL";
         if (ok != "pass") {
             failures++;
         }

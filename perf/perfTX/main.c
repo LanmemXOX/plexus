@@ -12,6 +12,7 @@
  *   2026-11-25 拓扑扩展：reserved 字段承载 writer_id；新增 --again-mode
  *              （stall 默认 / drop）、--cpu 绑定与启动栅栏，并输出槽数、
  *              again_count 与 again_wait_ms。
+ *   2026-12-03 v0.1.5 改为单上下文多 topic。
  */
 
 #include "perf_common.h"
@@ -26,9 +27,8 @@
 
 #define PERF_TX_TOPIC_MAX PERF_TOPICS_MAX
 
-/* 单个 topic 的发送状态：上下文、限速时刻与独立统计。 */
+/* 单个 topic 的发送状态：限速时刻与独立统计。 */
 typedef struct perf_tx_topic_s {
-    plx_ctx_t *plx;
     const char *name;
     uint64_t next_target_ns;
     uint64_t seq;
@@ -68,6 +68,7 @@ static uint32_t perf_tx_pick(const perf_tx_topic_t *topics, uint32_t count,
 
 /* 一发送窗口的执行参数：把预热与正式计时共用同一套限速逻辑。 */
 typedef struct perf_tx_window_s {
+    plx_ctx_t *plx;
     perf_tx_topic_t *topics;
     uint32_t topic_count;
     perf_header_t *header;
@@ -103,7 +104,7 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
     int result = PERF_OK;
     bool again_seen = false;
 
-    if ((win == NULL) || (win->topics == NULL) || (win->header == NULL) ||
+    if ((win == NULL) || (win->plx == NULL) || (win->topics == NULL) || (win->header == NULL) ||
         (win->payload == NULL) || (win->args == NULL)) {
         result = PERF_ERR;
         goto out;
@@ -153,9 +154,8 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
                                           1000000ull);
         }
         for (;;) {
-            pub_status = plx_pub(win->topics[picked].plx,
-                                 win->topics[picked].name, win->payload,
-                                 win->args->payload_size);
+            pub_status = plx_pub(win->plx, win->topics[picked].name,
+                                 win->payload, win->args->payload_size);
             if (pub_status != PLX_ERR_BUSY) {
                 break;
             }
@@ -261,6 +261,7 @@ int main(int argc, char **argv)
     uint32_t topic_slots = 0u;
     perf_tx_window_t window;
     double cpu_pct = 0.0;
+    plx_ctx_t *plx = NULL;
     uint32_t opened = 0u;
     uint32_t end_retry = 0u;
     uint32_t index = 0u;
@@ -327,19 +328,17 @@ int main(int argc, char **argv)
         args.spin_us = perf_spin_calibrate(PERF_SPIN_CALIB_SAMPLES);
     }
 
-    /* perf 当前仍每 topic 一个上下文，后续适配单上下文多订阅。 */
+    /* 一个进程一个上下文，所有 topic 共享同一条控制连接。 */
+    plx = plx_open(NULL);
+    if (plx == NULL) {
+        (void)fprintf(stderr, "perfTX: plx_open failed\n");
+        /* 错误输出失败不改变退出状态 */
+        failed = true;
+        goto cleanup;
+    }
     for (index = 0u; index < args.topic_count; index++) {
         topics[index].name = args.topics[index];
-        topics[index].plx = plx_open(NULL);
-        if (topics[index].plx == NULL) {
-            (void)fprintf(stderr, "perfTX: plx_open failed for topic %s\n",
-                          topics[index].name);
-            /* 错误输出失败不改变退出状态 */
-            failed = true;
-            goto cleanup;
-        }
-        opened++;
-        init_status = plx_topic_init(topics[index].plx, topics[index].name,
+        init_status = plx_topic_init(plx, topics[index].name,
                                      (size_t)args.topic_size);
         if (init_status != PLX_OK) {
             (void)fprintf(stderr,
@@ -349,10 +348,12 @@ int main(int argc, char **argv)
             failed = true;
             goto cleanup;
         }
+        opened++;
     }
 
     spin_ns = (uint64_t)args.spin_us * 1000ull;
     (void)memset(&window, 0, sizeof(window)); /* 返回值仅为目标指针，无需检查 */
+    window.plx = plx;
     window.topics = topics;
     window.topic_count = args.topic_count;
     window.header = &header;
@@ -438,8 +439,8 @@ int main(int argc, char **argv)
         header.tx_ns = perf_clock_now_ns();
         (void)memcpy(payload, &header, sizeof(header)); /* 目标缓冲区非空且足够 */
         for (end_retry = 0u; end_retry < 1000u; end_retry++) {
-            pub_status = plx_pub(topics[index].plx, topics[index].name,
-                                 payload, PERF_HEADER_SIZE);
+            pub_status = plx_pub(plx, topics[index].name, payload,
+                                 PERF_HEADER_SIZE);
             if (pub_status != PLX_ERR_BUSY) {
                 break;
             }
@@ -528,11 +529,9 @@ int main(int argc, char **argv)
     /* 输出失败不影响已经完成的发送结果 */
 
 cleanup:
-    for (index = 0u; index < opened; index++) {
-        if (topics[index].plx != NULL) {
-            (void)plx_close(topics[index].plx); /* 关闭失败无法恢复，忽略返回值 */
-            topics[index].plx = NULL;
-        }
+    if (plx != NULL) {
+        (void)plx_close(plx); /* 关闭失败无法恢复，忽略返回值 */
+        plx = NULL;
     }
 
 out:

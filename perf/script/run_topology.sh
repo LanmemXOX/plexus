@@ -766,14 +766,14 @@ aggregate_round()
         printf "SUBSCRIBER subscriber_id=%s packets=%d unique=%d duplicates=%d " \
             "gaps=%d pps=%.3f p99=%.3f cpu=%.3f done=%d valid=%d malformed=%d ooo=%d\n", \
             sid, p, unique, dup, gaps, pps, p99, c, done, valid, bad, ooo;
-        # 完整性（是否漏收）：唯一包数等于发布数、无畸形帧、END 帧齐全。
-        if ((unique != tx_total) || (bad != 0) || (done != 1)) {
+        # 最新值模型允许跳过中间消息：unique != tx_total 和 gaps 都只作信息。
+        # 完整性只要求收到 END、没有畸形帧；一致性只要求没有重复投递。
+        if ((bad != 0) || (done != 1)) {
             completeness_errors++;
             printf "INCOMPLETE subscriber_id=%s unique=%d tx_total=%d malformed=%d done=%d\n", \
                 sid, unique, tx_total, bad, done;
         }
-        # 一致性（序号是否连续无重复）：gaps 与 duplicates 都必须为 0。
-        if ((gaps != 0) || (dup != 0)) {
+        if (dup != 0) {
             consistency_errors++;
         }
         if (time_err != 0) {
@@ -790,10 +790,13 @@ aggregate_round()
         ef = field($0, "end_frames") + 0;
         dw = field($0, "done_writers") + 0;
         expect = field($0, "writers") + 0;
-        if (expect > 0 && (ef < expect || dw < expect)) {
+        if (expect > 0 && ef < 1) {
             printf "ERROR end_frames topic=%s end_frames=%d done_writers=%d expect=%d\n", \
                 field($0, "topic"), ef, dw, expect;
             errors++;
+        } else if (expect > 0 && dw < expect) {
+            printf "WARN end_frames topic=%s end_frames=%d done_writers=%d expect=%d (latest-value overwrite)\n", \
+                field($0, "topic"), ef, dw, expect;
         }
         next;
     }
@@ -831,8 +834,7 @@ aggregate_round()
         if (csv != "") {
             printf "CSV_ROWS round=%.0f writers=%d subscribers=%d\n", round, ntx, nrx;
         }
-        # 共享 ring 单次写入不应出现重复或漏收，完整性、一致性任一类失败
-        # 都让脚本失败退出。
+        # 最新值模型允许漏收中间消息；完整性、一致性任一类失败都让脚本失败。
         exit (completeness_errors > 0 || consistency_errors > 0) ? 2 : 0;
     }
     ' "$LOG_DIR"/w*_tx.log "$LOG_DIR"/s*_rx.log
