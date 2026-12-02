@@ -1,6 +1,6 @@
 # 验证记录
 
-> 历史说明：本文验证对象为 v0.1.0。当前 v0.1.1 开发分支起 demo 改为两个 topic、单上下文多订阅，
+> 历史说明：本文验证对象为 v0.1.0。v0.1.1 起 demo 改为两个 topic、单上下文多订阅，
 > 订阅 ID 不再恒为 1，重复订阅同一 topic 不再返回错误；当前 API 行为以
 > [API 使用说明](api-usage.md) 为准。
 
@@ -177,3 +177,14 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 4. perf 构建与冒烟：2 topic × 20,000 pps × 1 s，40,000 包，
    `loss=0`、`pub_errors=0`、`seq_gaps=0`、`malformed=0`，
    `perf comparison passed`。
+
+## v0.1.2 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.2`。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. 最新值测试：先发布 `a/b/c`，新订阅后 poll 不读历史；再发布 `d/e`，
+   一次 poll 只收到最新的 `e`，第二次 poll 无消息，退出码 0。
+4. 错误码：`PLX_ERR_BUSY = -11`，`PLX_ERR_AGAIN` 保留为 deprecated alias；
+   发布路径不再返回 busy。
+5. perf 工具只验证构建；其逐条完整性语义待 v0.1.5 适配。

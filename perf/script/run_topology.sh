@@ -182,8 +182,10 @@ if [ "$subscribers" -lt 1 ] || [ "$subscribers" -gt "$shm_max_subscribers" ]; th
     fail "--subscribers must be 1..$shm_max_subscribers (PLX_SHM_MAX_SUBSCRIBERS)"
 fi
 
-# 拓扑默认区域大小：共享内存后端按页向上取整后，12512 名义值只有 2 槽；多订阅
-# 者或多写者时最慢游标会把 ring 顶满，发布端持续 AGAIN。这里按拓扑自动放大：
+# 拓扑默认区域大小：历史背压模型下，12512 名义值只有 2 槽；多订阅者或多写者时
+# 最慢游标会把 ring 顶满，发布端持续返回旧错误 PLX_ERR_AGAIN。
+# v0.1.2 起发布路径不再返回 busy，订阅者只取最新值；perf 待 v0.1.5 适配。
+# 这里仍按拓扑自动放大：
 #   subscribers>=2 或 writers>=2 -> 1048576（253 槽）
 #   subscribers>=16             -> 4194304（1018 槽）
 # 显式 --topic-size 时不改，由调用方自行负责；CSV 里记录实际值与推导槽数。

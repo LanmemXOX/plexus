@@ -776,7 +776,7 @@ void perf_args_print_usage(const char *program)
     (void)printf("  --rx-idle-mode M   RX idle policy after the queue drains: "
                  "block|spin,\n");
     (void)printf("                     default block (spin keeps one core busy)\n");
-    (void)printf("  --again-mode M     TX policy when plx_pub returns AGAIN: "
+    (void)printf("  --again-mode M     TX policy when plx_pub returns BUSY (legacy AGAIN): "
                  "stall|drop,\n");
     (void)printf("                     default stall (wait until accepted, "
                  "count again_wait_ms)\n");

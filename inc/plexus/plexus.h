@@ -9,6 +9,7 @@
  *   2026-11-26 plx_poll 备注改为共享 ring 口径，与当前实现一致。
  *   2026-12-01 发布 v0.1.0，增加库版本宏。
  *   2026-12-03 单上下文支持多订阅，订阅 ID 不再恒为 1；发布 v0.1.1。
+ *   2026-12-03 发布 v0.1.2：最新值发布/订阅，PLX_ERR_AGAIN 改名为 PLX_ERR_BUSY。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -24,8 +25,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 1u
-#define PLX_VERSION_STRING "0.1.1"
+#define PLX_VERSION_PATCH 2u
+#define PLX_VERSION_STRING "0.1.2"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -56,7 +57,8 @@ enum {
     PLX_ERR_NOTFOUND = -5,
     PLX_ERR_LIMIT = -7,
     PLX_ERR_PROTO = -9,
-    PLX_ERR_AGAIN = -11,
+    PLX_ERR_BUSY = -11,
+    PLX_ERR_AGAIN = PLX_ERR_BUSY, /* deprecated alias */
     PLX_ERR_IO = -12
 };
 
@@ -94,10 +96,10 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
  * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
- * 返回值：成功返回 PLX_OK；参数非法或发送路径失败返回 PLX_ERR_* 负数错误码；
- *         环形区域被最慢订阅者的读游标占满时返回 PLX_ERR_AGAIN，调用方可稍后重试。
- * 备注：没有订阅者时仍返回 PLX_OK 且不写入槽位；发送路径不阻塞等待消费，
- *       不保存消息副本。
+ * 返回值：成功返回 PLX_OK；参数非法或写入路径失败返回 PLX_ERR_* 负数错误码。
+ *         发布路径不因订阅者慢而返回 PLX_ERR_BUSY。
+ * 备注：无论有没有订阅者都写入 ring；订阅者只取最新可读值，
+ *       不保证逐条收到，也不记录 gap。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 

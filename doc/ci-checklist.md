@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.1.1
+适用版本：v0.1.2
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -55,7 +55,7 @@
 - **通过标准**：
   - 退出码为 0；
   - 无 warning；
-  - 存在 `build/lib/libplexus.so.0.1.1`、`libplexus.so.0`、`libplexus.so`；
+  - 存在 `build/lib/libplexus.so.0.1.2`、`libplexus.so.0`、`libplexus.so`；
   - 存在 `build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX`。
 
 ### CI-DEMO-01：基础收发 demo
@@ -127,6 +127,9 @@
 - 任一用例失败时 CI 整体失败。
 
 ### CI-PERF-01：perf 冒烟
+
+> v0.1.2 起库改为最新值发布/订阅，perf 工具尚未适配逐条接收语义。
+> 当前 CI 只验证 perf 构建；完整 `run_perf.sh` / `run_topology.sh` 门槛待 v0.1.5 适配后恢复。
 
 - **目的**：确认压测工具仍可构建并完成基本端到端收发。
 - **建议命令**：

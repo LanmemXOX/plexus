@@ -135,8 +135,8 @@ out:
  * 入参 topic：1～64 字节精确主题。
  * 入参 data：payload 地址；len 为 0 时允许 NULL。
  * 入参 len：payload 长度，最大 4096 字节。
- * 返回值：成功 PLX_OK，队列满 PLX_ERR_AGAIN，其他失败为负数。
- * 备注：公共层只校验参数，不直接接触共享内存或 futex。
+ * 返回值：成功 PLX_OK，参数或写入路径失败返回负数。
+ * 备注：公共层只校验参数，不直接接触共享内存或 futex；发布不等订阅者消费。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
 {

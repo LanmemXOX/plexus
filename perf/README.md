@@ -39,6 +39,10 @@
 `demo/procTX` 和 `demo/procRX`，也不修改根 `Makefile`。库只有共享内存后端，
 因此压测必须先运行 `plexusd`，脚本会自动完成 daemon 的启动和清理。
 
+> **v0.1.2 语义变化**：当前库已改为最新值发布/订阅，发布路径不再返回
+> `PLX_ERR_BUSY`，订阅者可能跳过中间消息。perf 工具仍按旧的背压/逐条模型
+> 使用，等待 v0.1.5 适配；当前 perf 指标不能作为最新值语义的完整性验收。
+
 ## 目录结构
 
 ```text
@@ -122,11 +126,10 @@ ring 头 `sizeof(plx_shm_ring_t)` = 4288 B、每个槽 `sizeof(plx_shm_slot_t)` 
 （每槽 4112 B），因此槽数只取决于区域大小：64 KiB 区域约 14 个槽，12512 B
 最小区域恰好 2 个槽。区域由 daemon 按页取整，之后不扩容。
 
-**槽位与速率的匹配**：最小区域（12512 B，2 个槽）只适合低速率或单写者。
-多写者或多订阅者并发时，2 个槽会在瞬时突发下打满，`plx_pub` 返回
-`PLX_ERR_AGAIN`。这类失败是**测试参数问题，不是工具缺陷**：实测 1 写者 /
-2 订阅者 / 50 kpps 时 `12512` 得到 `pub_errors=1`、两订阅者 `gaps=1`，
-`65536`（14 槽）则 `pub_errors=0`、`gaps=0`、`errors=0`。
+**槽位与速率的匹配（历史背压模型）**：v0.1.1 及以前，最小区域（12512 B，2 个槽）
+在多写者或多订阅者并发时会在瞬时突发下打满，`plx_pub` 返回 `PLX_ERR_AGAIN`
+（现名 `PLX_ERR_BUSY`）。v0.1.2 起发布路径不再返回该错误，订阅者只取最新值，
+因此下面的 `pub_errors` / `gaps` 结论只对旧背压实现有效，perf 工具等待 v0.1.5 适配。
 
 `run_topology.sh` 因此在未显式给 `--topic-size` 时按拓扑自动放大：
 `subscribers>=2` 或 `writers>=2` 用 `1048576`（253 槽），
@@ -465,7 +468,7 @@ cat /tmp/perf_rx.log
 | `topic_size` | 本轮实际使用的 `--topic-size`（未显式指定时由拓扑自动放大） |
 | `topic_slots` | 由区域大小与协议布局推导出的槽数：`(round_up(topic_size, page) - sizeof(ring)) / sizeof(slot)` |
 | `again_mode` | `stall` 或 `drop` |
-| `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_AGAIN` 次数；订阅者行填所有写者之和 |
+| `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_BUSY` 次数；v0.1.2 起发布路径不再返回，保留列用于旧背压模型 |
 | `again_wait_ms` | 背压累计等待毫秒；订阅者行填所有写者之和 |
 | `duplicates` | 订阅者行填同一 seq 的重复投递数；写者行填 0 |
 | `gaps` | 订阅者行填 `seq_gaps`（发布端放弃过的序号数，不等于漏收）；写者行填 0 |

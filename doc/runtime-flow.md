@@ -1,7 +1,7 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.1.1
+适用基线：v0.1.2
 说明：本文描述当前实现；v0.1.5 的目标变化在文末单列。
 
 ## 1. 总览
@@ -86,11 +86,8 @@ plx_pub(topic, data, len)
   ├── 查找 topic 映射
   ├── flock(arena_fd, LOCK_SH)
   ├── plx_shm_reserve()
-  │     ├── 扫描所有 ACTIVE subscriber
-  │     │     ├── active == 0 -> 返回 NOTFOUND
-  │     │     ├── 计算 slowest read_pos
-  │     │     └── ring 满 -> 返回 PLX_ERR_AGAIN
-  │     └── CAS write_pos++
+  │     └── 原子推进 write_pos，不扫描订阅者
+  ├── 按 position % capacity 定位 slot
   ├── memcpy(payload -> slot)
   ├── payload_len = len
   ├── release store(slot.sequence = position + 1)
@@ -99,16 +96,15 @@ plx_pub(topic, data, len)
   │           ├── wake_sequence++
   │           └── futex(WAKE, &wake_sequence)
   ├── flock(arena_fd, LOCK_UN)
-  └── 返回 PLX_OK / PLX_ERR_AGAIN / 错误码
+  └── 返回 PLX_OK / 错误码
 ```
 
 当前行为：
 
-- 没有订阅者时：`plx_shm_reserve` 返回 `PLX_ERR_NOTFOUND`，`plx_pub` 转成
-  `PLX_OK`，但**不写 payload**；
-- 有慢订阅者时：ring 满返回 `PLX_ERR_AGAIN`；
-- 订阅者数量会影响发布容量判断；
-- 订阅者数量也会影响唤醒成本。
+- 无论有没有订阅者，`plx_pub` 都写入 ring；
+- 发布路径不读取订阅者游标，不因慢订阅者返回 `PLX_ERR_BUSY`；
+- 订阅者数量只影响 futex 唤醒成本；
+- ring 槽位不足时覆盖旧值，订阅者下一次 poll 只取最新值。
 
 ## 5. 轮询路径
 
@@ -117,10 +113,11 @@ plx_poll(timeout_ms)
   └── 循环：
         ├── 遍历所有订阅：
         │     ├── plx_shm_receive(subscription)
-        │     ├── 读该订阅 read_pos 对应 slot
-        │     ├── 校验 slot.sequence == read_pos + 1
+        │     ├── 读 write_pos；若 read_pos < write_pos
+        │     ├── 取 write_pos - 1 对应的最新 slot
+        │     ├── 校验 slot.sequence == write_pos
         │     ├── 回调该订阅的 callback(user_data)
-        │     └── read_pos++
+        │     └── read_pos = write_pos
         ├── 处理到消息 -> 返回 1
         ├── timeout_ms == 0 -> 返回 0
         ├── 选择一个订阅等待：
@@ -159,7 +156,7 @@ flock   → 只负责共享元数据互斥
 
 ## 7. v0.1.5 的目标变化
 
-当前 v0.1.1 模型是“每 topic 一次 socket + 背压发布 + 单上下文多订阅”。
+当前 v0.1.2 模型是“每 topic 一次 socket + 背压发布 + 单上下文多订阅”。
 
 v0.1.3 起先把控制 socket 改为进程级长连接；v0.1.5 继续完成最新值发布/订阅：
 

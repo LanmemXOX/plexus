@@ -147,7 +147,7 @@ typedef enum perf_rx_idle_mode_e {
 
 #define PERF_RX_IDLE_MODE_DEFAULT PERF_RX_IDLE_BLOCK
 
-/* 发布端遇到 PLX_ERR_AGAIN 的处理策略。 */
+/* 发布端遇到 PLX_ERR_BUSY 的处理策略。 */
 typedef enum perf_again_mode_e {
     PERF_AGAIN_STALL = 0,  /* 默认：一直等到成功，把背压等待时间计入统计 */
     PERF_AGAIN_DROP = 1    /* 仅显式指定：超时后放弃该序号，会产生真实空洞 */
@@ -168,7 +168,7 @@ typedef struct perf_args_s {
     uint32_t spin_us;
     uint32_t warmup_ms;                     /* 正式计时前的预热时长，0 表示关闭 */
     perf_rx_idle_mode_t rx_idle_mode;       /* RX 空闲后的让出 CPU 策略 */
-    perf_again_mode_t again_mode;           /* TX 遇到 PLX_ERR_AGAIN 的策略 */
+    perf_again_mode_t again_mode;           /* TX 遇到 PLX_ERR_BUSY 的策略 */
     bool spin_us_given;                     /* 命令行显式给出 --spin-us 时为真 */
     /* 拓扑参数：由 run_topology.sh 拆分到每个进程；单进程直接运行时也可手填。 */
     uint32_t writers;                       /* 发布者进程总数，至少 1 */

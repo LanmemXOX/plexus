@@ -1,9 +1,9 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.1.1 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.1.2 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写，并在本机实际编译运行通过
-（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，v0.1.1 多订阅验证日期 2026-12-03，Linux 6.8、GCC 15.2）。
+（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，v0.1.1 多订阅验证日期 2026-12-03，v0.1.2 最新值验证日期 2026-12-03，Linux 6.8、GCC 15.2）。
 
 ## 1. 当前接口
 
@@ -33,7 +33,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.1.1"
+#define PLX_VERSION_STRING "0.1.2"
 ```
 
 ### 1.1 上限
@@ -77,7 +77,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 | `PLX_ERR_NOTFOUND` | -5 | 订阅 ID 或当前订阅不存在；对**未 init 的 topic** 发布或订阅 |
 | `PLX_ERR_LIMIT` | -7 | 上下文订阅数量超过内部上限 |
 | `PLX_ERR_PROTO` | -9 | 协议错误：控制响应不符合帧格式，或 ring 头校验失败 |
-| `PLX_ERR_AGAIN` | -11 | 背压：ring 满（最慢订阅者落后达到容量），或 16 个订阅槽已占满 |
+| `PLX_ERR_BUSY` | -11 | 资源暂时不可用：16 个订阅槽已占满；发布路径不再返回。`PLX_ERR_AGAIN` 是 deprecated alias |
 | `PLX_ERR_IO` | -12 | daemon 控制连接、映射或 `mmap` 等系统操作失败 |
 
 除 `plx_poll` 的 `0` 表示超时外，其余接口返回负数均为失败。
@@ -86,10 +86,9 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 本后端在通用含义之外还有以下专有语义：
 
 - 对未执行 `plx_topic_init` 的 topic 发布或订阅，返回 `PLX_ERR_NOTFOUND`。
-- ring 满（最慢订阅者游标落后达到容量）返回 `PLX_ERR_AGAIN`，
-  调用方应稍后重试或降低速率。
+- 发布路径不因订阅者慢而返回 busy；订阅者只取最新可读值。
 - 同一 topic 用不同 `max_size` 重复初始化返回 `PLX_ERR_INVAL`。
-- 16 个固定订阅槽全部占用后，新订阅返回 `PLX_ERR_AGAIN`。
+- 16 个固定订阅槽全部占用后，新订阅返回 `PLX_ERR_BUSY`（旧名 `PLX_ERR_AGAIN`）。
 
 ## 2. 初始化与背压
 
@@ -97,9 +96,9 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 `PLX_ERR_NOTFOUND`。同一 topic 在不同进程中重复初始化时，daemon 幂等返回原区域；
 原始大小不一致返回 `PLX_ERR_INVAL`。
 
-`plx_pub` 在两种情况下返回 `PLX_ERR_AGAIN`：最慢订阅者的读游标落后到写满整个
-ring，或新订阅时 16 个固定槽已被占满。这是**背压**而不是丢包：调用方应稍后
-重试或降低速率。没有订阅者时 `plx_pub` 返回 `PLX_OK` 且不写槽位。
+发布路径不再按最慢订阅者游标做背压：无论有没有订阅者，`plx_pub` 都写入
+ring。订阅者下一次 `plx_poll` 只取当前最新可读值，允许跳过中间消息。
+唯一仍返回 `PLX_ERR_BUSY` 的常见场景是新订阅时 16 个固定槽已占满。
 
 ## 3. 生命周期
 
@@ -138,7 +137,7 @@ capacity    = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)
 
 因此 `12512` 名义值页对齐到 `16384`，只得到 **2 个槽**；
 `65536` 得到 14 个槽；`1048576` 得到 253 个槽；`4194304` 得到 1018 个槽。
-发布速率越高、订阅者越多，需要的槽越多；槽不足会频繁返回 `PLX_ERR_AGAIN`。
+发布速率越高、订阅者越多，需要的槽越多；槽不足不会阻塞发布，但会更快覆盖旧值，订阅者更容易跳过中间消息。
 
 规则：
 
@@ -229,8 +228,8 @@ shared memory 路径：
 4. release 提交 sequence。
 5. 仅对已设置等待状态的活跃订阅者执行 futex 唤醒。
 
-没有订阅者返回 `PLX_OK`，不写槽。
-最慢订阅者落后达到 ring 容量时返回 `PLX_ERR_AGAIN`。
+没有订阅者也返回 `PLX_OK` 并写入 ring；发布路径不返回 `PLX_ERR_BUSY`。
+订阅者只取最新值，不保证逐条收到。
 部分提交后唤醒失败可能返回 `PLX_ERR_IO`，重试是否会产生重复消息由业务决定。
 
 示例片段（完整可运行程序见第 9 节 `publisher.c`）：
@@ -243,7 +242,7 @@ if (init_status != PLX_OK) {
     goto cleanup;
 }
 pub_status = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
-if (pub_status != PLX_OK) {          /* 含 PLX_ERR_AGAIN，按业务决定是否重试。 */
+if (pub_status != PLX_OK) {          /* 发布路径不再返回 BUSY。 */
     goto cleanup;
 }
 ```
@@ -268,10 +267,10 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 
 返回值：成功返回正数订阅 ID，上下文内唯一；
 失败返回 `PLX_ERR_INVAL`、`PLX_ERR_NOTFOUND`（topic 未 init）、
-`PLX_ERR_AGAIN`（订阅槽满）、`PLX_ERR_LIMIT` 或 `PLX_ERR_IO` 之一。
+`PLX_ERR_BUSY`（订阅槽满）、`PLX_ERR_LIMIT` 或 `PLX_ERR_IO` 之一。
 
 订阅要求 topic 已初始化。新订阅从当前写位置开始，不读取历史消息。
-每个 ring 有 16 个固定订阅槽，槽满返回 `PLX_ERR_AGAIN`。
+每个 ring 有 16 个固定订阅槽，槽满返回 `PLX_ERR_BUSY`。
 注册状态为 `FREE -> REGISTERING -> ACTIVE`，发布共享锁与注册独占锁共同避免初始游标竞态。
 
 示例（`subscribe_example.c`，实测退出码 0，输出 `subscribed`）：
@@ -452,7 +451,7 @@ daemon 统一拥有全局区域，正常退出时解除 arena 名称。
  * 功能：初始化 topic，发布一条 hello 消息并关闭上下文。
  * 入参：无。
  * 返回值：0 表示成功；1 表示创建上下文、初始化或发布失败。
- * 备注：没有订阅者时 plx_pub 也返回 PLX_OK。
+ * 备注：没有订阅者时 plx_pub 也返回 PLX_OK，并写入 ring。
  */
 int main(void)
 {
@@ -683,11 +682,13 @@ data=hello
 - **发布和订阅前必须 init**：两端都要对同一 topic 调用 `plx_topic_init`，
   且 `max_size` 一致；未 init 返回 `PLX_ERR_NOTFOUND`，大小不一致返回 `PLX_ERR_INVAL`。
 - **`max_size` 不是 payload 大小**：它是整个 ring 区域字节数，最小值 12512；
-  按 `(round_up_page(max_size) - 4288) / 4112` 算槽数，槽太少会频繁 `PLX_ERR_AGAIN`。
+  按 `(round_up_page(max_size) - 4288) / 4112` 算槽数；槽太少不会阻塞发布，但会更快覆盖旧值。
 - **检查每个返回值**：不要把 `plx_pub` 的 `PLX_OK` 理解成对端已收到；
   它只表示本机发送或写入路径没有报错，当前没有 ACK。
-- **处理 PLX_ERR_AGAIN**：表示 ring 满（最慢订阅者落后）或订阅槽满。
-  通常应稍后重试或降速；`plx_pub` 一旦写入槽位，重试不会产生重复投递。
+- **处理 PLX_ERR_BUSY**：当前常见于订阅槽满；发布路径不再返回 busy。
+  旧名 `PLX_ERR_AGAIN` 保留为 deprecated alias。
+- **最新值语义**：`plx_poll` 只交付当前最新可读消息，不逐条补发，也不记录 gap；
+  需要逐条可靠接收时应使用后续 set/get 接口。
 - **不要持有消息指针**：`plx_msg_t` 的 `topic`、`data` 只在本次回调内有效；
   需要保留时请自行复制。
 - **持续接收要循环 poll**：一次 `plx_poll` 最多处理 `PLX_POLL_BATCH`（当前 32）个事件，

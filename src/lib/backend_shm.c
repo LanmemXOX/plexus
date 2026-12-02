@@ -364,54 +364,22 @@ out:
     return result;
 }
 
-/* 根据动态固定容量预留一个消息槽，慢订阅者触发 AGAIN。 */
+/* 预留一个单调写位置，不依赖订阅者游标。 */
+/*
+ * 功能：为最新值写入预留一个单调位置。
+ * 入参 ring：目标 topic ring。
+ * 出参 position：返回预留的逻辑位置。
+ * 返回值：恒为 PLX_OK。
+ * 备注：发布路径不再依赖订阅者游标，也不做容量背压；槽位按 ring 容量覆盖。
+ */
 static int plx_shm_reserve(plx_shm_ring_t *ring, uint64_t *position)
 {
-    plx_shm_subscriber_t *subscriber = NULL;
-    uint64_t tail = 0;
-    uint64_t read_pos = 0;
-    uint64_t slowest = 0;
-    uint32_t active = 0u;
-    size_t index = 0u;
-    int result = PLX_OK;
-
-    tail = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
-    for (;;) {
-        slowest = tail;
-        active = 0u;
-        for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
-            subscriber = &ring->subscribers[index];
-            if (atomic_load_explicit(&subscriber->state, memory_order_acquire) !=
-                PLX_SHM_SUB_ACTIVE) {
-                continue;
-            }
-            active++;
-            read_pos = atomic_load_explicit(&subscriber->read_pos, memory_order_acquire);
-            if (read_pos <= tail && read_pos < slowest) {
-                slowest = read_pos;
-            }
-        }
-        if (active == 0u) {
-            result = PLX_ERR_NOTFOUND;
-            goto out;
-        }
-        if (tail < slowest || tail - slowest >= ring->capacity) {
-            result = PLX_ERR_AGAIN;
-            goto out;
-        }
-        if (atomic_compare_exchange_weak_explicit(&ring->write_pos, &tail,
-                tail + 1u, memory_order_acq_rel, memory_order_acquire)) {
-            *position = tail;
-            result = PLX_OK;
-            goto out;
-        }
-    }
-
-out:
-    return result;
+    *position = atomic_fetch_add_explicit(&ring->write_pos, 1u,
+                                          memory_order_acq_rel);
+    return PLX_OK;
 }
 
-/* 从订阅对应的 ring 读取已提交 payload，直接以共享地址同步回调。 */
+/* 从订阅对应的 ring 读取当前最新 payload，直接以共享地址同步回调。 */
 static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 {
     plx_backend_sub_t *binding = subscription->backend;
@@ -421,6 +389,8 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     plx_shm_slot_t *slot = NULL;
     plx_msg_t message;
     uint64_t position = 0;
+    uint64_t tail = 0;
+    uint64_t target = 0;
     uint64_t sequence = 0;
     uint32_t payload_len = 0u;
     int result = PLX_OK;
@@ -428,9 +398,14 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     *received = false;
     (void)memset(&message, 0, sizeof(message)); /* 返回值仅为目标地址。 */
     position = atomic_load_explicit(&subscriber->read_pos, memory_order_relaxed);
-    slot = &slots[position % ring->capacity];
+    tail = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
+    if (position >= tail) {
+        goto out;
+    }
+    target = tail - 1u;
+    slot = &slots[target % ring->capacity];
     sequence = atomic_load_explicit(&slot->sequence, memory_order_acquire);
-    if (sequence != position + 1u) {
+    if (sequence != target + 1u) {
         goto out;
     }
     payload_len = slot->payload_len;
@@ -442,8 +417,7 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     message.data = slot->payload;
     message.len = payload_len;
     subscription->callback(&message, subscription->user_data);
-    atomic_store_explicit(&subscriber->read_pos, position + 1u,
-                          memory_order_release);
+    atomic_store_explicit(&subscriber->read_pos, tail, memory_order_release);
     *received = true;
     result = PLX_OK;
 
@@ -609,7 +583,7 @@ out:
  * 入参 topic：已经缓存的精确主题。
  * 入参 data：payload 地址。
  * 入参 len：payload 长度。
- * 返回值：成功 PLX_OK，未初始化 NOTFOUND，慢订阅者 AGAIN，其他失败为负数。
+ * 返回值：成功 PLX_OK，未初始化 NOTFOUND，其他失败为负数。
  * 备注：发布路径不再 shm_open/mmap，业务数据不经过 daemon 或 socket。
  */
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
@@ -636,10 +610,6 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
         goto out;
     }
     result = plx_shm_reserve(ring, &position);
-    if (result == PLX_ERR_NOTFOUND) {
-        result = PLX_OK;
-        goto unlock;
-    }
     if (result != PLX_OK) {
         goto unlock;
     }
@@ -672,7 +642,7 @@ out:
 /*
  * 功能：在已初始化的 daemon topic 区域登记一个固定订阅槽。
  * 入参 plx：公共层已写入 topic 与回调的上下文。
- * 返回值：成功 PLX_OK，未初始化 NOTFOUND，槽满 AGAIN，其他失败为负数。
+ * 返回值：成功 PLX_OK，未初始化 NOTFOUND，槽满 PLX_ERR_BUSY，其他失败为负数。
  * 备注：新订阅从当前 write_pos 开始，不接收历史消息。
  */
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
@@ -729,7 +699,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         }
     }
     if (!registered) {
-        result = PLX_ERR_AGAIN;
+        result = PLX_ERR_BUSY;
         goto unlock_fail;
     }
     (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,

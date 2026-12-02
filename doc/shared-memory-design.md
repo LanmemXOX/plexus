@@ -1,8 +1,8 @@
-# Plexus daemon 全局共享内存方案（v0.1.1）
+# Plexus daemon 全局共享内存方案（v0.1.2）
 
 ## 1. 目标与边界
 
-v0.1.1 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
+v0.1.2 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 
 - daemon 创建全局 POSIX shm arena，并按页扩展；
 - 每个 topic 的写入区域由 daemon 分配，记录固定 `offset / region_size / capacity`；
@@ -12,7 +12,7 @@ v0.1.1 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 - 本分支只保留这一条共享内存数据面，没有编译期后端选择，`plx_topic_init` 是每个
   topic 使用前的必经步骤。
 
-v0.1.1 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
+v0.1.2 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
 
 ## 2. 进程与数据路径
 
@@ -54,7 +54,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 3. 不同进程重复初始化由 daemon 做幂等处理，原始 `max_size` 不一致返回 `PLX_ERR_INVAL`；
 4. daemon 按页向上取整，额外对齐空间也属于该 topic 的固定区域；
 5. 未初始化就发布或订阅返回 `PLX_ERR_NOTFOUND`；
-6. 区域只分配一次，后续空间不足通过慢订阅者/容量错误体现，不动态扩展。
+6. 区域只分配一次；空间不足通过覆盖旧值和“订阅者只取最新值”语义体现，不动态扩展。
 
 demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.second`。
 
@@ -68,7 +68,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 - `magic / version / header_size / page_size`：识别布局；
 - `mapped_size`：当前按页扩展后的文件大小；
-- `max_size`：v0.1.1 全局上限 1 GiB；
+- `max_size`：v0.1.2 全局上限 1 GiB；
 - `topic_count`：已经分配的固定 topic 数。
 
 第一个 topic 从第 1 页开始，后续区域连续、页对齐、不重叠。
@@ -129,16 +129,16 @@ FREE -> REGISTERING -> ACTIVE
 ### 6.2 发布
 
 1. 查找已初始化 topic 缓存；
-2. 读取所有 ACTIVE 订阅者的游标，容量不足返回 `PLX_ERR_AGAIN`；
-3. CAS `write_pos` 预留逻辑位置；
+2. 原子推进 `write_pos` 预留下一个逻辑写位置，不读取订阅者游标、不做容量背压；
+3. 按 `position % capacity` 定位消息槽；
 4. 写 payload 和 payload 长度，不再复制 topic；
 5. release 写 `slot.sequence = position + 1`；
 6. 仅对 `waiting != 0` 的 ACTIVE 订阅槽递增 `wake_sequence` 并执行 `FUTEX_WAKE`，运行中的订阅者不进入内核；
-7. 没有订阅者时返回 `PLX_OK`，不写槽。
+7. 没有订阅者也写入 ring；订阅者只取最新可读值。
 
 ### 6.3 接收
 
-`plx_poll` 先进行用户态检查：acquire 读取 slot sequence，匹配后直接从共享 payload 构造回调消息，同步执行回调，再 release 推进该订阅游标。topic 指针使用当前订阅条目的完整 topic，生命周期仍仅覆盖回调。单次最多处理 `PLX_POLL_BATCH` 条。
+`plx_poll` 先读取 `write_pos`，如果订阅者还没有消费到最新位置，就读取 `write_pos - 1` 对应的最新槽；acquire 校验 slot sequence 后直接从共享 payload 构造回调消息，同步执行回调，再把订阅游标推进到当前 `write_pos`。因此订阅者只取最新值，不逐条补发中间消息。topic 指针使用当前订阅条目的完整 topic，生命周期仍仅覆盖回调。单次最多处理 `PLX_POLL_BATCH` 条。
 
 空 ring 时先设置 `waiting=1` 并读取 `wake_sequence`，再次检查 ring，然后使用共享 `FUTEX_WAIT`；退出等待路径时清除 `waiting`。EAGAIN 表示等待期间已被唤醒，EINTR 使用原单调时钟截止点重试。发布者只在等待状态已建立时唤醒，避免运行态订阅者的无效系统调用。
 
@@ -153,13 +153,13 @@ FREE -> REGISTERING -> ACTIVE
 - daemon 运行期间不回收单个 topic，因此不会发生区域复用 ABA；
 - 已映射客户端在 daemon 异常退出后可能暂时继续访问旧页，但这不是受支持的恢复语义。
 
-## 8. v0.1.1 限制
+## 8. v0.1.2 限制
 
 - 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
 - 每 topic 固定 16 个订阅槽；
 - topic 区域不回收、不缩容、不扩容；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
-- `flock` 是 v0.1.1 的全局协调锁，后续可按 topic 拆分；
+- `flock` 是 v0.1.2 的全局协调锁，后续可按 topic 拆分；
 - 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
 - 本轮只做条件唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
 - 性能优化尚无本机或 Action 压测证据，不能引用设计会话中的理论延迟作为本项目实测值；

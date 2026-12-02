@@ -156,7 +156,7 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
             pub_status = plx_pub(win->topics[picked].plx,
                                  win->topics[picked].name, win->payload,
                                  win->args->payload_size);
-            if (pub_status != PLX_ERR_AGAIN) {
+            if (pub_status != PLX_ERR_BUSY) {
                 break;
             }
             again_seen = true;
@@ -201,7 +201,7 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
                 win->topics[picked].bytes +=
                     (uint64_t)win->args->payload_size;
             }
-        } else if (pub_status == PLX_ERR_AGAIN) {
+        } else if (pub_status == PLX_ERR_BUSY) {
             /* 只有 drop 模式会走到这里；stall 模式的超限在上面的循环里
              * 已经按致命错误处理。 */
             if (win->count_stats == true) {
@@ -440,7 +440,7 @@ int main(int argc, char **argv)
         for (end_retry = 0u; end_retry < 1000u; end_retry++) {
             pub_status = plx_pub(topics[index].plx, topics[index].name,
                                  payload, PERF_HEADER_SIZE);
-            if (pub_status != PLX_ERR_AGAIN) {
+            if (pub_status != PLX_ERR_BUSY) {
                 break;
             }
             /* 结束帧必须送达；队列满时按 1 ms 节奏重试，最多约 1 s。 */
