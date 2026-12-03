@@ -1,9 +1,9 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.1.8 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.1.9 已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写，并在本机实际编译运行通过
-（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，v0.1.1 多订阅验证日期 2026-12-03，v0.1.2 最新值验证日期 2026-12-03，v0.1.3 引用计数验证日期 2026-12-03，v0.1.4 区域复用验证日期 2026-12-03，v0.1.5 perf 适配验证日期 2026-12-03，v0.1.6 通知基座验证日期 2026-12-03，v0.1.7 daemon 通知验证日期 2026-12-03，v0.1.8 发布路径解耦验证日期 2026-12-03，Linux 6.8、GCC 15.2）。
+（初始验证日期 2026-11-26，v0.1.0 发布复测日期 2026-12-01，v0.1.1 多订阅验证日期 2026-12-03，v0.1.2 最新值验证日期 2026-12-03，v0.1.3 引用计数验证日期 2026-12-03，v0.1.4 区域复用验证日期 2026-12-03，v0.1.5 perf 适配验证日期 2026-12-03，v0.1.6 通知基座验证日期 2026-12-03，v0.1.7 daemon 通知验证日期 2026-12-03，v0.1.8 发布路径解耦验证日期 2026-12-03，v0.1.9 通知模式/统计验证日期 2026-12-03，Linux 6.8、GCC 15.2）。
 
 ## 1. 当前接口
 
@@ -12,6 +12,8 @@ plx_ctx_t *plx_open(const plx_config_t *cfg);
 void plx_close(plx_ctx_t *plx);
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
+int plx_topic_stats(plx_ctx_t *plx, const char *topic,
+                    plx_topic_stats_t *stats);
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
@@ -32,8 +34,8 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 ```c
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.1.8"
+#define PLX_VERSION_PATCH 9u
+#define PLX_VERSION_STRING "0.1.9"
 ```
 
 ### 1.1 上限
@@ -125,7 +127,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
 ```text
 minimum = sizeof(plx_shm_ring_t) + PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t)
-        = 4288 + 2 * 4112 = 12512            （v5 布局的最小值）
+        = 4288 + 2 * 4112 = 12512            （v6 布局的最小值）
 ```
 
 daemon 把 `max_size` 按页向上取整后固定容量：
@@ -226,11 +228,11 @@ shared memory 路径：
 2. 在固定容量内 CAS 预留槽位。
 3. 只写 payload 和 payload 长度，topic 由固定 ring 标识。
 4. release 提交 sequence。
-5. 仅对已设置等待状态的活跃订阅者执行 futex 唤醒。
+5. release 递增 topic 的 `wake_seq` 并置 `dirty`。
 
-没有订阅者也返回 `PLX_OK` 并写入 ring；发布路径不返回 `PLX_ERR_BUSY`。
-订阅者只取最新值，不保证逐条收到。
-部分提交后唤醒失败可能返回 `PLX_ERR_IO`，重试是否会产生重复消息由业务决定。
+没有订阅者也返回 `PLX_OK` 并写入 ring；发布路径不返回 `PLX_ERR_BUSY`，
+不执行 `flock` 或 futex。订阅者只取最新值，不保证逐条收到。
+daemon 在后续扫描中发现 dirty 并完成合并唤醒。
 
 示例片段（完整可运行程序见第 9 节 `publisher.c`）：
 
@@ -246,6 +248,30 @@ if (pub_status != PLX_OK) {          /* 发布路径不再返回 BUSY。 */
     goto cleanup;
 }
 ```
+
+## 5.1 plx_topic_stats
+
+```c
+int plx_topic_stats(plx_ctx_t *plx, const char *topic,
+                    plx_topic_stats_t *stats);
+```
+
+读取已初始化 topic 的累计统计。`stats->size` 必须等于
+`sizeof(plx_topic_stats_t)`。
+
+```c
+plx_topic_stats_t stats;
+stats.size = sizeof(stats);
+if (plx_topic_stats(ctx, "demo.basic", &stats) == PLX_OK) {
+    /* publishes: 累计发布数
+     * notifications: daemon 实际观察 dirty 且存在等待者的次数
+     * wakes: 实际 FUTEX_WAKE 调用次数
+     * waiters: 当前等待者数量 */
+}
+```
+
+最新值语义下 `notifications` 通常远小于 `publishes`，差值反映 daemon 的合并效果。
+统计只用于观测，不进入发布或接收热路径。
 
 ## 6. plx_subscribe
 
@@ -374,8 +400,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - `timeout_ms == -1`：持续等待；其他负数返回 `PLX_ERR_INVAL`。
 
 接收快路径只读 ring，回调直接引用共享 payload，topic 来自当前订阅上下文。
-空 ring 先设置等待状态并再次检查 ring，再使用进程间共享 futex；
-发布端只对等待中的订阅者递增 `wake_sequence` 并唤醒。
+空 ring 时订阅者先登记 topic 的 `waiter_count`，再次检查全部订阅，然后等待
+topic 级 `wake_seq`；多 topic 使用 `futex_waitv`。daemon 在 dirty 且存在等待者时
+对每个 topic 执行一次 `FUTEX_WAKE`。
 单次调用最多处理内部批量常量 `PLX_POLL_BATCH`（32）条，回调在调用线程逐条执行。
 
 同一上下文的 `plx_poll` 不得与其他线程的 `plx_unsubscribe` 或 `plx_close` 并发。

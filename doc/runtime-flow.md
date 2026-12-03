@@ -47,7 +47,7 @@ plx_topic_init(topic, max_size)
   ├── 查本地 topic 缓存
   │     └── 已存在：检查 max_size，直接返回
   ├── 未存在：
-  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v5.sock)
+  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v6.sock)
   │     ├── send(INIT_TOPIC, topic, max_size)（复用 control_fd）
   │     ├── recv(offset, region_size, capacity)
   │     ├── shm_open(global arena)
@@ -135,8 +135,9 @@ plx_poll(timeout_ms)
               └── 其他错误 -> 返回 PLX_ERR_IO
 ```
 
-daemon 每 200µs 扫描一次 dirty topic；同一 topic 在一个窗口内只执行一次
-`FUTEX_WAKE(INT_MAX)`。多订阅当前仍使用短超时轮询等待，v0.1.9 改为 `futex_waitv`。
+daemon 按 adaptive / immediate / spin / timed 模式扫描 dirty topic；同一 topic
+在一个窗口内只执行一次 `FUTEX_WAKE(INT_MAX)`。多 topic 订阅者使用
+`futex_waitv` 同时等待所有 topic 门铃，旧内核退化为首 topic 短超时等待。
 
 ## 6. 三套机制的关系
 

@@ -612,7 +612,7 @@ mount -o remount,size=1G /dev/shm
   传输不在本工具范围。
 - 共享内存的 topic 区域由 daemon 固定分配，全局 topic 数不受限，只受 1 GiB
   arena 与系统内存约束；单 topic 的 `--topic-size` 范围是
-  布局下限..1 GiB（v5 为 12512..1073741824，可用
+  布局下限..1 GiB（v6 为 12512..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
 - perf 使用单进程单上下文；最多 `PERF_TOPICS_MAX`（1024）个 topic / 进程。

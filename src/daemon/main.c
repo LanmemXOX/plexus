@@ -37,6 +37,19 @@
 #define PLXD_MAX_CLIENT_TOPICS 1024u
 #define PLXD_INDEX_TOMBSTONE SIZE_MAX
 #define PLXD_NOTIFY_INTERVAL_NS 200000L
+#define PLXD_ADAPTIVE_LOW_NS 50000L
+#define PLXD_ADAPTIVE_LOW_WAITERS 32u
+
+enum {
+    PLXD_NOTIFY_ADAPTIVE = 0,
+    PLXD_NOTIFY_IMMEDIATE = 1,
+    PLXD_NOTIFY_SPIN = 2,
+    PLXD_NOTIFY_TIMED = 3
+};
+
+static int s_plxd_notify_mode = PLXD_NOTIFY_ADAPTIVE;
+static long s_plxd_notify_interval_ns = PLXD_NOTIFY_INTERVAL_NS;
+static uint64_t s_plxd_total_waiters = 0u;
 
 typedef struct plxd_free_block_s {
     uint64_t offset;
@@ -657,6 +670,8 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->wake_seq, 0u);
     atomic_init(&ring->waiter_count, 0u);
     atomic_init(&ring->dirty, 0u);
+    atomic_init(&ring->notify_count, 0u);
+    atomic_init(&ring->wake_calls, 0u);
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         atomic_init(&ring->subscribers[index].state, PLX_SHM_SUB_FREE);
         atomic_init(&ring->subscribers[index].wake_sequence, 0u);
@@ -887,6 +902,41 @@ out:
     return result;
 }
 
+/* 读取通知模式环境变量；未配置时保持 adaptive + 200us 默认值。 */
+static void plxd_load_notify_config(void)
+{
+    const char *mode = getenv("PLXD_NOTIFY_MODE");
+    const char *interval = getenv("PLXD_NOTIFY_INTERVAL_US");
+    const char *mode_name = "adaptive";
+    char *end = NULL;
+    long value = 0;
+
+    if (mode != NULL) {
+        if (strcmp(mode, "immediate") == 0) {
+            s_plxd_notify_mode = PLXD_NOTIFY_IMMEDIATE;
+            mode_name = "immediate";
+        } else if (strcmp(mode, "spin") == 0) {
+            s_plxd_notify_mode = PLXD_NOTIFY_SPIN;
+            mode_name = "spin";
+        } else if (strcmp(mode, "timed") == 0) {
+            s_plxd_notify_mode = PLXD_NOTIFY_TIMED;
+            mode_name = "timed";
+        } else {
+            s_plxd_notify_mode = PLXD_NOTIFY_ADAPTIVE;
+        }
+    }
+    if (interval != NULL) {
+        errno = 0;
+        value = strtol(interval, &end, 10);
+        if (errno == 0 && end != interval && end != NULL && *end == '\0' &&
+            value >= 1 && value <= 1000000) {
+            s_plxd_notify_interval_ns = value * 1000L;
+        }
+    }
+    (void)fprintf(stderr, "plexusd: notify mode=%s interval_us=%ld\n",
+                  mode_name, s_plxd_notify_interval_ns / 1000L);
+}
+
 /* 扫描 dirty topic 并按 topic 合并唤醒；不读取、不转发业务 payload。 */
 static void plxd_notify_topics(plxd_state_t *state)
 {
@@ -895,6 +945,7 @@ static void plxd_notify_topics(plxd_state_t *state)
     size_t index = 0u;
     uint32_t dirty = 0u;
     uint32_t waiters = 0u;
+    uint64_t total_waiters = 0u;
     long rv = 0;
 
     for (index = 0u; index < state->topic_count; index++) {
@@ -910,14 +961,41 @@ static void plxd_notify_topics(plxd_state_t *state)
         }
         waiters = atomic_load_explicit(&ring->waiter_count,
                                        memory_order_acquire);
+        total_waiters += waiters;
         if (waiters == 0u) {
             /* 新订阅者进入等待后会重新检查数据，不会丢失本次发布。 */
             continue;
         }
+        (void)atomic_fetch_add_explicit(&ring->notify_count, 1u,
+                                        memory_order_relaxed);
+        (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u,
+                                        memory_order_relaxed);
         rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->wake_seq,
                      FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
         (void)rv; /* 竞态下唤醒数可能为 0，不作为错误。 */
     }
+    s_plxd_total_waiters = total_waiters;
+}
+
+/* 根据通知模式和当前等待者数量选择下一次扫描间隔。 */
+static long plxd_notify_timeout_ns(void)
+{
+    if (s_plxd_notify_mode == PLXD_NOTIFY_SPIN) {
+        return 0L;
+    }
+    if (s_plxd_notify_mode == PLXD_NOTIFY_IMMEDIATE) {
+        return s_plxd_total_waiters > 0u ? 0L : s_plxd_notify_interval_ns;
+    }
+    if (s_plxd_notify_mode == PLXD_NOTIFY_TIMED) {
+        return s_plxd_notify_interval_ns;
+    }
+    if (s_plxd_total_waiters == 0u) {
+        return s_plxd_notify_interval_ns;
+    }
+    if (s_plxd_total_waiters <= (uint64_t)PLXD_ADAPTIVE_LOW_WAITERS) {
+        return PLXD_ADAPTIVE_LOW_NS;
+    }
+    return s_plxd_notify_interval_ns;
 }
 
 /* 处理持久控制连接，直到收到退出信号。 */
@@ -953,7 +1031,7 @@ static int plxd_serve(plxd_state_t *state)
         }
         plxd_notify_topics(state);
         notify_timeout.tv_sec = 0;
-        notify_timeout.tv_nsec = PLXD_NOTIFY_INTERVAL_NS;
+        notify_timeout.tv_nsec = plxd_notify_timeout_ns();
         rv = ppoll(pfds, nfds, &notify_timeout, NULL);
         if (rv < 0) {
             if (errno == EINTR) {
@@ -1134,6 +1212,7 @@ int main(void)
         goto out;
     }
     (void)printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
+    plxd_load_notify_config();
     rv = plxd_serve(&state);
     result = (rv == PLX_OK) ? 0 : 1;
 

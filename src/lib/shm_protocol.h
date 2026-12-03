@@ -7,6 +7,7 @@
  *   2026-11-24 v3 拆分热点 cache line，按等待状态唤醒并只保存 payload。
  *   2026-12-03 v4 控制面改为进程级长连接，引入 topic 引用计数。
  *   2026-12-03 v5 增加 topic 级 doorbell，消息槽增加写入中标记。
+ *   2026-12-03 v6 增加 topic 通知统计，daemon 自适应通知窗口。
  *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
@@ -19,7 +20,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 5u
+#define PLX_SHM_PROTOCOL_VERSION 6u
 #define PLX_SHM_MAX_SUBSCRIBERS 16u
 #define PLX_SHM_MIN_SLOTS 2u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
@@ -28,9 +29,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v5"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v5.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v5.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v6"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v6.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v6.lock"
 
 /* 全局 arena 保留第一页作为头，topic 区域从后续页边界开始。 */
 typedef struct plxd_arena_header_s {
@@ -104,7 +105,9 @@ typedef struct plx_shm_ring_s {
     _Atomic uint64_t wake_seq;       /* topic 级门铃序号 */
     _Atomic uint32_t waiter_count;   /* 当前等待该 topic 的进程数 */
     _Atomic uint32_t dirty;          /* 有新数据待 daemon 通知 */
-    uint8_t reserved_write[40];
+    _Atomic uint64_t notify_count;   /* daemon 观察到 dirty 且存在等待者的次数 */
+    _Atomic uint64_t wake_calls;     /* 实际执行的 FUTEX_WAKE 次数 */
+    uint8_t reserved_write[24];
     _Alignas(64) plx_shm_subscriber_t subscribers[PLX_SHM_MAX_SUBSCRIBERS];
 } plx_shm_ring_t;
 

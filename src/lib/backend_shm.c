@@ -112,6 +112,11 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
     int result = PLX_OK;
 
     atomics_lock_free = atomic_is_lock_free(&ring->write_pos) &&
+                        atomic_is_lock_free(&ring->wake_seq) &&
+                        atomic_is_lock_free(&ring->waiter_count) &&
+                        atomic_is_lock_free(&ring->dirty) &&
+                        atomic_is_lock_free(&ring->notify_count) &&
+                        atomic_is_lock_free(&ring->wake_calls) &&
                         atomic_is_lock_free(&ring->active_subscribers) &&
                         atomic_is_lock_free(&ring->subscribers[0].state) &&
                         atomic_is_lock_free(&ring->subscribers[0].wake_sequence) &&
@@ -812,6 +817,51 @@ out:
 }
 
 /*
+ * 功能：读取 topic 的发布、通知和唤醒统计。
+ * 入参 plx：已打开上下文。
+ * 入参 topic：已初始化的 topic。
+ * 出参 stats：调用方提供且 size 匹配的统计结构。
+ * 返回值：成功 PLX_OK，参数非法 PLX_ERR_INVAL，topic 未初始化 PLX_ERR_NOTFOUND。
+ * 备注：计数均为共享内存原子变量，读取不阻塞发布或通知路径。
+ */
+int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
+                            plx_topic_stats_t *stats)
+{
+    plx_shm_state_t *state = NULL;
+    plx_shm_topic_t *entry = NULL;
+    plx_shm_ring_t *ring = NULL;
+    int result = PLX_OK;
+
+    if (plx == NULL || topic == NULL || stats == NULL ||
+        stats->size != sizeof(*stats)) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    state = plx->backend_state;
+    if (state == NULL) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    entry = plx_shm_find_topic(state, topic);
+    if (entry == NULL) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
+    ring = entry->ring;
+    stats->waiters = atomic_load_explicit(&ring->waiter_count,
+                                          memory_order_acquire);
+    stats->publishes = atomic_load_explicit(&ring->wake_seq,
+                                            memory_order_acquire);
+    stats->notifications = atomic_load_explicit(&ring->notify_count,
+                                                memory_order_acquire);
+    stats->wakes = atomic_load_explicit(&ring->wake_calls,
+                                        memory_order_acquire);
+
+out:
+    return result;
+}
+
+/*
  * 功能：等待 futex 或读取共享 ring，并在调用线程同步执行回调。
  * 入参 plx：已登记订阅槽的上下文。
  * 入参 timeout_ms：正数有限等待，0 非阻塞，-1 持续等待。
@@ -824,12 +874,18 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     plx_subscription_t *subscription = NULL;
     plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
+    plx_shm_ring_t *wait_rings[PLX_MAX_SUBSCRIPTIONS];
+    struct futex_waitv waitv[PLX_MAX_SUBSCRIPTIONS];
+    uint32_t wait_values[PLX_MAX_SUBSCRIPTIONS];
     struct timespec deadline;
     struct timespec remaining;
     struct timespec slice;
     const struct timespec *wait_timeout = NULL;
-    uint32_t expected = 0u;
     uint32_t handled = 0u;
+    size_t wait_count = 0u;
+    size_t ring_index = 0u;
+    bool waitv_supported = true;
+    bool duplicate = false;
     bool received = false;
     bool progress = false;
     bool expired = false;
@@ -874,14 +930,40 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
 
-        /* 订阅者等待 topic 级门铃；daemon 在 dirty 时执行合并后的 FUTEX_WAKE。 */
-        subscription = plx->subscriptions;
-        binding = subscription->backend;
-        ring = binding->topic->ring;
-        plx_shm_waiter_enter(ring);
+        /* 收集本次等待涉及的唯一 topic ring，供 waiter_count 和 futex_waitv 使用。 */
+        wait_count = 0u;
+        for (subscription = plx->subscriptions;
+             subscription != NULL;
+             subscription = subscription->next) {
+            binding = subscription->backend;
+            if (binding == NULL) {
+                continue;
+            }
+            ring = binding->topic->ring;
+            duplicate = false;
+            for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+                if (wait_rings[ring_index] == ring) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                wait_rings[wait_count] = ring;
+                wait_count++;
+            }
+        }
+        if (wait_count == 0u) {
+            result = handled > 0u ? 1 : 0;
+            goto out;
+        }
+        for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+            plx_shm_waiter_enter(wait_rings[ring_index]);
+        }
         waiting = true;
-        expected = (uint32_t)atomic_load_explicit(&ring->wake_seq,
-                                                  memory_order_acquire);
+        for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+            wait_values[ring_index] = (uint32_t)atomic_load_explicit(
+                &wait_rings[ring_index]->wake_seq, memory_order_acquire);
+        }
         progress = false;
         for (subscription = plx->subscriptions;
              subscription != NULL && handled < PLX_POLL_BATCH;
@@ -896,7 +978,9 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             }
         }
         if (progress) {
-            plx_shm_waiter_leave(ring);
+            for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+                plx_shm_waiter_leave(wait_rings[ring_index]);
+            }
             waiting = false;
             continue;
         }
@@ -912,16 +996,38 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             }
             wait_timeout = &remaining;
         }
-        if (plx->subscription_count > 1u) {
+        if (wait_count == 1u) {
+            rv = syscall(SYS_futex,
+                         (uint32_t *)(void *)&wait_rings[0]->wake_seq,
+                         FUTEX_WAIT, wait_values[0], wait_timeout, NULL, 0);
+        } else if (waitv_supported) {
+            for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+                waitv[ring_index].val = wait_values[ring_index];
+                waitv[ring_index].uaddr = (uint64_t)(uintptr_t)
+                    (uint32_t *)(void *)&wait_rings[ring_index]->wake_seq;
+                waitv[ring_index].flags = FUTEX_32;
+                waitv[ring_index].__reserved = 0u;
+            }
+            rv = syscall(SYS_futex_waitv, waitv, (unsigned int)wait_count,
+                         0u, wait_timeout, NULL, 0);
+            if (rv < 0 && (errno == ENOSYS || errno == EINVAL)) {
+                /* 旧内核或非 32 位 futex 场景，下一轮退化为首 ring 短超时等待。 */
+                waitv_supported = false;
+                rv = 0;
+            }
+        } else {
             if (wait_timeout == NULL ||
                 remaining.tv_sec > 0 ||
                 remaining.tv_nsec > slice.tv_nsec) {
                 wait_timeout = &slice;
             }
+            rv = syscall(SYS_futex,
+                         (uint32_t *)(void *)&wait_rings[0]->wake_seq,
+                         FUTEX_WAIT, wait_values[0], wait_timeout, NULL, 0);
         }
-        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->wake_seq,
-                     FUTEX_WAIT, expected, wait_timeout, NULL, 0);
-        plx_shm_waiter_leave(ring);
+        for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+            plx_shm_waiter_leave(wait_rings[ring_index]);
+        }
         waiting = false;
         if (rv == 0 || errno == EAGAIN || errno == EINTR) {
             continue;
@@ -945,8 +1051,10 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 
 out:
     /* 任何退出路径都必须撤销等待登记，避免 daemon 持续做无效唤醒。 */
-    if (waiting && ring != NULL) {
-        plx_shm_waiter_leave(ring);
+    if (waiting) {
+        for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+            plx_shm_waiter_leave(wait_rings[ring_index]);
+        }
     }
     return result;
 }

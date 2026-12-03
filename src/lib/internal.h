@@ -67,5 +67,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
+int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
+                            plx_topic_stats_t *stats);
 
 #endif /* PLEXUS_INTERNAL_H */

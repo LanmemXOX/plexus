@@ -1,8 +1,8 @@
-# Plexus v0.1.8 开发指南
+# Plexus v0.1.9 开发指南
 
 ## 1. 当前目标
 
-v0.1.8 只有一条本机数据面：
+v0.1.9 只有一条本机数据面：
 
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
@@ -105,7 +105,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v5.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v6.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
@@ -118,7 +118,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.8 的本机共享 ring。
+先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.1.9 的本机共享 ring。
 
 后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
 

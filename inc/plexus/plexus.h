@@ -16,6 +16,7 @@
  *   2026-12-03 发布 v0.1.6：topic doorbell 基座与消息槽写入门闩。
  *   2026-12-03 发布 v0.1.7：daemon 接管 topic 级通知唤醒。
  *   2026-12-03 发布 v0.1.8：发布热路径移除每包 flock。
+ *   2026-12-03 发布 v0.1.9：通知模式、统计与 futex_waitv。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -31,8 +32,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 8u
-#define PLX_VERSION_STRING "0.1.8"
+#define PLX_VERSION_PATCH 9u
+#define PLX_VERSION_STRING "0.1.9"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -46,6 +47,18 @@ typedef int plx_sub_id_t;
 typedef struct plx_config_s {
     uint32_t size;
 } plx_config_t;
+
+/* topic 通知面统计；size 用于 ABI 大小校验。
+ * publishes 为累计发布数，notifications 为 daemon 观察到 dirty 的次数，
+ * wakes 为实际 FUTEX_WAKE 调用次数。latest-value 下 notifications 通常远小于
+ * publishes，二者差值反映合并效果。 */
+typedef struct plx_topic_stats_s {
+    uint32_t size;
+    uint32_t waiters;
+    uint64_t publishes;
+    uint64_t notifications;
+    uint64_t wakes;
+} plx_topic_stats_t;
 
 /* 三个字段的生命周期都只覆盖本次回调，回调返回后不得继续持有。 */
 typedef struct plx_msg_s {
@@ -108,6 +121,17 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  *       不保证逐条收到，也不记录 gap。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
+
+/*
+ * 功能：读取指定 topic 的发布/通知统计。
+ * 入参 plx：已打开上下文，不得为空。
+ * 入参 topic：已初始化的完整 topic。
+ * 出参 stats：调用方提供，size 必须等于 sizeof(plx_topic_stats_t)。
+ * 返回值：成功 PLX_OK；参数非法 PLX_ERR_INVAL；topic 未初始化 PLX_ERR_NOTFOUND。
+ * 备注：统计来自共享内存原子计数，只做观测，不参与收发路径。
+ */
+int plx_topic_stats(plx_ctx_t *plx, const char *topic,
+                    plx_topic_stats_t *stats);
 
 /*
  * 功能：为上下文注册一个订阅。

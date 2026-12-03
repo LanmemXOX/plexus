@@ -158,6 +158,33 @@ out:
 }
 
 /*
+ * 功能：读取指定 topic 的发布/通知统计。
+ * 入参 plx：上下文，不得为空。
+ * 入参 topic：已初始化的完整 topic。
+ * 出参 stats：调用方提供，size 必须等于 sizeof(plx_topic_stats_t)。
+ * 返回值：成功 PLX_OK；参数非法 PLX_ERR_INVAL；topic 未初始化 PLX_ERR_NOTFOUND。
+ */
+int plx_topic_stats(plx_ctx_t *plx, const char *topic,
+                    plx_topic_stats_t *stats)
+{
+    int result = PLX_OK;
+
+    if (plx == NULL || !plx_internal_valid_topic(topic, NULL) ||
+        stats == NULL || stats->size != sizeof(*stats)) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
+    result = plx_backend_check(plx);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    result = plx_backend_topic_stats(plx, topic, stats);
+
+out:
+    return result;
+}
+
+/*
  * 功能：订阅精确 topic 并登记同步回调。
  * 入参 plx：已打开上下文，可同时持有多个订阅。
  * 入参 pattern：完整主题字符串，不支持通配符。

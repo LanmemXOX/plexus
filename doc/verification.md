@@ -271,3 +271,23 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 7. `run_perf.sh` 2 topic × 20kpps 冒烟：`perf comparison passed`。
 8. 发布路径的系统调用数通过代码路径审计确认：无 `flock`、`futex`、
    `shm_open`、`mmap` 或其他显式系统调用。
+
+## v0.1.9 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.9`，共享内存协议版本为 v6。
+2. `sh script/run_demo.sh`：两个 topic 均通过，覆盖 `futex_waitv` 双 topic 等待。
+3. daemon 支持 `PLXD_NOTIFY_MODE=adaptive|immediate|spin|timed` 和
+   `PLXD_NOTIFY_INTERVAL_US`；默认 adaptive + 200µs，低 fanout（≤32 waiters）
+   缩短为 50µs。
+4. `plx_topic_stats` 统计验证：100 次发布在 1 个扫描窗口内合并为
+   `notifications=1`、`wakes=1`，订阅者收到最新值 1 条。
+5. `run_topology.sh` 1 writer × 16 topics × 1 subscriber × 200kpps：
+   订阅者约 2.07Mpps，`duplicates=0`、`ooo=0`，`consistency: pass`。
+6. `run_topology.sh` 4W4S × 1Mpps × 3s：4 个订阅者均 `duplicates=0`、
+   `ooo=0`，发布聚合约 2.20Mpps，`consistency: pass`。
+7. `run_topology.sh` 1W16S × 200kpps：全部订阅者 `done=1 valid=1`、
+   `duplicates=0`，`completeness: pass`。
+8. `run_perf.sh` 2 topic × 20kpps 冒烟：`perf comparison passed`。
+9. adaptive / immediate / timed / spin 四种模式均通过冒烟；spin 模式以
+   daemon 常驻 CPU 换取最低通知延迟。
