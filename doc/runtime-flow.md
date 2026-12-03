@@ -87,7 +87,6 @@ plx_subscribe(topic)
 ```text
 plx_pub(topic, data, len)
   ├── 查找 topic 映射
-  ├── flock(arena_fd, LOCK_SH)
   ├── plx_shm_reserve()
   │     └── 原子推进 write_pos，不扫描订阅者
   ├── 按 position % capacity 定位 slot
@@ -97,7 +96,6 @@ plx_pub(topic, data, len)
   ├── release store(slot.sequence = position + 1)
   ├── fetch_add(ring.wake_seq, 1)   # topic 级门铃
   ├── store(ring.dirty = 1)
-  ├── flock(arena_fd, LOCK_UN)
   └── 返回 PLX_OK / 错误码
 ```
 
@@ -148,7 +146,7 @@ daemon 每 200µs 扫描一次 dirty topic；同一 topic 在一个窗口内只�
 | 共享内存 ring | 发布者 ↔ 订阅者 | 写 payload、读 payload | 是 |
 | futex | 订阅者 ↔ topic 门铃 | 订阅者睡眠、daemon 唤醒 | 否 |
 | daemon notifier | dirty topic ↔ 订阅者 | 扫描 dirty、合并唤醒 | 否 |
-| flock | arena | 保护订阅注册与发布之间的竞态 | 否 |
+| flock | arena | 串行化订阅槽注册/退订 | 否 |
 
 简化为：
 
@@ -157,7 +155,7 @@ socket  → 只做 topic 注册
 ring    → 真正传数据
 daemon  → 只发现 dirty 并合并唤醒
 futex   → 只负责“叫醒订阅者”
-flock   → 只负责共享元数据互斥
+flock   → 只负责订阅槽注册/退订互斥
 ```
 
 ## 7. 后续变化
@@ -188,4 +186,4 @@ flock   → 只负责共享元数据互斥
 ```
 
 v0.1.4 已补最小空闲区域复用；v0.1.5 完成 perf 适配；v0.1.6 增加 topic doorbell 基座和槽位写入门闩；
-v0.1.7 由 daemon 接管 topic 级通知唤醒。
+v0.1.7 由 daemon 接管 topic 级通知唤醒；v0.1.8 发布路径移除 flock。

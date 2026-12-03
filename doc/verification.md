@@ -255,3 +255,19 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 8. 通知窗口实测 daemon CPU 约 1.6%。固定 200µs 窗口会降低单订阅者的
    最新值交付频率（200kpps 下约 52kpps），这是 v0.1.9 adaptive / immediate
    模式要解决的中间态，不是发布路径回退。
+
+## v0.1.8 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.8`。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. `plx_pub` 删除 `flock(LOCK_SH)` / `flock(LOCK_UN)`；发布路径只做
+   `write_pos` 预留、slot 写入、`wake_seq` 递增和 `dirty` 置位。
+4. 发布路径不再遍历订阅者、不调用 futex；订阅注册/退订仍保留 arena 独占锁。
+5. `run_topology.sh` 4W4S × 1Mpps × 3s：4 个订阅者均 `duplicates=0`、
+   `ooo=0`，`consistency: pass`；发布聚合约 2.32Mpps。
+6. `run_topology.sh` 1W16S × 200kpps：全部订阅者 `done=1 valid=1`、
+   `duplicates=0`，`completeness: pass`。
+7. `run_perf.sh` 2 topic × 20kpps 冒烟：`perf comparison passed`。
+8. 发布路径的系统调用数通过代码路径审计确认：无 `flock`、`futex`、
+   `shm_open`、`mmap` 或其他显式系统调用。

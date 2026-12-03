@@ -10,6 +10,7 @@
  *   2026-11-26 合并同构的资源名与 flock 辅助函数，拆分 ring 校验并简化计数。
  *   2026-11-26 poll 等待状态统一在出口清除，避免异常路径遗留唤醒标志。
  *   2026-12-03 订阅改为每订阅独立绑定，plx_poll 遍历多订阅。
+ *   2026-12-03 发布热路径移除 flock，只写 slot / write_pos / wake_seq / dirty。
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -626,7 +627,7 @@ out:
  * 入参 data：payload 地址。
  * 入参 len：payload 长度。
  * 返回值：成功 PLX_OK，未初始化 NOTFOUND，其他失败为负数。
- * 备注：发布路径不再 shm_open/mmap，业务数据不经过 daemon 或 socket。
+ * 备注：发布路径不 shm_open/mmap、不 flock、不 futex，业务数据不经过 daemon 或 socket。
  */
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len)
@@ -637,7 +638,6 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     plx_shm_slot_t *slots = NULL;
     plx_shm_slot_t *slot = NULL;
     uint64_t position = 0u;
-    int rv = 0;
     int result = PLX_OK;
 
     entry = plx_shm_find_topic(state, topic);
@@ -646,13 +646,9 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
         goto out;
     }
     ring = entry->ring;
-    result = plx_shm_flock(state->arena_fd, LOCK_SH);
-    if (result != PLX_OK) {
-        goto out;
-    }
     result = plx_shm_reserve(ring, &position);
     if (result != PLX_OK) {
-        goto unlock;
+        goto out;
     }
     slots = (plx_shm_slot_t *)(ring + 1);
     slot = &slots[position % ring->capacity];
@@ -668,11 +664,6 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     (void)atomic_fetch_add_explicit(&ring->wake_seq, 1u, memory_order_release);
     atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
 
-unlock:
-    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
-    if (rv != PLX_OK && result == PLX_OK) {
-        result = rv;
-    }
 out:
     return result;
 }

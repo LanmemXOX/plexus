@@ -1,8 +1,8 @@
-# Plexus daemon 全局共享内存方案（v0.1.7）
+# Plexus daemon 全局共享内存方案（v0.1.8）
 
 ## 1. 目标与边界
 
-v0.1.7 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
+v0.1.8 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 
 - daemon 创建全局 POSIX shm arena，并按页扩展；
 - 每个 topic 的写入区域由 daemon 分配，记录固定 `offset / region_size / capacity`；
@@ -12,7 +12,7 @@ v0.1.7 把原先空置的 `plexusd` 用于唯一的全局共享内存管理：
 - 本分支只保留这一条共享内存数据面，没有编译期后端选择，`plx_topic_init` 是每个
   topic 使用前的必经步骤。
 
-v0.1.7 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
+v0.1.8 不做 daemon 崩溃后的 topic 恢复、区域回收复用、跨节点传输、DPDK 或 eBPF 数据面。
 
 ## 2. 进程与数据路径
 
@@ -68,7 +68,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 - `magic / version / header_size / page_size`：识别布局；
 - `mapped_size`：当前按页扩展后的文件大小；
-- `max_size`：v0.1.7 全局上限 1 GiB；
+- `max_size`：v0.1.8 全局上限 1 GiB；
 - `topic_count`：已经分配的固定 topic 数。
 
 第一个 topic 从第 1 页开始，后续区域连续、页对齐、不重叠。
@@ -121,7 +121,7 @@ lib 在首次 topic_init 时建立控制连接并在上下文生命周期内复�
 
 ### 6.1 注册与发布
 
-`flock(arena_fd, LOCK_SH)` 用于发布，`LOCK_EX` 用于订阅槽注册/退订。共享锁仍允许多个发布者并发执行预留；独占锁防止新订阅者的初始游标跨越已经提交的消息。v0.1.7 仍在发布路径保留该锁，v0.1.8 移除前会先确认注册/退订只依赖原子协议。
+v0.1.8 起发布路径不再加 `flock`：发布者只做原子预留、写槽、release 提交和门铃写入。订阅槽注册/退订仍使用 `flock(arena_fd, LOCK_EX)`，用于串行化槽位分配；新订阅者以注册瞬间的 `write_pos` 作为初始游标，配合 slot sequence 校验，不需要发布者参与加锁。
 
 订阅槽状态为：
 
@@ -139,6 +139,7 @@ FREE -> REGISTERING -> ACTIVE
 4. 先把 `slot.sequence` 置为 `WRITING | (position + 1)`，再写 payload 和 payload 长度；
 5. release 写 `slot.sequence = position + 1`；
 6. release 递增 topic 级 `wake_seq` 并置 `dirty = 1`，不遍历订阅者、不调用 futex；
+   发布路径没有 `flock` 或其他系统调用；
 7. 没有订阅者也写入 ring；订阅者只取最新可读值。
 
 ### 6.3 接收
@@ -160,13 +161,13 @@ daemon 每 200µs 扫描所有 active topic：对 `dirty` 做 exchange，若变�
 - topic 引用归零后区域进入空闲链表并可复用；当前没有代际标识，复用边界依赖引用计数和正常关闭；
 - 已映射客户端在 daemon 异常退出后可能暂时继续访问旧页，但这不是受支持的恢复语义。
 
-## 8. v0.1.7 限制
+## 8. v0.1.8 限制
 
 - 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
 - 每 topic 固定 16 个订阅槽；
 - 空闲区域只复用，不主动缩容、不整理碎片；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
-- `flock` 仍是 v0.1.7 发布路径的全局协调锁，v0.1.8 移除，后续可按 topic 拆分；
+- 发布路径已无 `flock`；订阅槽注册/退订仍使用 arena 独占锁，后续可按 topic 拆分；
 - 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
 - 本轮只做 topic 门铃、daemon 合并唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
 - 通知窗口固定 200µs，尚无 immediate / adaptive / spin 模式和通知统计，v0.1.9 补齐；

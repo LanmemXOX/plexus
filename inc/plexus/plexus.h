@@ -15,6 +15,7 @@
  *   2026-12-03 发布 v0.1.5：perf 适配单上下文与最新值语义。
  *   2026-12-03 发布 v0.1.6：topic doorbell 基座与消息槽写入门闩。
  *   2026-12-03 发布 v0.1.7：daemon 接管 topic 级通知唤醒。
+ *   2026-12-03 发布 v0.1.8：发布热路径移除每包 flock。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -30,8 +31,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 7u
-#define PLX_VERSION_STRING "0.1.7"
+#define PLX_VERSION_PATCH 8u
+#define PLX_VERSION_STRING "0.1.8"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
