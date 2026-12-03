@@ -111,7 +111,7 @@ static inline uint32_t perf_topic_slot_count(uint32_t request_size,
 
 /* 拓扑上限：单个 perfTX 承载的发布者标识最多 16 个；订阅者上限由库的
  * PLX_SHM_MAX_SUBSCRIBERS 决定，脚本层负责校验并给出明确错误。 */
-#define PERF_SUBSCRIBERS_MAX 16u
+#define PERF_SUBSCRIBERS_MAX 256u
 #define PERF_WRITERS_MAX PERF_SUBSCRIBERS_MAX
 /* 未指定 CPU 或 CPU 集合时的哨兵值。 */
 #define PERF_CPU_NONE (-1)
@@ -120,7 +120,7 @@ static inline uint32_t perf_topic_slot_count(uint32_t request_size,
 /* 单个进程可解析的 CPU 集合上限：非 0 起点的连续区间会被展开，留足余量。 */
 #define PERF_CPUS_MAX 256u
 /* 启动栅栏：一次最多集齐 64 个进程（16 写者 + 16 订阅者 的宽松上限）。 */
-#define PERF_BARRIER_EXPECT_MAX 64u
+#define PERF_BARRIER_EXPECT_MAX 512u
 /* 集齐后到统一窗口起点的提前量上限，单位毫秒。 */
 #define PERF_BARRIER_LEAD_MAX_MS 1000u
 #define PERF_BARRIER_LEAD_DEFAULT_MS 20u

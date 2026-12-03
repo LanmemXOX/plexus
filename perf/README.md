@@ -106,11 +106,12 @@ v0.1.5 起 perf 工具已适配单上下文：
 | `--csv` | 无 | 文件路径 | 每轮一行的机器可读结果 |
 | `--cpus` | 进程可用集合 | 如 `0`、`0,1`、`0-3` | 拓扑可用的 CPU 列表（`run_topology.sh` 使用） |
 | `--writers` | `1` | 1..16 | 发布者进程数；每个写者有自己的 `writer_id` |
-| `--subscribers` | `1` | 1..16（`PERF_SUBSCRIBERS_MAX`） | 同一 topic 的订阅者进程数 |
+| `--subscribers` | `1` | 1..256（`PERF_SUBSCRIBERS_MAX`） | 订阅者进程数；超过 16 时由拓扑脚本按 topic 分片 |
 | `--pin` | `round-robin` | `round-robin` / `none` | 进程按 CPU 列表轮转绑定，并打印 pid→cpu 映射 |
 | `--writer-id` | `0` | 0..15 | 单进程直接指定写者编号（`run_topology.sh` 内部使用） |
-| `--subscriber-id` | `0` | 0..15 | 单进程直接指定订阅者编号（`run_topology.sh` 内部使用） |
+| `--subscriber-id` | `0` | 0..255 | 单进程直接指定订阅者编号（`run_topology.sh` 内部使用） |
 | `--cpu` | 不绑定 | 0..65535 | 单进程绑定到指定 CPU（`run_topology.sh` 内部使用） |
+| `--subscribe-mode` | `auto` | `auto` / `all` / `single` | 订阅者进程订阅全部 topic 还是单个 topic；`auto` 在 subscribers>16 时用 `single` |
 
 全局 topic 数不受限制，总 topic 数只受 1 GiB arena 与系统内存约束。
 `--topic-size` 决定每个 topic 的 ring 容量，布局来自 `src/lib/shm_protocol.h`：
@@ -127,8 +128,10 @@ ring 头 `sizeof(plx_shm_ring_t)` = 4288 B、每个槽 `sizeof(plx_shm_slot_t)` 
 因此 v0.1.5 起 `pub_errors` 预期为 0，`loss` / `gaps` 只作覆盖统计，不再作为失败条件。
 
 `run_topology.sh` 因此在未显式给 `--topic-size` 时按拓扑自动放大：
-`subscribers>=2` 或 `writers>=2` 用 `1048576`（253 槽），
-`subscribers>=16` 用 `4194304`（1018 槽），单写单读仍用 `65536`（14 槽）。
+每 topic 订阅者数 `>=2` 或 `writers>=2` 用 `1048576`（253 槽），
+每 topic 订阅者数 `>=16` 用 `4194304`（1018 槽），单写单读仍用 `65536`（14 槽）。
+订阅进程数超过单 ring 的 16 个槽位时，`--subscribe-mode auto` 会让每个订阅者只订阅
+一个 topic（`subscriber_id % topics`），因此 150 个订阅进程至少需要 10 个 topic。
 显式给出的值不被改写；CSV 的 `topic_size` / `topic_slots` 两列记录实际值与
 由 `src/lib/shm_protocol.h` 布局推导出的槽数，报告与阶段二数据对比时必须带上
 这两列，否则不同容量的结果不可比：**阶段二的 2 槽数据（`--topic-size 12512`）
@@ -388,8 +391,8 @@ perf/script/run_topology.sh --cpus 0,1 \
 "多进程组"是两套不同口径：
 
 1. 解析 `--cpus`（`0`、`0,1`、`0-3` 或混合），未给时取 `/proc/self/status`
-   的 `Cpus_allowed_list`；`--subscribers` 上限对齐 `PERF_SUBSCRIBERS_MAX`（16），
-   超限直接报错；
+   的 `Cpus_allowed_list`；`--subscribers` 上限对齐 `PERF_SUBSCRIBERS_MAX`（256），
+   超过单 ring 槽位时按 `--subscribe-mode` 自动分片；
 2. 按 `--pin round-robin`（默认）把写者和订阅者依次轮转分配到 CPU 列表，
    每进程用 `taskset -c` 绑定；`--pin none` 时不绑定；
 3. 打印 `pid=... role=perfTX writer=N affinity=...` 形式**实际** pid→cpu 映射

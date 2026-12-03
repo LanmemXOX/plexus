@@ -291,3 +291,29 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 8. `run_perf.sh` 2 topic × 20kpps 冒烟：`perf comparison passed`。
 9. adaptive / immediate / timed / spin 四种模式均通过冒烟；spin 模式以
    daemon 常驻 CPU 换取最低通知延迟。
+
+## v0.1.10 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.10`，共享内存协议版本为 v6。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. daemon 控制连接上限提升到 256；150 个订阅进程均可注册和接收。
+4. `run_topology.sh` 1 writer × 16 topics × 150 subscribers × 60kpps/topic：
+   `published_pps=959865.9`（目标 960k）、150 行 `SUBSCRIBER` 全部
+   `done=1 valid=1`、`duplicates=0`，`completeness: pass`、`consistency: pass`。
+5. 同口径 subscribers=50 / 100 / 150：目标 960kpps 时实际 959974 / 960023 /
+   959866，说明 writer pps 不随订阅者数量坍塌。
+6. 4 writers × 16 topics × 150 subscribers × 25kpps/topic：
+   `published_pps=1595206.6`（目标 1.6M）、`duplicates=0`、
+   `completeness: pass`、`consistency: pass`。
+7. 4W4S × 1Mpps × 3s：4 个 writer 均约 1.0Mpps、CPU 36%–41%，
+   `published_pps=3999856.5`、`duplicates=0`。
+8. v0.1.5 基线同机对比：4W4S × 1Mpps 时 4 个 writer 各约 0.577Mpps、
+   CPU 96%–97%，聚合 2.305Mpps；v0.1.10 达到 4.0Mpps 且 writer CPU
+   降到约 36%–41%。
+9. 1W × 16T × 16S × 10kpps/topic 对比：v0.1.5 writer CPU 63.7%，
+   v0.1.10 降到 9.7%，两者均达到 160kpps。
+10. payload / topic / writer 矩阵：1W1T×16S 的 256B / 1KB / 4KB，
+    4W4T×16S 1KB，4W16T×16S 4KB，全部 `duplicates=0`、`consistency: pass`。
+11. `plx_topic_stats`：100 次发布合并为 `notifications=1`、`wakes=1`；
+    adaptive / immediate / spin / timed 四种通知模式均通过冒烟。

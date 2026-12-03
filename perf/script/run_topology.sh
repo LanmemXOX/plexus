@@ -31,6 +31,7 @@ spin_us=0
 warmup_ms=200
 rx_idle_mode=block
 again_mode=stall
+subscribe_mode=auto
 repeat=1
 csv_path=""
 do_build=1
@@ -46,8 +47,9 @@ Usage: run_topology.sh [options]
 
   --cpus LIST               CPU set, e.g. 0 | 0,1 | 0-3; default: allowed CPUs
   --writers N               publisher processes, 1..16, default 1
-  --subscribers N           subscriber processes per topic set, 1..16, default 1
+  --subscribers N           subscriber processes, default 1; >16 requires topic sharding
   --topics N                topics per writer, default 1
+  --subscribe-mode MODE     auto|all|single, default auto
   --pin round-robin|none    bind processes over the CPU list, default round-robin
   --rate PPS                target packets/s per writer per topic, default 1000
   --size BYTES              payload bytes, 32..4096, default 256
@@ -124,6 +126,7 @@ while [ $# -gt 0 ]; do
         --warmup-ms) warmup_ms=$2; shift 2 ;;
         --rx-idle-mode) rx_idle_mode=$2; shift 2 ;;
         --again-mode) again_mode=$2; shift 2 ;;
+        --subscribe-mode) subscribe_mode=$2; shift 2 ;;
         --repeat) repeat=$2; shift 2 ;;
         --csv) csv_path=$2; shift 2 ;;
         --no-build) do_build=0; shift ;;
@@ -144,6 +147,10 @@ esac
 case $again_mode in
     stall|drop) ;;
     *) fail "--again-mode must be stall or drop" ;;
+esac
+case $subscribe_mode in
+    auto|all|single) ;;
+    *) fail "--subscribe-mode must be auto, all or single" ;;
 esac
 for pair in "writers:$writers" "subscribers:$subscribers" "topics:$topics" \
             "repeat:$repeat" "rate:$rate" "size:$size" "duration:$duration" \
@@ -178,8 +185,26 @@ fi
 if [ "$shm_max_subscribers" -lt 1 ]; then
     fail "cannot read PLX_SHM_MAX_SUBSCRIBERS from $SHM_HEADER"
 fi
-if [ "$subscribers" -lt 1 ] || [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-    fail "--subscribers must be 1..$shm_max_subscribers (PLX_SHM_MAX_SUBSCRIBERS)"
+if [ "$subscribers" -lt 1 ]; then
+    fail "--subscribers must be at least 1"
+fi
+if [ "$subscribe_mode" = "auto" ]; then
+    if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
+        subscribe_mode=single
+    else
+        subscribe_mode=all
+    fi
+fi
+if [ "$subscribe_mode" = "single" ]; then
+    subs_per_topic=$(( (subscribers + topics - 1) / topics ))
+    if [ "$subs_per_topic" -gt "$shm_max_subscribers" ]; then
+        fail "--subscribers $subscribers over --topics $topics exceeds $shm_max_subscribers per topic; raise --topics or use --subscribe-mode all with <=$shm_max_subscribers"
+    fi
+else
+    if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
+        fail "--subscribe-mode all supports at most $shm_max_subscribers subscribers; use single with more topics"
+    fi
+    subs_per_topic=$subscribers
 fi
 
 # 拓扑默认区域大小：历史背压模型下，12512 名义值只有 2 槽；多订阅者或多写者时
@@ -190,9 +215,9 @@ fi
 #   subscribers>=16             -> 4194304（1018 槽）
 # 显式 --topic-size 时不改，由调用方自行负责；CSV 里记录实际值与推导槽数。
 if [ "$topic_size_given" -eq 0 ]; then
-    if [ "$subscribers" -ge 16 ]; then
+    if [ "$subs_per_topic" -ge 16 ]; then
         topic_size=4194304
-    elif [ "$subscribers" -ge 2 ] || [ "$writers" -ge 2 ]; then
+    elif [ "$subs_per_topic" -ge 2 ] || [ "$writers" -ge 2 ]; then
         topic_size=1048576
     else
         topic_size=65536
@@ -311,10 +336,13 @@ if [ ! -x "$BIN_DIR/plexusd" ]; then
     fail "$BIN_DIR/plexusd missing; build first or drop --no-build"
 fi
 
-# 每个 writer 都发布同一组 topic 名；订阅者订阅全部 topic，按 writer_id 分桶。
+# 每个 writer 都发布同一组 topic 名；默认订阅者订阅全部 topic，按 writer_id 分桶。
+# 订阅进程数超过单 ring 槽位时，auto 模式改为每个订阅者只订阅一个 topic。
 topic_csv=""
+topic_names=()
 t=0
 while [ "$t" -lt "$topics" ]; do
+    topic_names+=("perf.t${t}")
     if [ -z "$topic_csv" ]; then
         topic_csv="perf.t${t}"
     else
@@ -413,8 +441,8 @@ if [ -n "$csv_path" ]; then
 fi
 
 print_environment
-printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s\n' \
-    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics"
+printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s subscribe_mode=%s\n' \
+    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics" "$subscribe_mode"
 printf 'config: size=%sB topic_size=%sB rate=%spps/writer/topic duration=%ss ' \
     "$size" "$topic_size" "$rate" "$duration"
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s again_mode=%s\n' \
@@ -465,9 +493,14 @@ run_round()
         else
             cpu_args=()
         fi
+        if [ "$subscribe_mode" = "single" ]; then
+            sub_topic_csv=${topic_names[$((subscriber_i % topics))]}
+        else
+            sub_topic_csv=$topic_csv
+        fi
         spawn_pinned "$((writers + subscriber_i))" "perfRX sub=$subscriber_i" \
             "$LOG_DIR/s${subscriber_i}_rx.log" \
-            "$BIN_DIR/perfRX" --topics "$topic_csv" --writers "$writers" \
+            "$BIN_DIR/perfRX" --topics "$sub_topic_csv" --writers "$writers" \
             --subscriber-id "$subscriber_i" --rate "$rate" --size "$size" \
             --topic-size "$topic_size" --duration "$duration" \
             --timeout-ms "$timeout_ms" --warmup-ms "$warmup_ms" \

@@ -1,6 +1,6 @@
 # Plexus
 
-Linux 本机发布/订阅中间件，当前版本 **v0.1.9**。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.1.10**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
@@ -9,6 +9,14 @@ Linux 本机发布/订阅中间件，当前版本 **v0.1.9**。公共 API 与 de
 - 后端实现位于 `src/lib/backend_shm.c`，文件名与实现一致，不再保留历史名称。
 
 ## 版本状态
+
+v0.1.10 在 v0.1.9 基础上完成：
+
+- daemon 控制连接上限提升到 256，支持 150 个订阅进程；
+- 拓扑脚本支持订阅者超过 16 时按 topic 分片；
+- 8 核 × 50 / 100 / 150 订阅进程验收通过，writer pps 未随订阅者数坍塌；
+- 16 topic × 16 subscriber 下 writer CPU 从 v0.1.5 的 63.7% 降到 9.7%；
+- 4W4S × 1Mpps 与 4W × 16T × 150S × 1.6Mpps 均 `duplicates=0`。
 
 v0.1.9 在 v0.1.8 基础上完成：
 
@@ -78,9 +86,9 @@ v0.1.0 的初版目标保持有效：
 - 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
 - 公共 API、双进程 demo 和 perf 压测工具可用；topic 扩容验收点已整理为 CI 清单；
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
-- 共享内存协议版本为 v6，库版本与本文档统一标记为 v0.1.9。
+- 共享内存协议版本为 v6，库版本与本文档统一标记为 v0.1.10。
 
-v0.1.9 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
+v0.1.10 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
 后续 v0.2.0 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
 当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
@@ -130,7 +138,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.1.9   # 版本化库文件
+build/lib/libplexus.so.0.1.10   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -181,10 +189,11 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## v0.1.9 已知限制
+## v0.1.10 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
-- 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
+- 每 topic 最多 16 个订阅者，150 个订阅进程需要至少 10 个 topic 分片；
+- daemon 控制连接上限为 256；
 - 未初始化 topic 的发布/订阅返回 `PLX_ERR_NOTFOUND`；
 - 发布不因慢订阅者阻塞；订阅者只取最新可读值，中间消息可能被覆盖；
 - 不做 topic 老化/主动缩容、daemon 崩溃恢复或跨节点传输；
@@ -216,6 +225,8 @@ v0.1.8 开发验证（2026-12-03）覆盖：发布路径删除 flock 和 futex�
 4W4S × 1Mpps duplicates=0，demo 与 perf 冒烟通过。
 v0.1.9 开发验证（2026-12-03）覆盖：adaptive/immediate/timed/spin 模式、
 16 topic futex_waitv、通知统计、4W4S × 1Mpps duplicates=0。
+v0.1.10 开发验证（2026-12-03）覆盖：8 核 50/100/150 订阅进程、
+4W × 16T × 150S × 1.6Mpps、payload/topic/writer 矩阵，全部 `duplicates=0`。
 原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 

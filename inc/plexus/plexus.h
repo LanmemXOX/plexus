@@ -17,6 +17,7 @@
  *   2026-12-03 发布 v0.1.7：daemon 接管 topic 级通知唤醒。
  *   2026-12-03 发布 v0.1.8：发布热路径移除每包 flock。
  *   2026-12-03 发布 v0.1.9：通知模式、统计与 futex_waitv。
+ *   2026-12-03 发布 v0.1.10：完成高进程数通知面验收。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -32,8 +33,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 1u
-#define PLX_VERSION_PATCH 9u
-#define PLX_VERSION_STRING "0.1.9"
+#define PLX_VERSION_PATCH 10u
+#define PLX_VERSION_STRING "0.1.10"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
