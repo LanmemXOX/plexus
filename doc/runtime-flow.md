@@ -75,8 +75,6 @@ plx_subscribe(topic)
   │     ├── 找 FREE
   │     ├── CAS FREE -> REGISTERING
   │     ├── read_pos = write_pos
-  │     ├── waiting = 0
-  │     ├── wake_sequence = 0
   │     ├── owner_token = pid + state
   │     └── state = ACTIVE
   ├── active_subscribers++
@@ -93,13 +91,12 @@ plx_pub(topic, data, len)
   ├── plx_shm_reserve()
   │     └── 原子推进 write_pos，不扫描订阅者
   ├── 按 position % capacity 定位 slot
+  ├── slot.sequence = WRITING | (position + 1)
   ├── memcpy(payload -> slot)
   ├── payload_len = len
   ├── release store(slot.sequence = position + 1)
-  ├── 对每个 ACTIVE subscriber：
-  │     └── 如果 waiting != 0：
-  │           ├── wake_sequence++
-  │           └── futex(WAKE, &wake_sequence)
+  ├── fetch_add(ring.wake_seq, 1)   # topic 级门铃
+  ├── store(ring.dirty = 1)
   ├── flock(arena_fd, LOCK_UN)
   └── 返回 PLX_OK / 错误码
 ```
@@ -108,7 +105,8 @@ plx_pub(topic, data, len)
 
 - 无论有没有订阅者，`plx_pub` 都写入 ring；
 - 发布路径不读取订阅者游标，不因慢订阅者返回 `PLX_ERR_BUSY`；
-- 订阅者数量只影响 futex 唤醒成本；
+- 发布路径不遍历订阅者，也不执行 futex 唤醒；
+- 订阅者数量不影响发布路径的系统调用次数；
 - ring 槽位不足时覆盖旧值，订阅者下一次 poll 只取最新值。
 
 ## 5. 轮询路径
@@ -121,25 +119,26 @@ plx_poll(timeout_ms)
         │     ├── 读 write_pos；若 read_pos < write_pos
         │     ├── 取 write_pos - 1 对应的最新 slot
         │     ├── 校验 slot.sequence == write_pos
+        │     ├── 复制 payload 到本地并二次校验 slot.sequence
         │     ├── 回调该订阅的 callback(user_data)
         │     └── read_pos = write_pos
         ├── 处理到消息 -> 返回 1
         ├── timeout_ms == 0 -> 返回 0
-        ├── 选择一个订阅等待：
-        │     ├── waiting = 1
-        │     ├── expected = wake_sequence
+        ├── 选择一个订阅等待 topic 门铃：
+        │     ├── waiter_count++
+        │     ├── expected = ring.wake_seq
         │     ├── 再检查所有订阅
-        │     ├── 单订阅：futex(WAIT) 使用完整剩余超时
+        │     ├── 单订阅：futex(WAIT, &ring.wake_seq) 使用完整剩余超时
         │     ├── 多订阅：futex(WAIT) 使用 10ms 短超时后重新扫描
-        │     └── waiting = 0
+        │     └── waiter_count--
         └── 根据 futex 返回：
               ├── 0 / EAGAIN / EINTR -> 继续循环
               ├── ETIMEDOUT -> 检查总超时后继续或返回 0
               └── 其他错误 -> 返回 PLX_ERR_IO
 ```
 
-多订阅当前使用短超时轮询等待，保证任意订阅到达后最迟约 10ms 被重新扫描；
-后续可改为 eventfd / epoll 或 futex_waitv。
+daemon 每 200µs 扫描一次 dirty topic；同一 topic 在一个窗口内只执行一次
+`FUTEX_WAKE(INT_MAX)`。多订阅当前仍使用短超时轮询等待，v0.1.9 改为 `futex_waitv`。
 
 ## 6. 三套机制的关系
 
@@ -147,7 +146,8 @@ plx_poll(timeout_ms)
 | --- | --- | --- | --- |
 | 控制 socket | 进程 ↔ daemon | 注册 topic、返回区域元数据 | 否 |
 | 共享内存 ring | 发布者 ↔ 订阅者 | 写 payload、读 payload | 是 |
-| futex | 订阅者槽 ↔ 发布者 | 订阅者睡眠、发布者唤醒 | 否 |
+| futex | 订阅者 ↔ topic 门铃 | 订阅者睡眠、daemon 唤醒 | 否 |
+| daemon notifier | dirty topic ↔ 订阅者 | 扫描 dirty、合并唤醒 | 否 |
 | flock | arena | 保护订阅注册与发布之间的竞态 | 否 |
 
 简化为：
@@ -155,6 +155,7 @@ plx_poll(timeout_ms)
 ```text
 socket  → 只做 topic 注册
 ring    → 真正传数据
+daemon  → 只发现 dirty 并合并唤醒
 futex   → 只负责“叫醒订阅者”
 flock   → 只负责共享元数据互斥
 ```
@@ -175,11 +176,16 @@ flock   → 只负责共享元数据互斥
 
 发布：
   写入路径不扫描订阅者，不因订阅者慢而返回 busy
-  订阅者只影响 futex 唤醒
+  只写 slot / write_pos / wake_seq / dirty
+
+通知：
+  daemon 扫描 dirty topic，按 topic 合并唤醒
+  一次窗口内一个 topic 只调用一次 FUTEX_WAKE
 
 轮询：
   只取最新可读消息
   不逐条补发，不记录 gap
 ```
 
-v0.1.4 已补最小空闲区域复用；v0.1.5 完成 perf 适配；v0.1.6 增加 topic doorbell 基座和槽位写入门闩。
+v0.1.4 已补最小空闲区域复用；v0.1.5 完成 perf 适配；v0.1.6 增加 topic doorbell 基座和槽位写入门闩；
+v0.1.7 由 daemon 接管 topic 级通知唤醒。

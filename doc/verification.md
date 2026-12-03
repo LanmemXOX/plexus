@@ -236,3 +236,22 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 5. `run_topology.sh` 4 writers × 4 subscribers × 1 topic × 1Mpps 回归：
    4 个订阅者均 `duplicates=0`、`ooo=0`、`valid=1`，`consistency: pass`。
 6. 发布热路径本批次仍保留 `flock` 和 per-subscriber 唤醒，下一批次继续解耦。
+
+## v0.1.7 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.7`。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. 订阅者改为等待 ring 的 topic 级 `wake_seq`；`waiter_count` 在进入
+   `FUTEX_WAIT` 前递增、退出后递减，等待前重新检查全部订阅以处理 lost wake。
+4. daemon 每 200µs 扫描 active topic，对 `dirty` 做 exchange；存在等待者时
+   每个 topic 在一个扫描窗口内只执行一次 `FUTEX_WAKE(INT_MAX)`。
+5. `run_topology.sh` 1W1S / 1W4S / 1W16S × 200kpps：全部 `done=1 valid=1`、
+   `duplicates=0`、`ooo=0`，`completeness: pass`、`consistency: pass`。
+6. `run_topology.sh` 4W4S × 1Mpps × 3s：4 个订阅者均 `duplicates=0`、
+   `ooo=0`，`consistency: pass`；发布聚合约 2.42Mpps。
+7. `run_perf.sh` 2 topic × 20kpps 冒烟：`perf comparison passed`，
+   `malformed=0`，loss 仍按最新值覆盖统计。
+8. 通知窗口实测 daemon CPU 约 1.6%。固定 200µs 窗口会降低单订阅者的
+   最新值交付频率（200kpps 下约 52kpps），这是 v0.1.9 adaptive / immediate
+   模式要解决的中间态，不是发布路径回退。

@@ -379,25 +379,18 @@ out:
     return result;
 }
 
-/* 只对已发布等待状态的订阅者执行 futex 唤醒。 */
-static int plx_shm_wake(plx_shm_subscriber_t *subscriber)
+/* 订阅者在进入 topic 级 futex 等待前登记，供 daemon 判断是否值得唤醒。 */
+static void plx_shm_waiter_enter(plx_shm_ring_t *ring)
 {
-    long rv = 0;
-    int result = PLX_OK;
-
-    if (atomic_load_explicit(&subscriber->waiting, memory_order_acquire) == 0u) {
-        goto out;
-    }
-    (void)atomic_fetch_add_explicit(&subscriber->wake_sequence, 1u,
+    (void)atomic_fetch_add_explicit(&ring->waiter_count, 1u,
                                     memory_order_acq_rel);
-    rv = syscall(SYS_futex, (uint32_t *)(void *)&subscriber->wake_sequence,
-                 FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-    if (rv < 0) {
-        result = PLX_ERR_IO;
-    }
+}
 
-out:
-    return result;
+/* 订阅者退出等待后撤销登记。 */
+static void plx_shm_waiter_leave(plx_shm_ring_t *ring)
+{
+    (void)atomic_fetch_sub_explicit(&ring->waiter_count, 1u,
+                                    memory_order_acq_rel);
 }
 
 /* 预留一个单调写位置，不依赖订阅者游标。 */
@@ -644,7 +637,6 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     plx_shm_slot_t *slots = NULL;
     plx_shm_slot_t *slot = NULL;
     uint64_t position = 0u;
-    size_t index = 0u;
     int rv = 0;
     int result = PLX_OK;
 
@@ -672,17 +664,9 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     }
     slot->payload_len = (uint32_t)len;
     atomic_store_explicit(&slot->sequence, position + 1u, memory_order_release);
-    atomic_store_explicit(&ring->wake_seq, position + 1u, memory_order_release);
+    /* 门铃单调递增，避免多写者按完成顺序回退；daemon 只在本 topic dirty 时唤醒。 */
+    (void)atomic_fetch_add_explicit(&ring->wake_seq, 1u, memory_order_release);
     atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
-    for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
-        if (atomic_load_explicit(&ring->subscribers[index].state,
-                                 memory_order_acquire) == PLX_SHM_SUB_ACTIVE) {
-            rv = plx_shm_wake(&ring->subscribers[index]);
-            if (rv != PLX_OK && result == PLX_OK) {
-                result = rv;
-            }
-        }
-    }
 
 unlock:
     rv = plx_shm_flock(state->arena_fd, LOCK_UN);
@@ -848,7 +832,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     plx_shm_state_t *state = plx->backend_state;
     plx_subscription_t *subscription = NULL;
     plx_backend_sub_t *binding = NULL;
-    plx_shm_subscriber_t *subscriber = NULL;
+    plx_shm_ring_t *ring = NULL;
     struct timespec deadline;
     struct timespec remaining;
     struct timespec slice;
@@ -899,14 +883,14 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
 
-        /* 多订阅暂以短超时轮询等待；单订阅保持原来的完整 futex 等待。 */
+        /* 订阅者等待 topic 级门铃；daemon 在 dirty 时执行合并后的 FUTEX_WAKE。 */
         subscription = plx->subscriptions;
         binding = subscription->backend;
-        subscriber = &binding->topic->ring->subscribers[binding->subscriber_index];
-        atomic_store_explicit(&subscriber->waiting, 1u, memory_order_release);
+        ring = binding->topic->ring;
+        plx_shm_waiter_enter(ring);
         waiting = true;
-        expected = atomic_load_explicit(&subscriber->wake_sequence,
-                                        memory_order_acquire);
+        expected = (uint32_t)atomic_load_explicit(&ring->wake_seq,
+                                                  memory_order_acquire);
         progress = false;
         for (subscription = plx->subscriptions;
              subscription != NULL && handled < PLX_POLL_BATCH;
@@ -921,7 +905,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             }
         }
         if (progress) {
-            atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+            plx_shm_waiter_leave(ring);
             waiting = false;
             continue;
         }
@@ -944,9 +928,9 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                 wait_timeout = &slice;
             }
         }
-        rv = syscall(SYS_futex, (uint32_t *)(void *)&subscriber->wake_sequence,
+        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->wake_seq,
                      FUTEX_WAIT, expected, wait_timeout, NULL, 0);
-        atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+        plx_shm_waiter_leave(ring);
         waiting = false;
         if (rv == 0 || errno == EAGAIN || errno == EINTR) {
             continue;
@@ -969,9 +953,9 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     }
 
 out:
-    /* 任何退出路径都必须撤销等待标志，否则后续发布端会多走一次唤醒。 */
-    if (waiting && subscriber != NULL) {
-        atomic_store_explicit(&subscriber->waiting, 0u, memory_order_release);
+    /* 任何退出路径都必须撤销等待登记，避免 daemon 持续做无效唤醒。 */
+    if (waiting && ring != NULL) {
+        plx_shm_waiter_leave(ring);
     }
     return result;
 }

@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/futex.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -34,6 +36,7 @@
 #define PLXD_MAX_CLIENTS 64u
 #define PLXD_MAX_CLIENT_TOPICS 1024u
 #define PLXD_INDEX_TOMBSTONE SIZE_MAX
+#define PLXD_NOTIFY_INTERVAL_NS 200000L
 
 typedef struct plxd_free_block_s {
     uint64_t offset;
@@ -884,10 +887,44 @@ out:
     return result;
 }
 
+/* 扫描 dirty topic 并按 topic 合并唤醒；不读取、不转发业务 payload。 */
+static void plxd_notify_topics(plxd_state_t *state)
+{
+    plxd_topic_record_t *record = NULL;
+    plx_shm_ring_t *ring = NULL;
+    size_t index = 0u;
+    uint32_t dirty = 0u;
+    uint32_t waiters = 0u;
+    long rv = 0;
+
+    for (index = 0u; index < state->topic_count; index++) {
+        record = &state->topics[index];
+        if (!record->active) {
+            continue;
+        }
+        ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+        dirty = atomic_exchange_explicit(&ring->dirty, 0u,
+                                         memory_order_acq_rel);
+        if (dirty == 0u) {
+            continue;
+        }
+        waiters = atomic_load_explicit(&ring->waiter_count,
+                                       memory_order_acquire);
+        if (waiters == 0u) {
+            /* 新订阅者进入等待后会重新检查数据，不会丢失本次发布。 */
+            continue;
+        }
+        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->wake_seq,
+                     FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+        (void)rv; /* 竞态下唤醒数可能为 0，不作为错误。 */
+    }
+}
+
 /* 处理持久控制连接，直到收到退出信号。 */
 static int plxd_serve(plxd_state_t *state)
 {
     struct pollfd pfds[1u + PLXD_MAX_CLIENTS];
+    struct timespec notify_timeout;
     size_t client_map[1u + PLXD_MAX_CLIENTS];
     plxd_client_t *client = NULL;
     bool keep = true;
@@ -914,7 +951,10 @@ static int plxd_serve(plxd_state_t *state)
             client_map[nfds] = index;
             nfds++;
         }
-        rv = poll(pfds, nfds, -1);
+        plxd_notify_topics(state);
+        notify_timeout.tv_sec = 0;
+        notify_timeout.tv_nsec = PLXD_NOTIFY_INTERVAL_NS;
+        rv = ppoll(pfds, nfds, &notify_timeout, NULL);
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
