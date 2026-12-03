@@ -223,3 +223,16 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
 5. `run_topology.sh` 冒烟：1 writer × 2 subscribers × 5,000 pps，
    `completeness: pass`、`consistency: pass`，`perf-topology passed`。
 6. 最新值、topic 引用计数、区域复用测试保持通过。
+
+## v0.1.6 开发验证（2026-12-03）
+
+1. 严格 Debug 构建：`-Wall -Wextra -Wpedantic -Werror`，0 warning；
+   产物为 `libplexus.so.0.1.6`，共享内存协议版本为 v5。
+2. `sh script/run_demo.sh`：两个 topic 均通过。
+3. ring 增加 topic 级 `wake_seq` / `waiter_count` / `dirty`；协议 v5 使用
+   `arena-v5` / `daemon-v5` 资源名。
+4. 消息槽写入前设置 `PLX_SHM_SLOT_WRITING`，读取端复制 payload 后二次校验
+   `sequence`，覆盖写竞态下丢弃撕裂读取。
+5. `run_topology.sh` 4 writers × 4 subscribers × 1 topic × 1Mpps 回归：
+   4 个订阅者均 `duplicates=0`、`ooo=0`、`valid=1`，`consistency: pass`。
+6. 发布热路径本批次仍保留 `flock` 和 per-subscriber 唤醒，下一批次继续解耦。

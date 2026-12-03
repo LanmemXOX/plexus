@@ -1,8 +1,8 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.1.5
-说明：本文描述当前实现；v0.1.5 的目标变化在文末单列。
+适用基线：v0.1.6
+说明：本文描述当前实现；v0.2.0 的目标变化在文末单列。
 
 ## 1. 总览
 
@@ -47,7 +47,7 @@ plx_topic_init(topic, max_size)
   ├── 查本地 topic 缓存
   │     └── 已存在：检查 max_size，直接返回
   ├── 未存在：
-  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v4.sock)
+  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v5.sock)
   │     ├── send(INIT_TOPIC, topic, max_size)（复用 control_fd）
   │     ├── recv(offset, region_size, capacity)
   │     ├── shm_open(global arena)
@@ -182,4 +182,4 @@ flock   → 只负责共享元数据互斥
   不逐条补发，不记录 gap
 ```
 
-v0.1.4 已补最小空闲区域复用；v0.1.5 完成 perf 适配和验收。
+v0.1.4 已补最小空闲区域复用；v0.1.5 完成 perf 适配；v0.1.6 增加 topic doorbell 基座和槽位写入门闩。

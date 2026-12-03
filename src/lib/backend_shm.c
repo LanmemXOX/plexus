@@ -415,7 +415,7 @@ static int plx_shm_reserve(plx_shm_ring_t *ring, uint64_t *position)
     return PLX_OK;
 }
 
-/* 从订阅对应的 ring 读取当前最新 payload，直接以共享地址同步回调。 */
+/* 从订阅对应的 ring 读取当前最新 payload，复制到本地后同步回调。 */
 static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 {
     plx_backend_sub_t *binding = subscription->backend;
@@ -424,10 +424,12 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
     plx_shm_slot_t *slot = NULL;
     plx_msg_t message;
+    uint8_t payload_copy[PLX_MAX_PAYLOAD];
     uint64_t position = 0;
     uint64_t tail = 0;
     uint64_t target = 0;
     uint64_t sequence = 0;
+    uint64_t sequence_after = 0;
     uint32_t payload_len = 0u;
     int result = PLX_OK;
 
@@ -449,8 +451,17 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
         result = PLX_ERR_PROTO;
         goto out;
     }
+    if (payload_len > 0u) {
+        (void)memcpy(payload_copy, slot->payload, payload_len); /* 返回值仅为目标地址。 */
+    }
+    atomic_thread_fence(memory_order_acquire);
+    sequence_after = atomic_load_explicit(&slot->sequence, memory_order_acquire);
+    if (sequence_after != sequence) {
+        /* 读取期间槽位被覆盖或进入写入中状态，丢弃本次读取。 */
+        goto out;
+    }
     message.topic = subscription->topic;
-    message.data = slot->payload;
+    message.data = payload_copy;
     message.len = payload_len;
     subscription->callback(&message, subscription->user_data);
     atomic_store_explicit(&subscriber->read_pos, tail, memory_order_release);
@@ -653,11 +664,16 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     }
     slots = (plx_shm_slot_t *)(ring + 1);
     slot = &slots[position % ring->capacity];
+    atomic_store_explicit(&slot->sequence,
+                          (position + 1u) | PLX_SHM_SLOT_WRITING,
+                          memory_order_release);
     if (len > 0u) {
         (void)memcpy(slot->payload, data, len); /* 返回值仅为目标地址。 */
     }
     slot->payload_len = (uint32_t)len;
     atomic_store_explicit(&slot->sequence, position + 1u, memory_order_release);
+    atomic_store_explicit(&ring->wake_seq, position + 1u, memory_order_release);
+    atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         if (atomic_load_explicit(&ring->subscribers[index].state,
                                  memory_order_acquire) == PLX_SHM_SUB_ACTIVE) {

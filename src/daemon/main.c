@@ -651,6 +651,9 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->state, 0u);
     atomic_init(&ring->active_subscribers, 0u);
     atomic_init(&ring->write_pos, 0u);
+    atomic_init(&ring->wake_seq, 0u);
+    atomic_init(&ring->waiter_count, 0u);
+    atomic_init(&ring->dirty, 0u);
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         atomic_init(&ring->subscribers[index].state, PLX_SHM_SUB_FREE);
         atomic_init(&ring->subscribers[index].wake_sequence, 0u);

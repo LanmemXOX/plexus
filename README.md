@@ -1,6 +1,6 @@
 # Plexus
 
-Linux 本机发布/订阅中间件，当前版本 **v0.1.5**。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.1.6**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
@@ -9,6 +9,13 @@ Linux 本机发布/订阅中间件，当前版本 **v0.1.5**。公共 API 与 de
 - 后端实现位于 `src/lib/backend_shm.c`，文件名与实现一致，不再保留历史名称。
 
 ## 版本状态
+
+v0.1.6 在 v0.1.5 基础上完成：
+
+- 共享内存协议升级到 v5；
+- ring 增加 topic 级 `wake_seq` / `waiter_count` / dirty；
+- 消息槽增加写入中标记，读取端复制后二次校验，修复高并发覆盖竞态；
+- 4W4S × 1Mpps 回归 `duplicates=0`。
 
 v0.1.5 在 v0.1.4 基础上完成：
 
@@ -49,10 +56,10 @@ v0.1.0 的初版目标保持有效：
 - 收敛为单一共享内存数据面，`plexusd` 负责全局 arena 与固定 topic 区域分配；
 - 公共 API、双进程 demo 和 perf 压测工具可用；topic 扩容验收点已整理为 CI 清单；
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
-- 共享内存协议版本为 v4，库版本与本文档统一标记为 v0.1.5。
+- 共享内存协议版本为 v5，库版本与本文档统一标记为 v0.1.6。
 
-v0.1.5 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
-后续 v0.1.5 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
+v0.1.6 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
+后续 v0.2.0 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
 当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
 ## 语言与编码规范
@@ -101,7 +108,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.1.5   # 版本化库文件
+build/lib/libplexus.so.0.1.6   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -152,7 +159,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## v0.1.5 已知限制
+## v0.1.6 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
 - 每 topic 最多 16 个订阅者，容量由首次 `max_size` 固定；
@@ -179,6 +186,8 @@ v0.1.4 开发验证（2026-12-03）覆盖：逻辑销毁后相同大小 topic �
 arena mapped_size 保持 69632，没有持续增长。
 v0.1.5 开发验证（2026-12-03）覆盖：perfTX/perfRX 单上下文多订阅、
 run_perf 与 run_topology 冒烟按最新值语义通过。
+v0.1.6 开发验证（2026-12-03）覆盖：协议 v5、topic doorbell 字段、
+槽位写入中标记与读取二次校验；4W4S × 1Mpps duplicates=0。
 原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 
