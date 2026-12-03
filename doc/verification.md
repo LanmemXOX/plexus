@@ -317,3 +317,8 @@ T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`�
     4W4T×16S 1KB，4W16T×16S 4KB，全部 `duplicates=0`、`consistency: pass`。
 11. `plx_topic_stats`：100 次发布合并为 `notifications=1`、`wakes=1`；
     adaptive / immediate / spin / timed 四种通知模式均通过冒烟。
+
+## v0.2.0 发布（2026-12-03）
+
+v0.2.0 与 v0.1.10 的功能与验收结果一致，仅将库版本、文档基线和发布标识
+统一到 v0.2.0。共享内存协议仍为 v6；升级必须同时重启 daemon 和客户端。
