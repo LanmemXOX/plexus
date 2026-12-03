@@ -13,6 +13,8 @@
  *              （stall 默认 / drop）、--cpu 绑定与启动栅栏，并输出槽数、
  *              again_count 与 again_wait_ms。
  *   2026-12-03 v0.1.5 改为单上下文多 topic。
+ *   2026-12-04 支持 >=1Gpps 的不限速目标；窗口按墙钟收口，避免
+ *              1ns 目标间隔导致发送窗口不结束。
  */
 
 #include "perf_common.h"
@@ -110,6 +112,10 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
         goto out;
     }
     interval_ns = 1000000000ull / (uint64_t)win->args->rate_pps;
+    if (interval_ns == 0ull) {
+        /* 目标速率高于 1Gpps 时按 1ns 间隔推进目标时刻，实际由发送路径限速。 */
+        interval_ns = 1ull;
+    }
     for (index = 0u; index < win->topic_count; index++) {
         win->topics[index].seq = 1u;
         win->topics[index].next_target_ns = window_start_ns;
@@ -130,6 +136,10 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
         now_ns = perf_clock_now_ns();
         if (now_ns == 0ull) {
             result = PERF_ERR;
+            break;
+        }
+        /* 目标速率高于 1Gpps 时 next_target 仍可能小于窗口右边界，必须按墙钟收口。 */
+        if (now_ns >= window_end_ns) {
             break;
         }
 

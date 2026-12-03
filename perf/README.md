@@ -26,6 +26,8 @@
              校验拆成"完整性"与"一致性"两条独立结论。
   2026-11-26 本分支只保留共享内存后端：删除 --backend 开关与 epoll 构建分支，
              daemon 由脚本无条件托管，CSV 去掉 backend 列（16/24 列）；
+  2026-12-04 支持不限速 --rate、--subscribers 0（只测发布端）和
+             --daemon-cpu；补充 v0.2.0 单核上限与 ping-pong 测试口径。
              历史上以 epoll 后端测得的并发矩阵与本工具文档中的两后端对比已删除，
              需要时见 epoll 分支的同名文档。
 -->
@@ -93,7 +95,7 @@ v0.1.5 起 perf 工具已适配单上下文：
 | `--topics` | `perf.demo` | 1..1024 个、逗号分隔、互不重复 | 单进程收发的 topic 列表 |
 | `--groups` | `1` | 1..32 | 并发 TX/RX 进程组数 |
 | `--topics-per-group` | `1` | 1..1024 | 每组使用的 topic 数 |
-| `--rate` | `1000` | 1..1,000,000 pps | **每 topic** 目标发包速率 |
+| `--rate` | `1000` | 1..4,000,000,000 pps | **每 topic** 目标发包速率；`>=1,000,000,000` 视为不限速 |
 | `--size` | `256` | 32..4096 字节 | 包含 32 字节报文头的 payload 总长度 |
 | `--duration` | `5` | 1..3600 秒 | TX 发送数据帧的时长 |
 | `--timeout-ms` | `duration*1000+5000` | 1000..3,600,000 | RX 等待结束帧的上限 |
@@ -106,12 +108,13 @@ v0.1.5 起 perf 工具已适配单上下文：
 | `--csv` | 无 | 文件路径 | 每轮一行的机器可读结果 |
 | `--cpus` | 进程可用集合 | 如 `0`、`0,1`、`0-3` | 拓扑可用的 CPU 列表（`run_topology.sh` 使用） |
 | `--writers` | `1` | 1..16 | 发布者进程数；每个写者有自己的 `writer_id` |
-| `--subscribers` | `1` | 1..256（`PERF_SUBSCRIBERS_MAX`） | 订阅者进程数；超过 16 时由拓扑脚本按 topic 分片 |
+| `--subscribers` | `1` | 0..256（`PERF_SUBSCRIBERS_MAX`） | 订阅者进程数；`0` 表示只测发布端；超过 16 时由拓扑脚本按 topic 分片 |
 | `--pin` | `round-robin` | `round-robin` / `none` | 进程按 CPU 列表轮转绑定，并打印 pid→cpu 映射 |
 | `--writer-id` | `0` | 0..15 | 单进程直接指定写者编号（`run_topology.sh` 内部使用） |
 | `--subscriber-id` | `0` | 0..255 | 单进程直接指定订阅者编号（`run_topology.sh` 内部使用） |
 | `--cpu` | 不绑定 | 0..65535 | 单进程绑定到指定 CPU（`run_topology.sh` 内部使用） |
 | `--subscribe-mode` | `auto` | `auto` / `all` / `single` | 订阅者进程订阅全部 topic 还是单个 topic；`auto` 在 subscribers>16 时用 `single` |
+| `--daemon-cpu` | 继承调用方 | CPU 编号 | 把 `plexusd` 单独绑到一个 CPU；用于单核上限和隔离测试 |
 
 全局 topic 数不受限制，总 topic 数只受 1 GiB arena 与系统内存约束。
 `--topic-size` 决定每个 topic 的 ring 容量，布局来自 `src/lib/shm_protocol.h`：
@@ -391,8 +394,9 @@ perf/script/run_topology.sh --cpus 0,1 \
 "多进程组"是两套不同口径：
 
 1. 解析 `--cpus`（`0`、`0,1`、`0-3` 或混合），未给时取 `/proc/self/status`
-   的 `Cpus_allowed_list`；`--subscribers` 上限对齐 `PERF_SUBSCRIBERS_MAX`（256），
-   超过单 ring 槽位时按 `--subscribe-mode` 自动分片；
+   的 `Cpus_allowed_list`；`--subscribers` 支持 `0`（仅发布端）到
+   `PERF_SUBSCRIBERS_MAX`（256），超过单 ring 槽位时按 `--subscribe-mode` 自动分片；
+   `--daemon-cpu` 可把 daemon 单独绑核；
 2. 按 `--pin round-robin`（默认）把写者和订阅者依次轮转分配到 CPU 列表，
    每进程用 `taskset -c` 绑定；`--pin none` 时不绑定；
 3. 打印 `pid=... role=perfTX writer=N affinity=...` 形式**实际** pid→cpu 映射

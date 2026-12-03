@@ -237,6 +237,8 @@ v0.1.9 开发验证（2026-12-03）覆盖：adaptive/immediate/timed/spin 模式
 v0.1.10 开发验证（2026-12-03）覆盖：8 核 50/100/150 订阅进程、
 4W × 16T × 150S × 1.6Mpps、payload/topic/writer 矩阵，全部 `duplicates=0`。
 原独立扩容测试已在 v0.1.0 发布后移除，后续 CI 验收点见 [CI 清单](doc/ci-checklist.md)。
+v0.2.0 的 8 核 / 2 核压力矩阵、单核上限和 A/B ping-pong 特例见
+[压力测试报告](doc/stress-v0.2.0.md)。
 该记录不写死提交哈希，需要精确对应版本时以文件内记录的版本、日期与环境为准。
 
 GitHub Action 只在 commit message 第二行起出现独立行 `action: debug`（或手动触发）时构建

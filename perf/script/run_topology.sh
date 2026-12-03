@@ -7,6 +7,8 @@
 # 历史:
 #   2026-11-26 本分支只保留共享内存后端，删除 --backend 与 epoll 构建分支；
 #              daemon 托管改为无条件执行，epoll 端点 socket 清理随之删除。
+#   2026-12-04 支持 --subscribers 0、--daemon-cpu 和不限速 rate，
+#              用于单核 TX/RX/TX+RX 上限测试。
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -u -e -o pipefail
 
@@ -32,6 +34,7 @@ warmup_ms=200
 rx_idle_mode=block
 again_mode=stall
 subscribe_mode=auto
+daemon_cpu=""
 repeat=1
 csv_path=""
 do_build=1
@@ -47,9 +50,10 @@ Usage: run_topology.sh [options]
 
   --cpus LIST               CPU set, e.g. 0 | 0,1 | 0-3; default: allowed CPUs
   --writers N               publisher processes, 1..16, default 1
-  --subscribers N           subscriber processes, default 1; >16 requires topic sharding
+  --subscribers N           subscriber processes, 0..256, default 1
   --topics N                topics per writer, default 1
   --subscribe-mode MODE     auto|all|single, default auto
+  --daemon-cpu CPU          pin plexusd to one CPU (optional; default inherits)
   --pin round-robin|none    bind processes over the CPU list, default round-robin
   --rate PPS                target packets/s per writer per topic, default 1000
   --size BYTES              payload bytes, 32..4096, default 256
@@ -127,6 +131,7 @@ while [ $# -gt 0 ]; do
         --rx-idle-mode) rx_idle_mode=$2; shift 2 ;;
         --again-mode) again_mode=$2; shift 2 ;;
         --subscribe-mode) subscribe_mode=$2; shift 2 ;;
+        --daemon-cpu) daemon_cpu=$2; shift 2 ;;
         --repeat) repeat=$2; shift 2 ;;
         --csv) csv_path=$2; shift 2 ;;
         --no-build) do_build=0; shift ;;
@@ -185,8 +190,8 @@ fi
 if [ "$shm_max_subscribers" -lt 1 ]; then
     fail "cannot read PLX_SHM_MAX_SUBSCRIBERS from $SHM_HEADER"
 fi
-if [ "$subscribers" -lt 1 ]; then
-    fail "--subscribers must be at least 1"
+if [ -n "$daemon_cpu" ] && ! is_uint "$daemon_cpu"; then
+    fail "--daemon-cpu must be a non-negative integer"
 fi
 if [ "$subscribe_mode" = "auto" ]; then
     if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
@@ -381,7 +386,11 @@ print_environment()
 
 start_daemon()
 {
-    "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
+    if [ -n "$daemon_cpu" ]; then
+        taskset -c "$daemon_cpu" "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
+    else
+        "$BIN_DIR/plexusd" >"$LOG_DIR/plexusd.log" 2>&1 &
+    fi
     daemon_pid=$!
     wait_count=0
     while [ "$wait_count" -lt 200 ]; do
@@ -441,8 +450,8 @@ if [ -n "$csv_path" ]; then
 fi
 
 print_environment
-printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s subscribe_mode=%s\n' \
-    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics" "$subscribe_mode"
+printf 'config: cpus=%s pin=%s writers=%s subscribers=%s topics=%s subscribe_mode=%s daemon_cpu=%s\n' \
+    "$cpu_text" "$pin" "$writers" "$subscribers" "$topics" "$subscribe_mode" "${daemon_cpu:-inherit}"
 printf 'config: size=%sB topic_size=%sB rate=%spps/writer/topic duration=%ss ' \
     "$size" "$topic_size" "$rate" "$duration"
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s again_mode=%s\n' \
@@ -473,6 +482,10 @@ run_round()
 
     LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/plexus-topology.XXXXXX") || fail "mktemp failed"
     : >"$LOG_DIR/pin.log"
+    if [ "$subscribers" -eq 0 ]; then
+        # TX-only：放一个空订阅日志，避免 aggregate 的 glob 指向不存在的文件。
+        : >"$LOG_DIR/s0_rx.log"
+    fi
     tx_pids=()
     rx_pids=()
     start_daemon

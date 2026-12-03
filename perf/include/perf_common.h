@@ -31,7 +31,8 @@
 #define PERF_PAYLOAD_SIZE_DEFAULT 256u
 #define PERF_DURATION_DEFAULT 5u
 #define PERF_TIMEOUT_DEFAULT_MS 10000u
-#define PERF_RATE_MAX 1000000u
+/* 速率上限：>=1Gpps 时目标间隔按 1ns 推进，实际由发送路径限速。 */
+#define PERF_RATE_MAX 4000000000u
 #define PERF_DURATION_MAX 3600u
 #define PERF_TIMEOUT_MAX_MS 3600000u
 /* 每个 topic 在共享内存后端申请的固定区域大小。 */
@@ -119,7 +120,7 @@ static inline uint32_t perf_topic_slot_count(uint32_t request_size,
 #define PERF_CPUS_TEXT_MAX 256u
 /* 单个进程可解析的 CPU 集合上限：非 0 起点的连续区间会被展开，留足余量。 */
 #define PERF_CPUS_MAX 256u
-/* 启动栅栏：一次最多集齐 64 个进程（16 写者 + 16 订阅者 的宽松上限）。 */
+/* 启动栅栏：一次最多集齐 512 个进程，覆盖高订阅进程数拓扑。 */
 #define PERF_BARRIER_EXPECT_MAX 512u
 /* 集齐后到统一窗口起点的提前量上限，单位毫秒。 */
 #define PERF_BARRIER_LEAD_MAX_MS 1000u
