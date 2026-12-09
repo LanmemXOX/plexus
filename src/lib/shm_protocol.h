@@ -11,6 +11,7 @@
  *   2026-12-09 v7 增加订阅者 owner token 存活检测与死槽回收。
  *   2026-12-09 v8 增加 topic 区域代际，客户端拒绝复用后的陈旧映射。
  *   2026-12-09 v9 订阅槽注册改为按 topic 分片 fcntl 锁。
+ *   2026-12-09 暂停死订阅者 /proc 硬扫描回收，保留 owner_token 元数据。
  *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
@@ -136,8 +137,7 @@ enum {
 enum {
     PLX_SHM_SUB_FREE = 0,
     PLX_SHM_SUB_REGISTERING = 1,
-    PLX_SHM_SUB_ACTIVE = 2,
-    PLX_SHM_SUB_REAPING = 3
+    PLX_SHM_SUB_ACTIVE = 2
 };
 
 #endif /* PLEXUS_SHM_PROTOCOL_H */

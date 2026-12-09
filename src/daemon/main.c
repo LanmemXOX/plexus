@@ -8,6 +8,7 @@
  *   2026-11-26 复用库内 topic 哈希，统一信号和资源名辅助函数并规范返回值判断。
  *   2026-12-03 v4 控制面改为多持久连接，引入 topic 引用计数和逻辑销毁。
  *   2026-12-03 v0.1.4 增加空闲区域链表，逻辑销毁后物理复用 topic 区域。
+ *   2026-12-09 移除死订阅者 /proc 硬扫描回收，保留显式释放路径。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -40,7 +41,6 @@
 #define PLXD_NOTIFY_INTERVAL_NS 200000L
 #define PLXD_ADAPTIVE_LOW_NS 50000L
 #define PLXD_ADAPTIVE_LOW_WAITERS 32u
-#define PLXD_REAP_INTERVAL_NS 1000000000L
 #define PLXD_STATS_INTERVAL_NS 5000000000L
 
 enum {
@@ -53,12 +53,10 @@ enum {
 static int s_plxd_notify_mode = PLXD_NOTIFY_ADAPTIVE;
 static long s_plxd_notify_interval_ns = PLXD_NOTIFY_INTERVAL_NS;
 static uint64_t s_plxd_total_waiters = 0u;
-static uint64_t s_plxd_last_reap_ns = 0u;
 static uint64_t s_plxd_generation = 0u;
 static uint64_t s_plxd_notify_scans = 0u;
 static uint64_t s_plxd_notify_wakes = 0u;
 static uint64_t s_plxd_notify_ns = 0u;
-static uint64_t s_plxd_reaped_slots = 0u;
 static uint64_t s_plxd_last_stats_ns = 0u;
 static bool s_plxd_notify_debug = false;
 
@@ -1046,105 +1044,6 @@ static uint64_t plxd_monotonic_ns(void)
     return result;
 }
 
-/*
- * 功能：周期性回收已退出的订阅者槽。
- * 备注：owner_token 高 32 位为 PID，低 32 位为 /proc starttime 低 32 位；
- *       starttime 为 0 时只做 PID 存在性检查。进程读取失败但非 ENOENT 时保守跳过。
- */
-static void plxd_reap_dead_subscribers(plxd_state_t *state)
-{
-    plxd_topic_record_t *record = NULL;
-    plx_shm_ring_t *ring = NULL;
-    plx_shm_subscriber_t *subscriber = NULL;
-    uint64_t now = 0u;
-    uint64_t token = 0u;
-    uint64_t start_time = 0u;
-    uint64_t owner_start = 0u;
-    uint32_t expected = 0u;
-    uint32_t previous = 0u;
-    pid_t pid = 0;
-    bool dead = false;
-    int rv = 0;
-    size_t topic_index = 0u;
-    size_t sub_index = 0u;
-
-    now = plxd_monotonic_ns();
-    if (now == 0u) {
-        goto out;
-    }
-    if (s_plxd_last_reap_ns != 0u &&
-        now - s_plxd_last_reap_ns < (uint64_t)PLXD_REAP_INTERVAL_NS) {
-        goto out;
-    }
-    s_plxd_last_reap_ns = now;
-    for (topic_index = 0u; topic_index < state->topic_count; topic_index++) {
-        record = &state->topics[topic_index];
-        if (!record->active) {
-            continue;
-        }
-        ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-        for (sub_index = 0u; sub_index < PLX_SHM_MAX_SUBSCRIBERS; sub_index++) {
-            subscriber = &ring->subscribers[sub_index];
-            if (atomic_load_explicit(&subscriber->state, memory_order_acquire) !=
-                PLX_SHM_SUB_ACTIVE) {
-                continue;
-            }
-            token = subscriber->owner_token;
-            pid = (pid_t)(token >> 32);
-            owner_start = token & UINT32_MAX;
-            dead = true;
-            if (pid > 0) {
-                rv = plx_internal_proc_start_time(pid, &start_time);
-                if (rv == PLX_OK) {
-                    dead = owner_start != 0u &&
-                           (start_time & UINT32_MAX) != owner_start;
-                } else if (rv == PLX_ERR_IO) {
-                    /* /proc 暂时不可读时保守跳过，避免误回收活进程。 */
-                    dead = false;
-                }
-            }
-            if (!dead) {
-                continue;
-            }
-            /* 防止 PID 复用或槽位重新注册后仍用旧 token 回收。 */
-            if (subscriber->owner_token != token ||
-                atomic_load_explicit(&subscriber->state, memory_order_acquire) !=
-                    PLX_SHM_SUB_ACTIVE) {
-                continue;
-            }
-            expected = PLX_SHM_SUB_ACTIVE;
-            if (!atomic_compare_exchange_strong_explicit(
-                    &subscriber->state, &expected, PLX_SHM_SUB_REAPING,
-                    memory_order_acq_rel, memory_order_acquire)) {
-                continue;
-            }
-            atomic_store_explicit(&subscriber->read_pos, 0u, memory_order_relaxed);
-            atomic_store_explicit(&subscriber->waiting, 0u, memory_order_relaxed);
-            atomic_store_explicit(&subscriber->wake_sequence, 0u, memory_order_relaxed);
-            subscriber->owner_token = 0u;
-            previous = atomic_fetch_sub_explicit(&ring->active_subscribers, 1u,
-                                                 memory_order_acq_rel);
-            if (previous == 0u) {
-                (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
-                                                memory_order_acq_rel);
-            }
-            atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE,
-                                  memory_order_release);
-            s_plxd_reaped_slots++;
-            (void)fprintf(stderr,
-                          "plexusd: reclaimed subscriber pid=%ld topic=%s\n",
-                          (long)pid, record->topic);
-            if (atomic_load_explicit(&ring->active_subscribers,
-                                     memory_order_acquire) == 0u) {
-                atomic_store_explicit(&ring->waiter_count, 0u, memory_order_release);
-            }
-        }
-    }
-
-out:
-    return;
-}
-
 /* 周期输出 daemon 侧指标；默认 5 秒一次，避免压测日志过大。 */
 static void plxd_log_stats(plxd_state_t *state)
 {
@@ -1170,14 +1069,12 @@ static void plxd_log_stats(plxd_state_t *state)
     }
     (void)fprintf(stderr,
                   "plexusd: stats topics=%zu active_topics=%zu free_blocks=%zu"
-                  " waiters=%llu scans=%llu avg_scan_us=%llu wakes=%llu"
-                  " reaped=%llu\n",
+                  " waiters=%llu scans=%llu avg_scan_us=%llu wakes=%llu\n",
                   state->topic_count, state->active_topic_count, free_blocks,
                   (unsigned long long)s_plxd_total_waiters,
                   (unsigned long long)s_plxd_notify_scans,
                   (unsigned long long)(avg_scan_ns / 1000u),
-                  (unsigned long long)s_plxd_notify_wakes,
-                  (unsigned long long)s_plxd_reaped_slots);
+                  (unsigned long long)s_plxd_notify_wakes);
 
 out:
     return;
@@ -1215,7 +1112,6 @@ static int plxd_serve(plxd_state_t *state)
             nfds++;
         }
         plxd_notify_topics(state);
-        plxd_reap_dead_subscribers(state);
         plxd_log_stats(state);
         notify_timeout.tv_sec = 0;
         notify_timeout.tv_nsec = plxd_notify_timeout_ns();
