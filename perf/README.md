@@ -30,6 +30,8 @@
              --daemon-cpu；补充 v0.2.0 单核上限与 ping-pong 测试口径。
              历史上以 epoll 后端测得的并发矩阵与本工具文档中的两后端对比已删除，
              需要时见 epoll 分支的同名文档。
+  2026-12-09 新增 run_baseline.sh：固定 8 核/2 核场景，输出 summary.tsv
+             和 environment.txt，作为 v0.3.0 开发期基线。
 -->
 
 # perf 多 topic / 多进程组压测工具
@@ -420,6 +422,24 @@ perf/script/run_topology.sh --cpus 0,1 \
 7. 给了 `--csv` 时按 24 列写每个写者一行、每个订阅者一行（含
    `topic_size`/`topic_slots`/`again_mode`/`again_count`/`again_wait_ms`/
    `duplicates`/`gaps`）。
+
+### 基线脚本 `run_baseline.sh`
+
+`run_baseline.sh` 固定运行一组 8 核和 2 核拓扑场景，供 v0.3.0 开发期做
+版本间对比，不依赖完整 CI：
+
+```bash
+perf/script/run_baseline.sh --out perf/build/baseline
+```
+
+输出：
+
+- `<out>/<case>.log`：每个场景的完整 `run_topology.sh` 输出；
+- `<out>/summary.tsv`：offered / published / per-sub pps / p99 / dup；
+- `<out>/environment.txt`：内核、nproc、GCC、git 提交和时间。
+
+默认每个场景 3 秒、200ms 预热；2 核场景用 `taskset -c 0,1` 包住整个脚本。
+`--no-build` 可跳过 `make -C perf`。
 
 直接运行二进制时，示例：
 
