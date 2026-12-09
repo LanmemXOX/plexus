@@ -229,6 +229,13 @@ topic 只保留容量/数据元数据，订阅槽进入全局池，按需分配�
 publisher 写 data 后 release 更新 meta 门铃；subscriber 等待 meta 门铃后读 data；
 daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
 
+单 topic 区域在 `plx_topic_init(topic, max_size)` 时固定，v0.4.0 **不提供
+topic resize API**。需要更大容量时，调用方应在 init 时申请足够大的 `max_size`，
+或使用新的 topic/独立 shm 对象；不在运行期原地扩大已映射 ring。
+
+全局 arena 和 meta 槽池可以扩容，但只影响新分配；已有 topic 的映射、容量和
+布局保持不变。
+
 | ID | 功能 | 优先级 | 验收要点 |
 | --- | --- | --- | --- |
 | SHM-401 | daemon 状态与指标 | 必须 | 输出 arena、topic、订阅、背压和唤醒统计 |
@@ -241,14 +248,14 @@ daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
 | SHM-408 | v0.x API 稳定候选 | 必须 | 公共接口、错误码和生命周期语义完成评审 |
 | SHM-409 | 内存水线与动态老化策略 | 建议 | 立即销毁稳定后再引入，避免过早复杂化 |
 | SHM-410 | 全局订阅槽池（方案 B） | 必须 | topic ring 不再内嵌订阅槽；全局 slot pool 按需扩容；slot 复用、generation、连接生命周期回收 |
-| SHM-411 | arena / topic 区域扩容 | 必须 | daemon 负责 arena 扩展、区域预留/迁移和代际切换；显式 resize/attach，旧映射可拒绝或刷新 |
+| SHM-411 | 全局 arena 扩容（固定 topic 容量） | 必须 | daemon 可扩展全局 arena；单 topic 仍以 init 的 `max_size` 为上限，不提供 resize/attach 扩容 API |
 | SHM-412 | 大文件共享内存分发 | 必须 | 独立 shm 对象/分段 + 元数据注册；客户端 mmap 数据面，daemon 不经手 payload |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
 | SHM-414 | meta/data shm 分离 | 必须 | meta 放订阅槽和 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
 
-扩容不做透明热扩容：优先预留容量或分段；确实需要搬移时，必须通过代际和
-显式 attach/refresh 协议让客户端切换，不能原地修改已映射 ring 的布局。
-大文件分发不复用单条 4 KiB payload 语义，按独立 shm 对象/分段和引用计数设计。
+单 topic 不做扩容：`max_size` 在 init 时固定，不提供原地 resize 或透明热扩容；
+全局 arena 可以扩展，但只影响新分配，已有 topic 的映射和布局不变。大文件分发
+不复用单条 4 KiB payload 语义，按独立 shm 对象/分段和引用计数设计。
 
 订阅槽池与 topic 生命期解耦：topic 销毁只递增代际/失效绑定，不回收槽内存；
 订阅槽通过 owner/connection 生命周期回收，再重新绑定新 topic。这样 topic
