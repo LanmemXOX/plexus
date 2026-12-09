@@ -44,6 +44,7 @@ struct plx_shm_topic_s {
     uint64_t offset;
     uint64_t region_size;
     uint64_t capacity;
+    uint64_t generation;
     plx_shm_ring_t *ring;
     plx_shm_topic_t *next;
 };
@@ -117,6 +118,7 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
                         atomic_is_lock_free(&ring->dirty) &&
                         atomic_is_lock_free(&ring->notify_count) &&
                         atomic_is_lock_free(&ring->wake_calls) &&
+                        atomic_is_lock_free(&ring->generation) &&
                         atomic_is_lock_free(&ring->active_subscribers) &&
                         atomic_is_lock_free(&ring->subscribers[0].state) &&
                         atomic_is_lock_free(&ring->subscribers[0].wake_sequence) &&
@@ -147,6 +149,16 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
 
 out:
     return result;
+}
+
+/* 判断客户端缓存的 topic 映射是否仍指向 daemon 当前代际。 */
+static bool plx_shm_topic_ready(const plx_shm_topic_t *entry)
+{
+    return entry != NULL && entry->ring != NULL &&
+           atomic_load_explicit(&entry->ring->state, memory_order_acquire) ==
+               PLX_SHM_RING_READY &&
+           atomic_load_explicit(&entry->ring->generation, memory_order_acquire) ==
+               entry->generation;
 }
 
 /* 在已初始化 topic 链表中查找精确字符串。 */
@@ -373,6 +385,8 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     entry->offset = response.offset;
     entry->region_size = response.region_size;
     entry->capacity = response.capacity;
+    entry->generation = atomic_load_explicit(&ring->generation,
+                                             memory_order_acquire);
     entry->ring = ring;
     entry->next = state->topics;
     state->topics = entry;
@@ -434,6 +448,10 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 
     *received = false;
     (void)memset(&message, 0, sizeof(message)); /* 返回值仅为目标地址。 */
+    if (!plx_shm_topic_ready(binding->topic)) {
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
     position = atomic_load_explicit(&subscriber->read_pos, memory_order_relaxed);
     tail = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
     if (position >= tail) {
@@ -616,7 +634,11 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 
     entry = plx_shm_find_topic(state, topic);
     if (entry != NULL) {
-        result = entry->requested_size == max_size ? PLX_OK : PLX_ERR_INVAL;
+        if (entry->requested_size != max_size) {
+            result = PLX_ERR_INVAL;
+        } else if (!plx_shm_topic_ready(entry)) {
+            result = PLX_ERR_NOTFOUND;
+        }
         goto out;
     }
     result = plx_shm_map_topic(plx, topic, max_size);
@@ -646,7 +668,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     int result = PLX_OK;
 
     entry = plx_shm_find_topic(state, topic);
-    if (entry == NULL) {
+    if (!plx_shm_topic_ready(entry)) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
@@ -699,7 +721,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         goto out;
     }
     topic_entry = plx_shm_find_topic(state, subscription->topic);
-    if (topic_entry == NULL) {
+    if (!plx_shm_topic_ready(topic_entry)) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
@@ -790,6 +812,13 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         goto out;
     }
     ring = binding->topic->ring;
+    if (!plx_shm_topic_ready(binding->topic)) {
+        subscription->backend = NULL;
+        free(binding);
+        binding = NULL;
+        result = PLX_ERR_NOTFOUND;
+        goto out;
+    }
     result = plx_shm_flock(state->arena_fd, LOCK_EX);
     if (result != PLX_OK) {
         goto out;
@@ -845,7 +874,7 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
         goto out;
     }
     entry = plx_shm_find_topic(state, topic);
-    if (entry == NULL) {
+    if (!plx_shm_topic_ready(entry)) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }

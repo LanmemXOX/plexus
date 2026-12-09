@@ -53,6 +53,7 @@ static int s_plxd_notify_mode = PLXD_NOTIFY_ADAPTIVE;
 static long s_plxd_notify_interval_ns = PLXD_NOTIFY_INTERVAL_NS;
 static uint64_t s_plxd_total_waiters = 0u;
 static uint64_t s_plxd_last_reap_ns = 0u;
+static uint64_t s_plxd_generation = 0u;
 
 typedef struct plxd_free_block_s {
     uint64_t offset;
@@ -675,6 +676,11 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->dirty, 0u);
     atomic_init(&ring->notify_count, 0u);
     atomic_init(&ring->wake_calls, 0u);
+    s_plxd_generation++;
+    if (s_plxd_generation == 0u) {
+        s_plxd_generation++;
+    }
+    atomic_init(&ring->generation, s_plxd_generation);
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         atomic_init(&ring->subscribers[index].state, PLX_SHM_SUB_FREE);
         atomic_init(&ring->subscribers[index].wake_sequence, 0u);

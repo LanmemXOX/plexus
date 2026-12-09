@@ -9,6 +9,7 @@
  *   2026-12-03 v5 增加 topic 级 doorbell，消息槽增加写入中标记。
  *   2026-12-03 v6 增加 topic 通知统计，daemon 自适应通知窗口。
  *   2026-12-09 v7 增加订阅者 owner token 存活检测与死槽回收。
+ *   2026-12-09 v8 增加 topic 区域代际，客户端拒绝复用后的陈旧映射。
  *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
@@ -21,7 +22,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 7u
+#define PLX_SHM_PROTOCOL_VERSION 8u
 #define PLX_SHM_MAX_SUBSCRIBERS 16u
 #define PLX_SHM_MIN_SLOTS 2u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
@@ -30,9 +31,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v7"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v7.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v7.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v8"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v8.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v8.lock"
 
 /* 全局 arena 保留第一页作为头，topic 区域从后续页边界开始。 */
 typedef struct plxd_arena_header_s {
@@ -108,7 +109,8 @@ typedef struct plx_shm_ring_s {
     _Atomic uint32_t dirty;          /* 有新数据待 daemon 通知 */
     _Atomic uint64_t notify_count;   /* daemon 观察到 dirty 且存在等待者的次数 */
     _Atomic uint64_t wake_calls;     /* 实际执行的 FUTEX_WAKE 次数 */
-    uint8_t reserved_write[24];
+    _Atomic uint64_t generation;     /* 区域复用代际，客户端拒绝陈旧映射 */
+    uint8_t reserved_write[16];
     _Alignas(64) plx_shm_subscriber_t subscribers[PLX_SHM_MAX_SUBSCRIBERS];
 } plx_shm_ring_t;
 
@@ -121,6 +123,8 @@ _Static_assert((sizeof(plx_shm_ring_t) % 64u) == 0u,
                "first slot cache-line alignment");
 _Static_assert(offsetof(plx_shm_ring_t, write_pos) == 128u,
                "write_pos cache-line offset");
+_Static_assert(offsetof(plx_shm_ring_t, generation) == 168u,
+               "generation offset");
 _Static_assert(offsetof(plx_shm_ring_t, subscribers) == 192u,
                "subscriber table cache-line offset");
 
