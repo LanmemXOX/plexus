@@ -24,6 +24,7 @@
  *   2026-12-09 发布 v0.2.3：topic 区域代际与 notifier 同步。
  *   2026-12-09 发布 v0.2.4：订阅槽注册改为分片锁。
  *   2026-12-09 发布 v0.2.5：daemon 指标与 topic 统计输出。
+ *   2026-12-09 发布 v0.2.6：扩展 perf 基线覆盖速率与少核多 topic。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -39,8 +40,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 2u
-#define PLX_VERSION_PATCH 5u
-#define PLX_VERSION_STRING "0.2.5"
+#define PLX_VERSION_PATCH 6u
+#define PLX_VERSION_STRING "0.2.6"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u

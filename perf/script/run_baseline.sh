@@ -67,6 +67,10 @@ printf 'case\tmatrix\tstatus\toffered\tpublished\tsub_min\tsub_med\tsub_max\tp99
 
 # case|matrix|writers|topics|subscribers|rate|size|rx_idle
 CASES='
+1w1s-1k-block|8c|1|1|1|1000|256|block
+1w1s-10k-block|8c|1|1|1|10000|256|block
+1w1s-50k-block|8c|1|1|1|50000|256|block
+1w1s-100k-block|8c|1|1|1|100000|256|block
 1w1s-1m-block|8c|1|1|1|1000000|256|block
 1w1s-1m-spin|8c|1|1|1|1000000|256|spin
 4w4s-1m-block|8c|4|1|4|1000000|256|block
@@ -76,9 +80,16 @@ CASES='
 1w16t150s-60k-block|8c|1|16|150|60000|256|block
 4w16t150s-25k-block|8c|4|16|150|25000|256|block
 1w1s-4kb-50k-spin|8c|1|1|1|50000|4096|spin
+2c-1w1s-1k-block|2c|1|1|1|1000|256|block
+2c-1w1s-10k-block|2c|1|1|1|10000|256|block
+2c-1w1s-50k-block|2c|1|1|1|50000|256|block
+2c-1w1s-100k-block|2c|1|1|1|100000|256|block
+2c-1w1s-1m-block|2c|1|1|1|1000000|256|block
+2c-1w1s-1m-spin|2c|1|1|1|1000000|256|spin
 2c-1w16t16s-10k-block|2c|1|16|16|10000|256|block
 2c-1w16t16s-100k-block|2c|1|16|16|100000|256|block
 2c-1w16t150s-60k-block|2c|1|16|150|60000|256|block
+2c-4w16t150s-25k-block|2c|4|16|150|25000|256|block
 '
 
 extract_stream()
