@@ -218,7 +218,16 @@ v0.3.0 还承接原 v0.2.0 后移项：
 v0.4.0 的主目标是**内存管理**：daemon 继续作为唯一 arena/区域分配者，
 客户端只负责映射和读写数据。扩容、订阅槽池和大文件共享内存分发都在
 控制面完成，daemon 不进入业务 payload 路径。topic ring 与订阅槽分离：
-topic 只保留通知/容量元数据，订阅槽进入全局池，按需分配和复用。
+topic 只保留容量/数据元数据，订阅槽进入全局池，按需分配和复用。
+
+推荐把共享内存拆成两块，都由 daemon 管理：
+
+- **meta shm**：全局订阅槽池、topic 通知表（`wake_seq` / `waiter_count` /
+  `dirty` / notify 统计）、topic 目录；
+- **data shm**：topic ring、payload slot、`write_pos` / capacity / generation。
+
+publisher 写 data 后 release 更新 meta 门铃；subscriber 等待 meta 门铃后读 data；
+daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
 
 | ID | 功能 | 优先级 | 验收要点 |
 | --- | --- | --- | --- |
@@ -235,6 +244,7 @@ topic 只保留通知/容量元数据，订阅槽进入全局池，按需分配�
 | SHM-411 | arena / topic 区域扩容 | 必须 | daemon 负责 arena 扩展、区域预留/迁移和代际切换；显式 resize/attach，旧映射可拒绝或刷新 |
 | SHM-412 | 大文件共享内存分发 | 必须 | 独立 shm 对象/分段 + 元数据注册；客户端 mmap 数据面，daemon 不经手 payload |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
+| SHM-414 | meta/data shm 分离 | 必须 | meta 放订阅槽和 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
 
 扩容不做透明热扩容：优先预留容量或分段；确实需要搬移时，必须通过代际和
 显式 attach/refresh 协议让客户端切换，不能原地修改已映射 ring 的布局。
@@ -243,6 +253,10 @@ topic 只保留通知/容量元数据，订阅槽进入全局池，按需分配�
 订阅槽池与 topic 生命期解耦：topic 销毁只递增代际/失效绑定，不回收槽内存；
 订阅槽通过 owner/connection 生命周期回收，再重新绑定新 topic。这样 topic
 区域不再为 16 个槽预留 3 KiB 头，扩容也只涉及全局槽池。
+
+meta/data 分离后，publisher 必须按“data payload + write_pos → meta wake_seq/dirty”
+的顺序 release 发布；subscriber 先 acquire 读取 meta 门铃，再读 data。topic
+销毁时同时失效 meta 通知项和 data ring，slot 通过 topic_id + generation 检测旧绑定。
 
 v0.1.5 阶段完成标准：
 
