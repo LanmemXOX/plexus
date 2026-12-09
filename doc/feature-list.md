@@ -249,7 +249,7 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 | SHM-409 | 内存水线与动态老化策略 | 建议 | 立即销毁稳定后再引入，避免过早复杂化 |
 | SHM-410 | 全局订阅槽池（方案 B） | 必须 | topic ring 不再内嵌订阅槽；全局 slot pool 按需扩容；slot 复用、generation、连接生命周期回收 |
 | SHM-411 | 全局 arena 扩容（固定 topic 容量） | 必须 | daemon 可扩展全局 arena；单 topic 仍以 init 的 `max_size` 为上限，不提供 resize/attach 扩容 API |
-| SHM-412 | 大文件共享内存分发 | 必须 | 独立 shm 对象/分段 + 元数据注册；客户端 mmap 数据面，daemon 不经手 payload |
+| SHM-412 | 大文件共享内存分发（复用现有 API） | 必须 | 按 `max_size` / `len` 进入 large mode；daemon 内部管理 shm 对象/分段；不新增公共 API；默认 copy-in，zero-copy 后续 |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
 | SHM-414 | meta/data shm 分离 | 必须 | meta 放订阅槽和 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
 
@@ -264,6 +264,12 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 meta/data 分离后，publisher 必须按“data payload + write_pos → meta wake_seq/dirty”
 的顺序 release 发布；subscriber 先 acquire 读取 meta 门铃，再读 data。topic
 销毁时同时失效 meta 通知项和 data ring，slot 通过 topic_id + generation 检测旧绑定。
+
+大文件不新增公共 API：`plx_topic_init` 按 `max_size` 选择 large mode，
+`plx_pub` 按 `len` 校验并写入 daemon 管理的 large object，`plx_poll` 返回对象内
+指针且仅在回调期间有效。large object 默认仍是一次 copy-in；zero-copy/loan 作为
+后续增强，不在 v0.4.0 的 API 承诺内。超过 arena 1 GiB 的文件对象由 daemon 独立
+注册，不塞进单个 topic ring。
 
 v0.1.5 阶段完成标准：
 
