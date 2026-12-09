@@ -687,6 +687,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     plx_shm_ring_t *ring = NULL;
     plx_shm_subscriber_t *subscriber = NULL;
     uint64_t position = 0u;
+    uint64_t owner_start = 0u;
     uint32_t expected = PLX_SHM_SUB_FREE;
     size_t index = 0u;
     bool registered = false;
@@ -713,6 +714,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     if (result != PLX_OK) {
         goto subscribe_fail;
     }
+    (void)plx_internal_proc_start_time(getpid(), &owner_start);
     for (index = 0u; index < PLX_SHM_MAX_SUBSCRIBERS; index++) {
         subscriber = &ring->subscribers[index];
         expected = PLX_SHM_SUB_FREE;
@@ -723,7 +725,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
             atomic_store_explicit(&subscriber->waiting, 0u, memory_order_relaxed);
             atomic_store_explicit(&subscriber->wake_sequence, 0u, memory_order_relaxed);
             subscriber->owner_token = ((uint64_t)(unsigned long)getpid() << 32) |
-                                      (uint64_t)(uintptr_t)state;
+                                      (owner_start & UINT32_MAX);
             atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_ACTIVE,
                                   memory_order_release);
             binding->subscriber_index = index;

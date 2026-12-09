@@ -20,6 +20,7 @@
  *   2026-12-03 发布 v0.1.10：完成高进程数通知面验收。
  *   2026-12-03 发布 v0.2.0：通知面架构收口。
  *   2026-12-09 发布 v0.2.1：增加 perf baseline 脚本。
+ *   2026-12-09 发布 v0.2.2：订阅者存活检测与死槽回收。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -35,8 +36,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 2u
-#define PLX_VERSION_PATCH 1u
-#define PLX_VERSION_STRING "0.2.1"
+#define PLX_VERSION_PATCH 2u
+#define PLX_VERSION_STRING "0.2.2"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u

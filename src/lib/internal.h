@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define PLX_POLL_BATCH 32u
 #define PLX_MAX_SUBSCRIPTIONS 64u
@@ -55,6 +56,15 @@ uint64_t plx_internal_topic_hash(const char *topic);
  * 备注：使用有界 strnlen，不读取 PLX_MAX_TOPIC+1 字节以外内容。
  */
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
+
+/*
+ * 功能：读取指定进程的启动时间。
+ * 入参 pid：目标进程号。
+ * 出参 start_time：starttime 原值（clock ticks since boot）。
+ * 返回值：成功 PLX_OK；进程不存在 PLX_ERR_NOTFOUND；读取或解析失败 PLX_ERR_IO。
+ * 备注：用于订阅槽 owner token 和 PID 复用检测。
+ */
+int plx_internal_proc_start_time(pid_t pid, uint64_t *start_time);
 
 /* 以下为后端实现钩子，语义与公共头文件一致：
  * 前三个管理生命周期，后五个对应公共 API。 */
