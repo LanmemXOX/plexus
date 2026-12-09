@@ -23,7 +23,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -35,6 +34,7 @@
 #include <unistd.h>
 
 #define PLX_SHM_NAME_SIZE 64u
+#define PLX_SHM_LOCK_SHARDS 256u
 
 typedef struct plx_shm_topic_s plx_shm_topic_t;
 
@@ -73,14 +73,21 @@ static int plx_shm_format_name(char *buf, size_t size, const char *format)
     return result;
 }
 
-/* 对 arena 加锁或解锁，EINTR 时重试。 */
-static int plx_shm_flock(int fd, int operation)
+/* 按 topic 哈希选择 arena 文件的字节范围锁，降低全局注册锁竞争。 */
+static int plx_shm_lock_topic(int fd, uint64_t topic_hash, bool lock)
 {
+    struct flock range;
+    int command = lock ? F_SETLKW : F_SETLK;
     int rv = 0;
     int result = PLX_OK;
 
+    (void)memset(&range, 0, sizeof(range)); /* 返回值仅为目标地址。 */
+    range.l_type = lock ? F_WRLCK : F_UNLCK;
+    range.l_whence = SEEK_SET;
+    range.l_start = (off_t)(1u + (topic_hash % PLX_SHM_LOCK_SHARDS));
+    range.l_len = 1;
     do {
-        rv = flock(fd, operation);
+        rv = fcntl(fd, command, &range);
     } while (rv < 0 && errno == EINTR);
     if (rv < 0) {
         result = PLX_ERR_IO;
@@ -732,7 +739,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     }
     binding->topic = topic_entry;
     ring = topic_entry->ring;
-    result = plx_shm_flock(state->arena_fd, LOCK_EX);
+    result = plx_shm_lock_topic(state->arena_fd, ring->topic_hash, true);
     if (result != PLX_OK) {
         goto subscribe_fail;
     }
@@ -762,7 +769,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     }
     (void)atomic_fetch_add_explicit(&ring->active_subscribers, 1u,
                                     memory_order_release);
-    result = plx_shm_flock(state->arena_fd, LOCK_UN);
+    result = plx_shm_lock_topic(state->arena_fd, ring->topic_hash, false);
     if (result != PLX_OK) {
         goto registered_fail;
     }
@@ -776,7 +783,7 @@ registered_fail:
     subscription->backend = NULL;
     goto subscribe_fail;
 unlock_fail:
-    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
+    rv = plx_shm_lock_topic(state->arena_fd, ring->topic_hash, false);
     (void)rv; /* 保留原始注册错误。 */
 subscribe_fail:
     free(binding);
@@ -819,7 +826,7 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    result = plx_shm_flock(state->arena_fd, LOCK_EX);
+    result = plx_shm_lock_topic(state->arena_fd, ring->topic_hash, true);
     if (result != PLX_OK) {
         goto out;
     }
@@ -837,7 +844,7 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
                                         memory_order_acq_rel);
         result = PLX_ERR_IO;
     }
-    rv = plx_shm_flock(state->arena_fd, LOCK_UN);
+    rv = plx_shm_lock_topic(state->arena_fd, ring->topic_hash, false);
     (void)rv; /* 槽位已经清理，解锁失败不阻止释放本地绑定。 */
     subscription->backend = NULL;
     free(binding);

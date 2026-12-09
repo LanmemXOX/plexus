@@ -10,6 +10,7 @@
  *   2026-12-03 v6 增加 topic 通知统计，daemon 自适应通知窗口。
  *   2026-12-09 v7 增加订阅者 owner token 存活检测与死槽回收。
  *   2026-12-09 v8 增加 topic 区域代际，客户端拒绝复用后的陈旧映射。
+ *   2026-12-09 v9 订阅槽注册改为按 topic 分片 fcntl 锁。
  *   2026-11-26 补齐头文件保护尾注释。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H
@@ -22,7 +23,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 8u
+#define PLX_SHM_PROTOCOL_VERSION 9u
 #define PLX_SHM_MAX_SUBSCRIBERS 16u
 #define PLX_SHM_MIN_SLOTS 2u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
@@ -31,9 +32,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v8"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v8.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v8.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v9"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v9.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v9.lock"
 
 /* 全局 arena 保留第一页作为头，topic 区域从后续页边界开始。 */
 typedef struct plxd_arena_header_s {
