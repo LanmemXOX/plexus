@@ -364,6 +364,7 @@ int main(int argc, char **argv)
     uint64_t page_size = 0ull;
     uint32_t topic_slots = 0u;
     double cpu_pct = 0.0;
+    plx_topic_stats_t stats;
     plx_ctx_t *plx = NULL;
     int parse_status = PERF_OK;
     int subscribe_status = PLX_OK;
@@ -649,6 +650,19 @@ int main(int argc, char **argv)
     if (total_samples > 0u) {
         avg_latency_us = (double)total_latency_ns / (double)total_samples /
                          1000.0;
+    }
+
+    for (index = 0u; index < args.topic_count; index++) {
+        (void)memset(&stats, 0, sizeof(stats)); /* 返回值仅为目标地址。 */
+        stats.size = sizeof(stats);
+        if (plx_topic_stats(plx, topics[index].name, &stats) == PLX_OK) {
+            (void)printf("TOPIC_STATS topic=%s publishes=%" PRIu64
+                         " notifications=%" PRIu64 " wakes=%" PRIu64
+                         " waiters=%u\n",
+                         topics[index].name, stats.publishes,
+                         stats.notifications, stats.wakes,
+                         (unsigned int)stats.waiters);
+        }
     }
 
     (void)printf("perf_rx packets=%" PRIu64 " bytes=%" PRIu64

@@ -32,6 +32,8 @@
              需要时见 epoll 分支的同名文档。
   2026-12-09 新增 run_baseline.sh：固定 8 核/2 核场景，输出 summary.tsv
              和 environment.txt，作为 v0.3.0 开发期基线。
+  2026-12-09 perfRX 输出 TOPIC_STATS；daemon 增加周期 stats 和
+             PLXD_NOTIFY_DEBUG 逐次 wake 日志。
 -->
 
 # perf 多 topic / 多进程组压测工具
@@ -287,6 +289,13 @@ RX 每个 topic 输出一行 `perf_rx_topic ...`，并额外输出一行汇总 `
   计时窗口，不含预热。
 - `warmup_ms`/`rx_idle_mode`/`shared_histogram`：本行对应的生效参数，便于事后
   判断数字是在什么模式下测出来的。
+- `TOPIC_STATS topic=...`：RX 结束前按 topic 输出一行，来自 `plx_topic_stats`，
+  包含 `publishes` / `notifications` / `wakes` / `waiters`，可直接用 grep/awk
+  读取通知合并效果。
+
+daemon 侧默认每 5 秒输出一行 `plexusd: stats ...`；设置 `PLXD_NOTIFY_DEBUG=1`
+后还会逐次输出 `plexusd: wake topic=... waiters=... wake_seq=...`。高频压测
+不建议长期开启逐次 wake 日志。
 
 延迟包含 `plx_pub` 写入 ring、futex 唤醒和同步回调，属于端到端单机单向延迟，
 不包含应用层 ACK（当前 API 也没有 ACK）。

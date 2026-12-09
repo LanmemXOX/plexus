@@ -41,6 +41,7 @@
 #define PLXD_ADAPTIVE_LOW_NS 50000L
 #define PLXD_ADAPTIVE_LOW_WAITERS 32u
 #define PLXD_REAP_INTERVAL_NS 1000000000L
+#define PLXD_STATS_INTERVAL_NS 5000000000L
 
 enum {
     PLXD_NOTIFY_ADAPTIVE = 0,
@@ -54,6 +55,14 @@ static long s_plxd_notify_interval_ns = PLXD_NOTIFY_INTERVAL_NS;
 static uint64_t s_plxd_total_waiters = 0u;
 static uint64_t s_plxd_last_reap_ns = 0u;
 static uint64_t s_plxd_generation = 0u;
+static uint64_t s_plxd_notify_scans = 0u;
+static uint64_t s_plxd_notify_wakes = 0u;
+static uint64_t s_plxd_notify_ns = 0u;
+static uint64_t s_plxd_reaped_slots = 0u;
+static uint64_t s_plxd_last_stats_ns = 0u;
+static bool s_plxd_notify_debug = false;
+
+static uint64_t plxd_monotonic_ns(void);
 
 typedef struct plxd_free_block_s {
     uint64_t offset;
@@ -942,8 +951,10 @@ static void plxd_load_notify_config(void)
             s_plxd_notify_interval_ns = value * 1000L;
         }
     }
-    (void)fprintf(stderr, "plexusd: notify mode=%s interval_us=%ld\n",
-                  mode_name, s_plxd_notify_interval_ns / 1000L);
+    s_plxd_notify_debug = getenv("PLXD_NOTIFY_DEBUG") != NULL;
+    (void)fprintf(stderr, "plexusd: notify mode=%s interval_us=%ld debug=%d\n",
+                  mode_name, s_plxd_notify_interval_ns / 1000L,
+                  s_plxd_notify_debug ? 1 : 0);
 }
 
 /* 扫描 dirty topic 并按 topic 合并唤醒；不读取、不转发业务 payload。 */
@@ -955,8 +966,12 @@ static void plxd_notify_topics(plxd_state_t *state)
     uint32_t dirty = 0u;
     uint32_t waiters = 0u;
     uint64_t total_waiters = 0u;
+    uint64_t start_ns = 0u;
+    uint64_t end_ns = 0u;
     long rv = 0;
 
+    start_ns = plxd_monotonic_ns();
+    s_plxd_notify_scans++;
     for (index = 0u; index < state->topic_count; index++) {
         record = &state->topics[index];
         if (!record->active) {
@@ -979,11 +994,23 @@ static void plxd_notify_topics(plxd_state_t *state)
                                         memory_order_relaxed);
         (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u,
                                         memory_order_relaxed);
+        s_plxd_notify_wakes++;
         rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->wake_seq,
                      FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
         (void)rv; /* 竞态下唤醒数可能为 0，不作为错误。 */
+        if (s_plxd_notify_debug) {
+            (void)fprintf(stderr,
+                          "plexusd: wake topic=%s waiters=%u wake_seq=%llu\n",
+                          record->topic, (unsigned int)waiters,
+                          (unsigned long long)atomic_load_explicit(
+                              &ring->wake_seq, memory_order_acquire));
+        }
     }
     s_plxd_total_waiters = total_waiters;
+    end_ns = plxd_monotonic_ns();
+    if (end_ns >= start_ns) {
+        s_plxd_notify_ns += end_ns - start_ns;
+    }
 }
 
 /* 根据通知模式和当前等待者数量选择下一次扫描间隔。 */
@@ -1103,6 +1130,7 @@ static void plxd_reap_dead_subscribers(plxd_state_t *state)
             }
             atomic_store_explicit(&subscriber->state, PLX_SHM_SUB_FREE,
                                   memory_order_release);
+            s_plxd_reaped_slots++;
             (void)fprintf(stderr,
                           "plexusd: reclaimed subscriber pid=%ld topic=%s\n",
                           (long)pid, record->topic);
@@ -1112,6 +1140,44 @@ static void plxd_reap_dead_subscribers(plxd_state_t *state)
             }
         }
     }
+
+out:
+    return;
+}
+
+/* 周期输出 daemon 侧指标；默认 5 秒一次，避免压测日志过大。 */
+static void plxd_log_stats(plxd_state_t *state)
+{
+    plxd_free_block_t *block = NULL;
+    uint64_t now = 0u;
+    uint64_t avg_scan_ns = 0u;
+    size_t free_blocks = 0u;
+
+    now = plxd_monotonic_ns();
+    if (now == 0u) {
+        goto out;
+    }
+    if (s_plxd_last_stats_ns != 0u &&
+        now - s_plxd_last_stats_ns < (uint64_t)PLXD_STATS_INTERVAL_NS) {
+        goto out;
+    }
+    s_plxd_last_stats_ns = now;
+    for (block = state->free_blocks; block != NULL; block = block->next) {
+        free_blocks++;
+    }
+    if (s_plxd_notify_scans != 0u) {
+        avg_scan_ns = s_plxd_notify_ns / s_plxd_notify_scans;
+    }
+    (void)fprintf(stderr,
+                  "plexusd: stats topics=%zu active_topics=%zu free_blocks=%zu"
+                  " waiters=%llu scans=%llu avg_scan_us=%llu wakes=%llu"
+                  " reaped=%llu\n",
+                  state->topic_count, state->active_topic_count, free_blocks,
+                  (unsigned long long)s_plxd_total_waiters,
+                  (unsigned long long)s_plxd_notify_scans,
+                  (unsigned long long)(avg_scan_ns / 1000u),
+                  (unsigned long long)s_plxd_notify_wakes,
+                  (unsigned long long)s_plxd_reaped_slots);
 
 out:
     return;
@@ -1150,6 +1216,7 @@ static int plxd_serve(plxd_state_t *state)
         }
         plxd_notify_topics(state);
         plxd_reap_dead_subscribers(state);
+        plxd_log_stats(state);
         notify_timeout.tv_sec = 0;
         notify_timeout.tv_nsec = plxd_notify_timeout_ns();
         rv = ppoll(pfds, nfds, &notify_timeout, NULL);
