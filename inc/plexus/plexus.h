@@ -64,7 +64,8 @@ typedef struct plx_config_s {
 } plx_config_t;
 
 /* topic 通知面统计；size 用于 ABI 大小校验。
- * publishes 为累计发布数，notifications 为 daemon 观察到 dirty 的次数，
+ * waiters 为当前等待位图中的连接数，publishes 为累计发布数，
+ * notifications 为 daemon 观察到 dirty 且存在等待者的次数，
  * wakes 为实际 FUTEX_WAKE 调用次数。latest-value 下 notifications 通常远小于
  * publishes，二者差值反映合并效果。 */
 typedef struct plx_topic_stats_s {

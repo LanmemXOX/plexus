@@ -1,8 +1,8 @@
-# Plexus v0.2.0 开发指南
+# Plexus v0.3.0 开发指南
 
 ## 1. 当前目标
 
-v0.2.0 只有一条本机数据面：
+v0.3.0 只有一条本机数据面：
 
 - shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
@@ -112,13 +112,13 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- slot sequence 是否等于 `position + 1`；
+- 槽位 claim 的位置字段是否等于 `position + 1`；
 - 本地订阅游标与 `committed_pos` 的关系（协议 v12 起共享内存不再保存 read_pos）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估按 topic 分锁、批量唤醒、NUMA/huge page、崩溃恢复和区域复用。eBPF/DPDK 只作为未来网络或可观测性参考，不进入 v0.2.0 的本机共享 ring。
+先完成功能与并发回归，再评估批量唤醒、NUMA/huge page、崩溃恢复和碎片整理。eBPF/DPDK 只作为未来网络或可观测性参考，不进入本版本的本机共享 ring。
 
 后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
 

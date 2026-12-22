@@ -329,7 +329,7 @@ A/B 互相回调 ping-pong；数据、口径与损耗估算见
 
 ## no-slot 分支验证（2026-12-22）
 
-验证对象：`no-slot` 分支（基点 `cfd2075`），共享内存协议 `PLX_SHM_PROTOCOL_VERSION = 10`。
+验证对象：`no-slot` 分支（基点 `cfd2075`），共享内存协议 `PLX_SHM_PROTOCOL_VERSION = 10`（阶段一记录；当前实现为协议 v12，见阶段二、三）。
 环境：Docker `ubuntu:24.04`（`plexus-temp-build:0.2.0`），Linux `6.8.0-111-generic`，
 8 vCPU，GCC 13.3.0，`--shm-size=2g --security-opt seccomp=unconfined`。
 对照组 A 为基点源码 + 同一份等待修复补丁（`tmp/noslot/patches/01-wait-fixes.patch`，
@@ -374,7 +374,7 @@ demo 输出 `Plexus demo passed.`；`run_perf.sh` 冒烟 `perf comparison passed
 | 超时唤醒（300 ms 超时返回 0，发布后立即唤醒） | 通过 |
 | 慢读绕环（订阅者不读、发布 500 条后取最新值） | 通过，`last_seq=500`，完整性校验通过 |
 | 异常退出后替补（8 个订阅者中 4 个 `kill -9`） | 替补订阅者全部收到最终值 |
-| `waiter_count` 残留 | 强杀 8 个等待者后 `waiters` 由 8 收敛到 1，daemon `waiter_clamps=1` |
+| `waiter_count` 残留（阶段一实现） | 强杀 8 个等待者后 `waiters` 由 8 收敛到 1，daemon `waiter_clamps=1`；阶段二改为等待位图后该统计项已移除，残留归零 |
 | 旧上限核验 | A：单 topic 第 17 个订阅者返回 `PLX_ERR_BUSY`；B：17/150 全部成功 |
 
 残留说明：收敛只保证上界（存活连接数）。测试中保留了一个发布者连接，
@@ -424,10 +424,10 @@ B 在同一参数下扩展到 150 个订阅进程（单 topic）：发布 249,99
 
 - 16 订阅者下 B 比 A 少交付约 2.3%，单轮不足以判断是否存在稳定差异。
   订阅侧 CPU 为各进程约 9 秒轮询窗口的累计 CPU 时间，包含 5 秒发布窗口外的等待。
-  B 解除了每 topic 的 16 个共享订阅槽限制，异常退出不再占槽，但仍可能残留等待者计数。
+  B 解除了每 topic 的 16 个共享订阅槽限制，异常退出不再占槽；阶段一仍可能残留等待者计数，阶段二已消除。
 - 最差订阅者延迟在容器内波动较大（早期轮次出现过 8.6 ms 离群值），单轮数据不足以做延迟结论。
 - 交付条数远小于发布数是最新值语义的预期结果；`loss` / `gaps` 只作覆盖统计。
-- 未覆盖：多写者预留/提交分离、daemon 崩溃恢复、长时间 soak 与跨节点；本轮不涉及。
+- 未覆盖：多写者预留/提交分离、daemon 崩溃恢复、长时间 soak 与跨节点；本轮不涉及（阶段二、三已补多写者与通知验证）。
 
 ## no-slot 阶段二验证（2026-12-22，协议 v11）
 

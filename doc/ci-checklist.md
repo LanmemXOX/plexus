@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.2.0
+适用版本：v0.3.0
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -36,7 +36,7 @@
 2. 运行 `script/run_demo.sh`；
 3. 构建 perf 工具并校验产物。
 
-以下功能回归项尚未接入当前 CI，正式补齐后应作为发布门槛。
+以下功能回归项尚未接入当前 CI，正式补齐后应作为发布门槛。仓库另有 `tests/run_regress.sh`（19 个确定性回归用例，含 150 个独立进程的扇出），当前同样未接入该 workflow。
 
 ## 3. 必测项
 
@@ -55,7 +55,7 @@
 - **通过标准**：
   - 退出码为 0；
   - 无 warning；
-  - 存在 `build/lib/libplexus.so.0.2.0`、`libplexus.so.0`、`libplexus.so`；
+  - 存在 `build/lib/libplexus.so.0.3.0`、`libplexus.so.0`、`libplexus.so`；
   - 存在 `build/bin/plexusd`、`build/bin/procTX`、`build/bin/procRX`。
 
 ### CI-DEMO-01：基础收发 demo
@@ -170,7 +170,7 @@ sh perf/script/run_perf.sh --no-build \
 | 扩容后真实 pub/sub/poll | 可以 | perf 对所有 topic 做端到端校验 |
 | 同上下文重复 init 相同大小成功 | 不能 | perf 每个上下文只初始化一次 |
 | 重复 init 不同大小返回 `PLX_ERR_INVAL` | 不能 | perf 没有负向用例和错误码断言 |
-| 最小区域、2 个消息槽边界 | 部分可以 | 需显式传 `--topic-size 12512`，默认不是该值 |
+| 最小区域、3 个消息槽边界 | 部分可以 | 需显式传 `--topic-size 8480`，默认不是该值 |
 | 跨进程重复 init 同一 topic | 实际经过 | TX/RX 会分别 init 同名 topic，但不是专门断言 |
 
 因此正式 CI 必须保留独立的功能回归用例，不能仅以 perf 结果作为 API 契约验收。
@@ -203,7 +203,7 @@ sh perf/script/run_perf.sh --no-build \
 1. 在根构建中增加 `make test` 或等价目标，避免 CI 直接拼接编译命令；
 2. 将 topic 扩容功能回归接入 `.github/workflows/debug.yml`；
 3. 将最小区域和索引边界常量集中到测试辅助头文件，减少多处硬编码；
-4. 视需要新增未初始化 topic、订阅槽满、ring 满背压等负向用例；
+4. 视需要新增未初始化 topic、无可覆盖槽位（`PLX_ERR_BUSY`）、控制面失效（`PLX_ERR_PROTO`）等负向用例；
 5. 正式 CI 稳定后，再评估是否把 perf 大规模 topic 场景纳入常规门槛。
 
 ## 8. 历史说明

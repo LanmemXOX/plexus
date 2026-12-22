@@ -107,7 +107,7 @@
 | ring 粒度 | 每个 topic 一个 ring，多发布者 CAS 抢位 | 每个 `(topic, publisher)` 一个 SPMC ring | 先优化多发布者提交窗口；per-publisher ring 作为评估项，不强制替换 |
 | 状态面 | 无 | `state_region` + LWW + HLC | 作为独立可选模块引入，先本机后跨节点；不影响现有 pub/sub |
 | 等待机制 | futex | 每进程 eventfd 门铃 + epoll | 本地 futex 可保留；为网络/多事件源增加 eventfd/loop，逐步替换内部实现 |
-| 崩溃检测 | 无租约 / 无 pidfd | pidfd + 进程表 + 游标回收 | 增量加入租约/pidfd，先解决异常退出遗留订阅槽 |
+| 崩溃检测 | 无租约 / 无 pidfd | pidfd + 进程表 + 游标回收 | 异常退出的等待位与 claim 已由 daemon 断连回收；租约/pidfd 留给 daemon 崩溃恢复 |
 | arena | daemon 全局 arena，固定 topic 区 | 节点内 arena owner + 固定布局 + 表结构 | 保留现有 topic 分配；只追加必要的回收和元数据，不整体替换布局 |
 | 常驻进程 | 只做 topic 分配 | 控制面 + 节点间打包 / 转发 + 身份层 | 在现有 `plexusd` 上逐步增加控制面和网络能力 |
 | 节点间 | 无 | UDP 链路 + 入域 + 聚合 + 分片 | 作为新增模块叠加在现有 daemon 和 API 之上 |
@@ -193,10 +193,10 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 
 | ID | 功能 | 优先级 | 验收要点 |
 | --- | --- | --- | --- |
-| SHM-301 | 订阅者存活检测与订阅槽回收 | 必须 | 异常退出后订阅槽可回收；不引入订阅者心跳租约 |
-| SHM-302 | 区域复用代际与碎片整理 | 必须 | 代际标识避免 ABA；碎片整理作为 v0.3.x 优化 |
-| SHM-303 | 按 topic 或分片锁 | 必须 | 降低全局 `flock` 对多 topic 的串行影响 |
-| SHM-304 | 多发布者提交窗口 | 建议 | 降低前序发布者挂起导致的队首阻塞 |
+| SHM-301 | 订阅者存活检测与订阅槽回收 | 已被 v0.3.0 取代 | 共享订阅槽已移除，异常退出由 daemon 断连清等待位并回收 claim |
+| SHM-302 | 区域复用代际与碎片整理 | 部分落地 | 代际标识已实现并用于拒绝陈旧映射；碎片整理作为 v0.3.x 优化 |
+| SHM-303 | 按 topic 或分片锁 | 已被 v0.3.0 取代 | 协议 v12 的发布与订阅注册都不加锁，共享内存中没有需要互斥分配的槽位 |
+| SHM-304 | 多发布者提交窗口 | 已落地 | 协议 v12 区分预留与已提交位置，读者只读已提交点，暂停写者换位置重试 |
 | SHM-305 | 可选零拷贝 loan API | 延后 | v0.3.x / v0.4.0 评估，在 `plx_pub` 之外追加 |
 | SHM-306 | 订阅配额与资源上限 | 延后 | v0.3.x / v0.4.0 评估，可配置每进程/每 topic 资源上限 |
 | SHM-307 | 控制面加固 | 延后 | v0.3.x / v0.4.0 评估，`SO_PEERCRED`、协议负向测试、陈旧资源清理 |
@@ -216,15 +216,15 @@ v0.3.0 还承接原 v0.2.0 后移项：
 ### v0.4.0：内存管理与可运维性（主目标）
 
 v0.4.0 的主目标是**内存管理**：daemon 继续作为唯一 arena/区域分配者，
-客户端只负责映射和读写数据。扩容、订阅槽池和大文件共享内存分发都在
-控制面完成，daemon 不进入业务 payload 路径。topic ring 与订阅槽分离：
-topic 只保留容量/数据元数据，订阅槽进入全局池，按需分配和复用。
+客户端只负责映射和读写数据。扩容和大文件共享内存分发都在
+控制面完成，daemon 不进入业务 payload 路径。v0.3.0 已移除共享订阅槽，
+topic ring 只保留容量/数据元数据与通知表。
 
 推荐把共享内存拆成两块，都由 daemon 管理：
 
-- **meta shm**：全局订阅槽池、topic 通知表（`wake_seq` / `waiter_count` /
+- **meta shm**：topic 通知表（`doorbell` / 等待位图 /
   `dirty` / notify 统计）、topic 目录；
-- **data shm**：topic ring、payload slot、`write_pos` / capacity / generation。
+- **data shm**：topic ring、payload slot、`reserve_pos` / `committed_pos` / capacity / generation。
 
 publisher 写 data 后 release 更新 meta 门铃；subscriber 等待 meta 门铃后读 data；
 daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
@@ -251,15 +251,14 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 | SHM-411 | 全局 arena 扩容（固定 topic 容量） | 必须 | daemon 可扩展全局 arena；单 topic 仍以 init 的 `max_size` 为上限，不提供 resize/attach 扩容 API |
 | SHM-412 | 大文件共享内存分发（复用现有 API） | 必须 | 按 `max_size` / `len` 进入 large mode；daemon 内部管理 shm 对象/分段；不新增公共 API；默认 copy-in，zero-copy 后续 |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
-| SHM-414 | meta/data shm 分离 | 必须 | meta 放订阅槽和 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
+| SHM-414 | meta/data shm 分离 | 必须 | meta 放 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
 
 单 topic 不做扩容：`max_size` 在 init 时固定，不提供原地 resize 或透明热扩容；
 全局 arena 可以扩展，但只影响新分配，已有 topic 的映射和布局不变。大文件分发
 不复用单条 4 KiB payload 语义，按独立 shm 对象/分段和引用计数设计。
 
-订阅槽池与 topic 生命期解耦：topic 销毁只递增代际/失效绑定，不回收槽内存；
-订阅槽通过 owner/connection 生命周期回收，再重新绑定新 topic。这样 topic
-区域不再为 16 个槽预留 3 KiB 头，扩容也只涉及全局槽池。
+（本段原描述的全局订阅槽池已被 v0.3.0 的 no-slot 架构取代：共享内存不再保存订阅者状态，
+topic 头不再为订阅槽预留空间，扩容只涉及 topic 区域本身。）
 
 v0.3.0（协议 v12）已落地更彻底的简化：共享内存完全不再保存订阅者状态，
 读游标由进程本地维护，订阅数不再受限，异常退出也不遗留槽位；此时 SHM-410 不再需要，

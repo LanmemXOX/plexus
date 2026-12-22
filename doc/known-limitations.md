@@ -1,6 +1,6 @@
 # 当前版本已知限制
 
-本文对应 Plexus v0.2.0 的 daemon 全局 arena + 固定 topic 区域，并包含 v0.3.0 no-slot 架构（协议 v12）的现状。所列内容是明确的阶段边界；no-slot 分支的实机并发验收见 [验证记录](verification.md)。
+本文对应 Plexus v0.2.0 的 daemon 全局 arena + 固定 topic 区域，并包含 v0.3.0 no-slot 架构（协议 v12）的现状。所列内容是明确的阶段边界；v0.3.0 的实机并发验收见 [验证记录](verification.md)。
 
 ## 1. daemon 与区域生命周期
 
@@ -40,8 +40,8 @@
 1. 控制 socket 仅做本机同 UID 的固定消息协议，不包含跨节点认证或 TLS。
 2. `PLXD_CONTROL_TIMEOUT_SEC` 只限制客户端控制 socket 的发送/接收等待，不覆盖所有可能阻塞的 mmap/flock 操作。
 3. daemon 顺序处理控制连接，慢客户端会影响其他 init 请求；业务 pub/poll 不经过该控制循环。
-4. 客户端按 API 只映射 daemon 返回区域，但 v0.2.0 不把共享内存边界解释为对恶意进程的内存安全沙箱。
-5. `flock`、`mmap`、`shm_open` 和 futex 的故障注入仍需 Linux 实机覆盖。
+4. 客户端按 API 只映射 daemon 返回区域，但本版本不把共享内存边界解释为对恶意进程的内存安全沙箱。
+5. `mmap`、`shm_open`、控制 socket 和 futex 的故障注入仍需 Linux 实机覆盖；数据面已不再使用 `flock`。
 
 ## 5. 验证边界
 
@@ -54,7 +54,7 @@
   [CI 验收清单](ci-checklist.md)。
 - 已覆盖（v0.1.0 发布时的手工验证与脚本）：编译与 `run_demo.sh`、动态 topic 边界上的重复 init/不同 `max_size`/基本 `plx_pub`/`plx_poll`、
   v3 的条件唤醒、超时边界、零长度与最大 payload、固定容量背压，以及 `run_perf.sh`/`run_topology.sh` 冒烟。
-- no-slot 分支已覆盖：150 个独立订阅进程的单 topic 扇出、60 s 四写四读小环压力、异常退出后的等待位与 claim 回收（见 [验证记录](verification.md)）。
+- v0.3.0 已覆盖：150 个独立订阅进程的单 topic 扇出、60 s 四写四读小环压力、异常退出后的等待位与 claim 回收（见 [验证记录](verification.md)）。
 - 未覆盖：超过 60 s 的长时间并发、daemon 崩溃恢复、恶意客户端、`mmap`/`flock` 故障注入和生产容量验收；
   这些仍不能由当前 demo/测试证明。
 

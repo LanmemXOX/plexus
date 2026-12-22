@@ -141,8 +141,8 @@ v0.1.0 的初版目标保持有效：
 - 设计、API、开发指南、验证记录和已知限制文档齐全；
 - 共享内存协议版本为 v6，库版本与本文档统一标记为 v0.2.0。
 
-v0.2.0 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
-后续 v0.2.0 ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
+v0.3.0 仍是单机版本，不包含 daemon 崩溃恢复、topic 老化/主动缩容、跨节点传输和恶意客户端防护。
+后续 v0.3.x ~ v1.0.0 的功能规划见 [Feature List](doc/feature-list.md)。
 当前 socket / poll / futex 的运行时关系见 [运行时流程图](doc/runtime-flow.md)。
 
 ## 语言与编码规范
@@ -191,7 +191,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.2.0   # 版本化库文件
+build/lib/libplexus.so.0.3.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -242,7 +242,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 脚本会自动启动并清理 `plexusd`。参数、CSV 列与测量口径见 [perf/README.md](perf/README.md)。
 
-## v0.2.0 已知限制
+## 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
 - v0.3.0 起单 topic 订阅数不再有固定上限；每个进程单上下文最多 64 个订阅；
