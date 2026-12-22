@@ -25,7 +25,7 @@ procTX / procRX
        | 创建/扩展全局 arena，返回 offset + region_size + capacity
        |
        v
-全局 POSIX shm：/plx-<uid>-arena-v6
+全局 POSIX shm：/plx-<uid>-arena-v12
        |
        +-- 第 0 页：arena header
        +-- topic A：固定页范围，ring header + slots
@@ -33,7 +33,7 @@ procTX / procRX
 
 初始化完成后：
 TX --原子预留/写槽/release 提交--> topic ring --acquire 读取--> RX
-TX --FUTEX_WAKE-----------------------------------------------> RX
+daemon --FUTEX_WAKE(doorbell)--------------------------------> RX
 RX 空调用路径 --FUTEX_WAIT--> 睡眠
 ```
 
@@ -45,7 +45,7 @@ daemon 不读取、写入或转发业务帧。控制 socket 只携带 topic 名�
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 ```
 
-`max_size` 是该 topic **整个 ring 区域的总字节数**，包含 ring header、订阅槽和消息槽，不是单条 payload 大小。
+`max_size` 是该 topic **整个 ring 区域的总字节数**，包含 ring header 和消息槽，不是单条 payload 大小。
 
 规则：
 
@@ -77,9 +77,10 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 每个 topic 区域包含：
 
-- `plx_shm_ring_t`：完整 topic、FNV-1a 64 哈希、固定区域大小、消息容量、16 个订阅槽、写位置；
-- `plx_shm_slot_t[]`：release/acquire 序列号、payload 长度和固定 4096 字节 payload；
-- 订阅者的注册状态、读游标、等待状态和发布写位置按 64 字节 cache line 隔离。topic 已在 ring 中唯一确定，不再为每条消息重复写入。
+- `plx_shm_ring_t`：完整 topic、FNV-1a 64 哈希、固定区域大小、消息容量、`reserve_pos` / `committed_pos`、门铃、通知统计与 256 bit 等待位图；
+- `plx_shm_slot_t[]`：独占 claim、payload 长度和固定 4096 字节 payload（按 64 位原子字读写）；
+- 协议 v11 起共享内存不再保存任何订阅者状态：读游标由每个订阅在进程本地维护，
+  topic 已在 ring 中唯一确定，不再为每条消息重复写入。
 
 容量由 daemon 固定计算：
 
@@ -93,13 +94,13 @@ capacity = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)
 
 控制面使用当前用户的 `AF_UNIX SOCK_SEQPACKET`：
 
-- socket：`/tmp/plx-<uid>-daemon-v6.sock`；
-- 单例锁：`/tmp/plx-<uid>-daemon-v6.lock`；
-- arena：`/plx-<uid>-arena-v6`。
+- socket：`/tmp/plx-<uid>-daemon-v12.sock`；
+- 单例锁：`/tmp/plx-<uid>-daemon-v12.lock`；
+- arena：`/plx-<uid>-arena-v12`。
 
 v5 起控制连接改为进程级长连接，与旧版“每 topic 一次连接”不兼容；切换前必须停止旧客户端和 daemon。
 
-请求包含 magic、版本、结构大小、操作码、完整 topic 和 `max_size`。响应包含状态、偏移、页对齐区域大小和容量。
+请求包含 magic、版本、结构大小、操作码、完整 topic 和 `max_size`。响应包含状态、偏移、页对齐区域大小、容量和连接 ID。
 同一进程的一条控制连接可连续发送多个注册请求，topic 数与连接数无关。
 
 daemon 顺序执行：
@@ -121,65 +122,85 @@ lib 在首次 topic_init 时建立控制连接并在上下文生命周期内复�
 
 ### 6.1 注册与发布
 
-v0.1.8 起发布路径不再加 `flock`：发布者只做原子预留、写槽、release 提交和门铃写入。订阅槽注册/退订仍使用 `flock(arena_fd, LOCK_EX)`，用于串行化槽位分配；新订阅者以注册瞬间的 `write_pos` 作为初始游标，配合 slot sequence 校验，不需要发布者参与加锁。
+v0.1.8 起发布路径不再加 `flock`：发布者只做原子预留、写槽、release 提交和门铃写入。协议 v11 起订阅注册/退订也不加锁：共享内存中没有需要互斥分配的槽位，新订阅者以注册瞬间的 `committed_pos` 作为本地初始游标，配合 claim 校验，不需要发布者参与。
 
-订阅槽状态为：
+订阅绑定只有进程本地状态：
 
 ```text
-FREE -> REGISTERING -> ACTIVE
+binding = { topic 区域指针, cursor（本地读游标） }
 ```
 
-新订阅者从当前 `write_pos` 开始，不接收历史消息。退订只释放订阅槽，不释放或重用 topic 区域。
+新订阅者从当前 `committed_pos` 开始，不接收历史消息，也不读未提交位置；退订只释放本地绑定，不释放或重用 topic 区域。
+订阅数因此不再受固定槽位限制，也不会因为进程异常退出遗留共享状态。
 
 ### 6.2 发布
 
 1. 查找已初始化 topic 缓存；
-2. 原子推进 `write_pos` 预留下一个逻辑写位置，不读取订阅者游标、不做容量背压；
-3. 按 `position % capacity` 定位消息槽；
-4. 先把 `slot.sequence` 置为 `WRITING | (position + 1)`，再写 payload 和 payload 长度；
-5. release 写 `slot.sequence = position + 1`；
-6. release 递增 topic 级 `wake_seq` 并置 `dirty = 1`，不遍历订阅者、不调用 futex；
-   发布路径没有 `flock` 或其他系统调用；
-7. 没有订阅者也写入 ring；订阅者只取最新可读值。
+2. 原子推进 `reserve_pos` 预留一个逻辑写位置，不读取订阅者游标、不做容量背压；
+3. 按 `position % capacity` 定位消息槽，读取当前 claim；
+4. 只有“槽位没有写者、槽内位置早于本次位置、且槽内位置早于 `committed_pos`”时，
+   才用 CAS 置 `WRITING | owner | (position + 1)` 独占该槽；否则换一个新位置重试
+   （最多 `PLX_SHM_PUB_ATTEMPTS` 次，仍失败返回 `PLX_ERR_BUSY`）；
+   三重条件分别保证写入独占、暂停写者不回写绕环新数据、最后一个已提交样本不被覆盖；
+5. release fence 后按 64 位原子字写入 payload，再写 `payload_len`；
+6. 清 `WRITING` 提交槽位，然后以 CAS 单调推进 `committed_pos`（`max` 语义，乱序完成不回退）；
+7. release 递增 topic 级 `wake_seq`（仅作 publishes 统计）并递增真正的 futex 等待字
+   `doorbell`，再置 `dirty = 1`；不遍历订阅者、不调用 futex；
+   发布热路径没有 `flock`、没有全局锁，也没有系统调用；
+8. 没有订阅者也写入 ring；订阅者只取最新可读值。
+
+不变式：
+
+- 预留位置不代表可见，读者只看 `committed_pos`；
+- 槽位归属由 claim 的位置字段单调递增，暂停写者恢复后无法覆盖更新一圈的数据；
+- 最后一个已提交样本（`committed_pos - 1`）所在槽不会被覆盖；没有可用槽时有界返回 `PLX_ERR_BUSY`；
+- 写者崩溃时 daemon 在断连时回收：仍 `WRITING` 的槽清成空槽（绝不提升半写数据），
+  已完成但未推进的槽补推进 `committed_pos`，并对该连接持有的 topic 先递增 `doorbell` 再做一次兜底 `FUTEX_WAKE`
+  （不改 `wake_seq`，不污染 publishes 计数），避免“已推进未置 dirty 就被杀”造成的永久等待；
+- 慢读者不产生背压，只会让最新值覆盖更快。
 
 ### 6.3 接收
 
-`plx_poll` 先读取 `write_pos`，如果订阅者还没有消费到最新位置，就读取 `write_pos - 1` 对应的最新槽；acquire 校验 slot sequence 后把 payload 复制到本地，再二次校验 sequence，确认未被覆盖后同步执行回调，最后把订阅游标推进到当前 `write_pos`。因此订阅者只取最新值，不逐条补发中间消息。topic 指针使用当前订阅条目的完整 topic，生命周期仍仅覆盖回调。单次最多处理 `PLX_POLL_BATCH` 条。
+`plx_poll` 先读取 `committed_pos`，如果订阅本地游标还没有消费到最新位置，就读取 `committed_pos - 1` 对应的最新槽；acquire 校验 claim（无 `WRITING` 且位置匹配）后按 64 位原子字把 payload 复制到本地，再二次校验 claim，确认未被覆盖后同步执行回调，最后把本地游标推进到当前 `committed_pos`。因此订阅者只取最新值，不逐条补发中间消息，也不会读到未提交位置。topic 指针使用当前订阅条目的完整 topic，生命周期仍仅覆盖回调。单次最多处理 `PLX_POLL_BATCH` 条；扫描起点按订阅轮转，避免前序订阅长期有数据时后排订阅饥饿；一旦交付过数据立即返回，不再补扫，也不再进入阻塞等待。
 
-空 ring 时订阅者先递增 topic 的 `waiter_count`，读取 `wake_seq` 作为 expected，再次检查所有订阅，然后对 `ring.wake_seq` 执行 `FUTEX_WAIT`；退出等待路径时递减 `waiter_count`。EAGAIN 表示等待期间门铃已变化，EINTR 使用原单调时钟截止点重试。
+空 ring 时订阅者先在 topic 的等待位图上置本连接的 bit（每个去重 ring 独立置位），读取 `doorbell` 作为 expected，再次检查所有订阅，然后等待门铃：单 topic 用 `FUTEX_WAIT`（相对超时），多 topic 用 `futex_waitv`（绝对截止时间，clockid 必须传 `CLOCK_MONOTONIC`），等待字统一为 `doorbell`；所有退出路径都会清位。同一上下文的重入与并发 `plx_poll` 由原子 guard 拒绝并返回 `PLX_ERR_BUSY`。EAGAIN 表示等待期间门铃已变化，EINTR 使用原单调时钟截止点重试。控制面 I/O 失败会让上下文失效并清空连接 ID，必须重新 `plx_open`。
 
-daemon 按通知模式扫描全部 active topic：对 `dirty` 做 exchange，若变脏且 `waiter_count > 0`，对 `ring.wake_seq` 执行一次 `FUTEX_WAKE(INT_MAX)`，并累计 `notify_count` / `wake_calls`。默认 adaptive：无等待者或高 fanout 时用 200µs 窗口，低 fanout（≤32 waiters）时缩短到 50µs；immediate / spin / timed 通过 `PLXD_NOTIFY_MODE` 选择。因此同一 topic 在一个扫描窗口内只产生一次唤醒，订阅者数量不再线性放大发布路径成本。
+daemon 按通知模式扫描全部 active topic：先只读 `dirty`（干净 topic 不做 RMW），
+变脏才 exchange，若等待位图非空则对 `ring.doorbell` 执行一次 `FUTEX_WAKE(INT_MAX)`，
+并累计 `notify_count` / `wake_calls`。等待位图按连接 ID 置位，daemon 在连接断开时先清位再复用连接 ID，因此不存在计数残留；`plx_topic_stats.waiters` 返回位图 popcount。写者崩溃遗留的 `WRITING` claim 同样在断连时回收（统计项 `reclaimed_slots`），断连兜底唤醒会先递增 `doorbell` 再唤醒，避免读者“已扫描未入睡”时丢唤醒。默认 adaptive：无等待者或高 fanout 时用 200µs 窗口，低 fanout（≤32 waiters）时缩短到 50µs；immediate / spin / timed 通过 `PLXD_NOTIFY_MODE` 选择。因此同一 topic 在一个扫描窗口内只产生一次唤醒，订阅者数量不再线性放大发布路径成本。
 
 当前仍是“应用 payload → 共享槽”的一次复制，不含应用缓冲区 loan，也不宣称端到端零拷贝。回调不得调用 `plx_poll`、`plx_unsubscribe` 或 `plx_close`；其他线程也不得与同一上下文的 poll 并发执行这些生命周期操作。
 
 ## 7. 生命周期
 
-- `plx_close` 释放订阅槽、所有 topic 映射和 arena fd；
+- `plx_close` 释放本地订阅绑定、所有 topic 映射和 arena fd；
 - 客户端不得 `shm_unlink` 全局 arena；
 - daemon 正常退出时关闭控制 socket、解除 arena 名称并释放锁；
 - daemon 重启视为新实例：清理旧名称并重新分配，不恢复旧 topic；
-- topic 引用归零后区域进入空闲链表并可复用；当前没有代际标识，复用边界依赖引用计数和正常关闭；
+- topic 引用归零后区域进入空闲链表并可复用；客户端按 `generation` 拒绝复用后的陈旧映射；
 - 已映射客户端在 daemon 异常退出后可能暂时继续访问旧页，但这不是受支持的恢复语义。
 
 ## 8. v0.2.0 限制
 
 - 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
-- 每 topic 固定 16 个订阅槽；
+- 单 topic 订阅数不再有固定槽位上限；单进程单上下文最多 64 个订阅；
 - 空闲区域只复用，不主动缩容、不整理碎片；
 - 不支持 daemon/client 崩溃恢复和异常订阅者自动剔除；
-- 发布路径已无 `flock`；订阅槽注册/退订仍使用 arena 独占锁，后续可按 topic 拆分；
-- 多发布者预留后若在前序槽提交前被长期挂起或崩溃，后序消息不会越过它交付，仍会形成队首阻塞；
+- 发布与订阅路径都已无 `flock`；等待位图由 daemon 在断连时清位，不存在计数残留；
+- 多发布者预留后若被长期挂起，它占用的槽在绕环后会被其他写者绕开；若 ring 只剩被占用槽，
+  `plx_pub` 返回 `PLX_ERR_BUSY` 而不是阻塞；崩溃写者的 claim 由 daemon 断连回收；
+- 预留但未提交的位置会形成空洞：读者不会读它，但 `committed_pos` 只能越过它前进，
+  因此该位置上的消息永久丢失（最新值语义下可接受）；
 - 本轮只做 topic 门铃、daemon 合并唤醒、cache line 隔离和 payload-only slot；未做全局忙轮询、per-publisher lane、DPDK、eBPF 或 loan API；
 - 通知窗口可通过 `PLXD_NOTIFY_MODE` / `PLXD_NOTIFY_INTERVAL_US` 调整，尚无按 topic 独立配置；
 - 性能优化尚无本机或 Action 压测证据，不能引用设计会话中的理论延迟作为本项目实测值；
 - 共享 ring 不支持跨节点，daemon 也不是跨节点转发进程；
-- 回调内禁止 close、unsubscribe 和递归 poll。
+- 回调内禁止 close 和 unsubscribe；回调内重入或并发 `plx_poll` 返回 `PLX_ERR_BUSY`。
 
 ## 9. 后续优化方向（仅记录，不实现）
 
 - 按 topic 分锁、订阅者缓存批量唤醒、NUMA/huge page 和页预分配策略；
 - 带租约的订阅者回收、daemon 元数据持久化和安全恢复；
-- 区域 free list 与代际标识，支持安全复用；
 - eBPF 只作为控制面/网络可观测性参考，不能加速本地共享 ring 的用户态复制；
 - DPDK 只在未来 NIC/跨节点数据面评估，不是本机共享内存前置依赖。
 

@@ -27,15 +27,15 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - 同一上下文可以有多个订阅；每个订阅返回唯一 ID。
 - topic 只做完整字符串全等匹配。
 - 回调及 `plx_msg_t` 中指针仅在本次同步回调期间有效。
-- 回调内禁止 close、unsubscribe 和递归 poll。
+- 回调内禁止 close 和 unsubscribe；回调内重入 poll 返回 `PLX_ERR_BUSY`。
 
 公开版本宏：
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 2u
+#define PLX_VERSION_MINOR 3u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.2.0"
+#define PLX_VERSION_STRING "0.3.0"
 ```
 
 ### 1.1 上限
@@ -44,7 +44,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 | --- | --- | --- |
 | `PLX_MAX_TOPIC` | 64 | topic 最大字节数（不含结尾 NUL） |
 | `PLX_MAX_PAYLOAD` | 4096 | 单次发布的 payload 最大字节数 |
-| `PLX_SHM_MAX_SUBSCRIBERS` | 16 | 单个 topic ring 的固定订阅槽数量 |
+| `PLX_MAX_SUBSCRIPTIONS` | 64 | 单进程单上下文的订阅数上限（内部常量，协议 v12 起不再有共享槽位上限） |
 
 ### 1.2 主要类型
 
@@ -79,7 +79,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 | `PLX_ERR_NOTFOUND` | -5 | 订阅 ID 或当前订阅不存在；对**未 init 的 topic** 发布或订阅 |
 | `PLX_ERR_LIMIT` | -7 | 上下文订阅数量超过内部上限 |
 | `PLX_ERR_PROTO` | -9 | 协议错误：控制响应不符合帧格式，或 ring 头校验失败 |
-| `PLX_ERR_BUSY` | -11 | 资源暂时不可用：16 个订阅槽已占满；发布路径不再返回。`PLX_ERR_AGAIN` 是 deprecated alias |
+| `PLX_ERR_BUSY` | -11 | 资源暂时不可用：发布时没有可覆盖的槽（其余槽被暂停/未回收写者独占，或只剩最后一个已提交样本）；`plx_poll` 重入或并发调用。订阅路径不再占用共享槽位，不会返回。`PLX_ERR_AGAIN` 是 deprecated alias |
 | `PLX_ERR_IO` | -12 | daemon 控制连接、映射或 `mmap` 等系统操作失败 |
 
 除 `plx_poll` 的 `0` 表示超时外，其余接口返回负数均为失败。
@@ -90,7 +90,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 - 对未执行 `plx_topic_init` 的 topic 发布或订阅，返回 `PLX_ERR_NOTFOUND`。
 - 发布路径不因订阅者慢而返回 busy；订阅者只取最新可读值。
 - 同一 topic 用不同 `max_size` 重复初始化返回 `PLX_ERR_INVAL`。
-- 16 个固定订阅槽全部占用后，新订阅返回 `PLX_ERR_BUSY`（旧名 `PLX_ERR_AGAIN`）。
+- 协议 v12 起订阅不再申请共享槽位，单 topic 订阅数没有固定上限；超过单上下文 64 个订阅返回 `PLX_ERR_LIMIT`。
 
 ## 2. 初始化与背压
 
@@ -100,7 +100,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 
 发布路径不再按最慢订阅者游标做背压：无论有没有订阅者，`plx_pub` 都写入
 ring。订阅者下一次 `plx_poll` 只取当前最新可读值，允许跳过中间消息。
-唯一仍返回 `PLX_ERR_BUSY` 的常见场景是新订阅时 16 个固定槽已占满。
+发布只在没有可覆盖的槽位时返回 `PLX_ERR_BUSY`（其余槽被暂停/未回收写者独占，或只剩最后一个已提交样本）；订阅路径不再占用共享槽位。
 
 ## 3. 生命周期
 
@@ -123,11 +123,11 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 ```
 
 `max_size` 是**该 topic 整个 ring 区域的总字节数**，不是 payload 大小。
-它必须同时容纳 ring 头、16 个订阅槽和消息槽：
+它必须同时容纳 ring 头和消息槽（协议 v12 的 ring 头为 256 字节（含等待位图与 doorbell 等待字），不再包含订阅槽）：
 
 ```text
 minimum = sizeof(plx_shm_ring_t) + PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t)
-        = 4288 + 2 * 4112 = 12512            （v6 布局的最小值）
+        = 256 + 2 * 4112 = 8480             （v12 布局的最小值）
 ```
 
 daemon 把 `max_size` 按页向上取整后固定容量：
@@ -137,8 +137,8 @@ region_size = round_up_to_page(max_size)
 capacity    = (region_size - sizeof(plx_shm_ring_t)) / sizeof(plx_shm_slot_t)
 ```
 
-因此 `12512` 名义值页对齐到 `16384`，只得到 **2 个槽**；
-`65536` 得到 14 个槽；`1048576` 得到 253 个槽；`4194304` 得到 1018 个槽。
+因此 `8480` 名义值页对齐到 `16384`，得到 **3 个槽**；
+`65536` 得到 15 个槽；`1048576` 得到 254 个槽；`4194304` 得到 1019 个槽。
 发布速率越高、订阅者越多，需要的槽越多；槽不足不会阻塞发布，但会更快覆盖旧值，订阅者更容易跳过中间消息。
 
 规则：
@@ -225,13 +225,13 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
-2. 在固定容量内 CAS 预留槽位。
-3. 只写 payload 和 payload 长度，topic 由固定 ring 标识。
-4. release 提交 sequence。
-5. release 递增 topic 的 `wake_seq` 并置 `dirty`。
+2. 原子推进 `reserve_pos` 预留逻辑位置，再用 CAS 独占一个可覆盖的消息槽。
+3. 按 64 位原子字写 payload 和 payload 长度，topic 由固定 ring 标识。
+4. 清 `WRITING` 提交槽位，单调推进 `committed_pos`。
+5. release 递增 `wake_seq`（publishes 统计）与 `doorbell`（futex 等待字），并置 `dirty`。
 
-没有订阅者也返回 `PLX_OK` 并写入 ring；发布路径不返回 `PLX_ERR_BUSY`，
-不执行 `flock` 或 futex。订阅者只取最新值，不保证逐条收到。
+没有订阅者也返回 `PLX_OK` 并写入 ring；发布路径不执行 `flock`、futex 或其他系统调用，
+只有在没有可覆盖的槽位时才返回 `PLX_ERR_BUSY`。订阅者只取最新值，不保证逐条收到。
 daemon 在后续扫描中发现 dirty 并完成合并唤醒。
 
 示例片段（完整可运行程序见第 9 节 `publisher.c`）：
@@ -244,7 +244,7 @@ if (init_status != PLX_OK) {
     goto cleanup;
 }
 pub_status = plx_pub(ctx, "demo.basic", payload, sizeof(payload));
-if (pub_status != PLX_OK) {          /* 发布路径不再返回 BUSY。 */
+if (pub_status != PLX_OK) {          /* 参数错误、无可用槽位或控制面失效。 */
     goto cleanup;
 }
 ```
@@ -293,11 +293,11 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 
 返回值：成功返回正数订阅 ID，上下文内唯一；
 失败返回 `PLX_ERR_INVAL`、`PLX_ERR_NOTFOUND`（topic 未 init）、
-`PLX_ERR_BUSY`（订阅槽满）、`PLX_ERR_LIMIT` 或 `PLX_ERR_IO` 之一。
+`PLX_ERR_LIMIT` 或 `PLX_ERR_IO` 之一。
 
-订阅要求 topic 已初始化。新订阅从当前写位置开始，不读取历史消息。
-每个 ring 有 16 个固定订阅槽，槽满返回 `PLX_ERR_BUSY`。
-注册状态为 `FREE -> REGISTERING -> ACTIVE`，发布共享锁与注册独占锁共同避免初始游标竞态。
+订阅要求 topic 已初始化。新订阅从当前已提交位置开始，不读取历史消息。
+协议 v12 起订阅不再申请共享槽位：单 topic 订阅数没有固定上限，失败只可能来自
+参数、未初始化 topic 或单上下文 64 个订阅的内部上限；读游标保存在进程本地。
 
 示例（`subscribe_example.c`，实测退出码 0，输出 `subscribed`）：
 
@@ -399,14 +399,14 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - `timeout_ms == 0`：立即检查。
 - `timeout_ms == -1`：持续等待；其他负数返回 `PLX_ERR_INVAL`。
 
-接收快路径只读 ring，回调直接引用共享 payload，topic 来自当前订阅上下文。
-空 ring 时订阅者先登记 topic 的 `waiter_count`，再次检查全部订阅，然后等待
-topic 级 `wake_seq`；多 topic 使用 `futex_waitv`。daemon 在 dirty 且存在等待者时
+接收快路径从 ring 按 64 位原子字复制 payload 到本地缓冲并二次校验 claim；回调拿到的是仅在本次回调内有效的本地副本，topic 来自当前订阅上下文。
+空 ring 时订阅者先在每个去重 topic 的等待位图上置本连接的 bit，再次检查全部订阅，然后等待
+topic 级 `doorbell`；多 topic 使用 `futex_waitv`。daemon 在 dirty 且存在等待者时
 对每个 topic 执行一次 `FUTEX_WAKE`。
 单次调用最多处理内部批量常量 `PLX_POLL_BATCH`（32）条，回调在调用线程逐条执行。
 
-同一上下文的 `plx_poll` 不得与其他线程的 `plx_unsubscribe` 或 `plx_close` 并发。
-回调内禁止 `plx_poll`、`plx_unsubscribe` 和 `plx_close`。
+同一上下文的 `plx_poll` 不得与其他线程的 `plx_unsubscribe` 或 `plx_close` 并发；
+重入或并发 `plx_poll` 返回 `PLX_ERR_BUSY`。回调内禁止 `plx_unsubscribe` 和 `plx_close`。
 
 典型接收循环（完整程序见第 9 节 `subscriber.c`）：
 
@@ -431,17 +431,16 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 void plx_close(plx_ctx_t *plx);
 ```
 
-退订释放固定订阅槽，但 topic 映射仍保留给后续发布或重新订阅。
+退订释放该订阅的本地游标绑定，但 topic 映射仍保留给后续发布或重新订阅。
 客户端不回收 topic 区域，也不 `shm_unlink` 全局 arena。
 
 - `plx` 可以为 `NULL`，此时返回 `PLX_ERR_NOTFOUND`。
 - `id` 必须是 `plx_subscribe` 返回的任一有效订阅 ID。
 - 成功返回 `PLX_OK`。
 - `plx` 为空或 ID 无效返回 `PLX_ERR_NOTFOUND`。
-- 后端清理失败返回 `PLX_ERR_IO`。
+- 后端状态异常返回 `PLX_ERR_NOTFOUND` 或 `PLX_ERR_IO`。
 
-退订只有在后端清理成功后才从公共订阅列表移除。
-若取得独占锁或其他清理步骤失败，可使用相同上下文和订阅 ID 重试。
+退订只有在后端清理成功后才从公共订阅列表移除；失败时可使用相同订阅 ID 重试。
 
 `plx_close` 会尽力退订，然后释放所有 topic 映射和 arena fd。
 由于 `close` 没有返回值，持续系统调用失败时无法向调用者报告残留状态；
@@ -705,15 +704,19 @@ data=hello
 ## 10. 使用建议与常见错误
 
 - **先订阅，后发布**：当前没有历史消息缓存。发布早于订阅完成时，数据不会补投；
-  新订阅从当前写位置开始。
+  新订阅从当前已提交位置开始。
 - **发布和订阅前必须 init**：两端都要对同一 topic 调用 `plx_topic_init`，
   且 `max_size` 一致；未 init 返回 `PLX_ERR_NOTFOUND`，大小不一致返回 `PLX_ERR_INVAL`。
-- **`max_size` 不是 payload 大小**：它是整个 ring 区域字节数，最小值 12512；
-  按 `(round_up_page(max_size) - 4288) / 4112` 算槽数；槽太少不会阻塞发布，但会更快覆盖旧值。
+- **`max_size` 不是 payload 大小**：它是整个 ring 区域字节数，最小值 8480；
+  按 `(round_up_page(max_size) - 256) / 4112` 算槽数；槽太少不会阻塞发布，但会更快覆盖旧值。
 - **检查每个返回值**：不要把 `plx_pub` 的 `PLX_OK` 理解成对端已收到；
   它只表示本机发送或写入路径没有报错，当前没有 ACK。
-- **处理 PLX_ERR_BUSY**：当前常见于订阅槽满；发布路径不再返回 busy。
-  旧名 `PLX_ERR_AGAIN` 保留为 deprecated alias。
+- **PLX_ERR_BUSY**：订阅路径不再返回；发布路径在没有可覆盖的槽时返回（其他槽被暂停或未回收的
+  写者独占，或只剩最后一个已提交样本），调用方可稍后重试；`plx_poll` 在回调内重入或与其他线程
+  并发调用时也返回该错误。旧名 `PLX_ERR_AGAIN` 保留为 deprecated alias。
+- **控制面失败**：控制 socket 的 I/O 或协议错误会让上下文失效并清空连接 ID，
+  此后 `plx_topic_init` / `plx_pub` / `plx_subscribe` / `plx_poll` / `plx_topic_stats`
+  一律返回 `PLX_ERR_PROTO`，必须 `plx_close` 后重新 `plx_open`；旧映射不得继续使用。
 - **最新值语义**：`plx_poll` 只交付当前最新可读消息，不逐条补发，也不记录 gap；
   需要逐条可靠接收时应使用后续 set/get 接口。
 - **不要持有消息指针**：`plx_msg_t` 的 `topic`、`data` 只在本次回调内有效；
@@ -725,12 +728,12 @@ data=hello
 - **topic 是精确匹配**：没有通配符、前缀、正则或大小写折叠；
   `demo.basic` 与 `demo.Basic` 是两个 topic。
 - **回调里不要执行重入或生命周期操作**：回调在 `plx_poll` 调用线程中同步执行；
-  不要调用 `plx_close()`、`plx_unsubscribe()` 或递归 `plx_poll()`，
-  应在回调中设置标志，待 `plx_poll()` 返回后再处理。
+  回调内调用 `plx_poll()` 会被原子 guard 拒绝并返回 `PLX_ERR_BUSY`；
+  也不要在其他线程并发调用 `plx_poll()`，应改为单线程轮询或在回调中设置标志。
   详见 [known-limitations.md](known-limitations.md)。
 - **正常清理**：显式 `plx_unsubscribe` 或直接 `plx_close` 都可以。
-  客户端不回收 topic 区域；异常退出遗留的 `ACTIVE` 订阅槽不会自动释放，
-  详见 [known-limitations.md](known-limitations.md)。
+  客户端不回收 topic 区域；协议 v12 起异常退出不会遗留共享订阅状态，等待位由 daemon 在断连时清除，
+  崩溃写者占用的槽同样在断连时回收，详见 [known-limitations.md](known-limitations.md)。
 - **单线程使用**：当前实现没有内部锁，建议一个上下文只在一个线程中使用。
 
 ## 11. demo

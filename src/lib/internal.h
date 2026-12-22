@@ -13,6 +13,7 @@
 
 #include "plexus/plexus.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -37,6 +38,8 @@ struct plx_ctx_s {
     plx_subscription_t *subscriptions;
     plx_sub_id_t next_sub_id;
     size_t subscription_count;
+    size_t poll_start;        /* 下一轮 poll 扫描起点，保证多订阅轮转公平 */
+    _Atomic int poll_guard;   /* 拒绝重入与并发 poll */
 };
 
 /*
@@ -55,6 +58,18 @@ uint64_t plx_internal_topic_hash(const char *topic);
  * 备注：使用有界 strnlen，不读取 PLX_MAX_TOPIC+1 字节以外内容。
  */
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
+
+/* 测试停顿钩子阶段；仅在 PLX_TEST_HOOKS 构建中有效。 */
+#define PLX_TEST_STAGE_RESERVED 1        /* 已预留位置，尚未占槽 */
+#define PLX_TEST_STAGE_CLAIMED 2         /* 已独占槽位，尚未写 payload */
+#define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* 槽位已提交，尚未推进 committed_pos */
+#define PLX_TEST_STAGE_COMMITTED 4       /* 已推进 committed_pos，尚未置 dirty/门铃 */
+#define PLX_TEST_STAGE_PRE_WAIT 5        /* 已二次扫描，尚未进入 futex 等待 */
+
+#ifdef PLX_TEST_HOOKS
+/* 由测试程序赋值；stage 取上面的宏，position 为写者预留的逻辑位置。 */
+extern void (*plx_test_hook)(int stage, uint64_t position);
+#endif
 
 /* 以下为后端实现钩子，语义与公共头文件一致：
  * 前三个管理生命周期，后五个对应公共 API。 */

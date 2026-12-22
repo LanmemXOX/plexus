@@ -62,6 +62,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
         goto out;
     }
     plx->next_sub_id = 1;
+    atomic_init(&plx->poll_guard, 0);
     result = plx_backend_init(plx);
     if (result != PLX_OK) {
         plx_backend_destroy(plx);

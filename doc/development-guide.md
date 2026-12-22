@@ -23,7 +23,7 @@ daemon 只承担全局内存管理职责，不参与消息转发。
 - topic_init 控制请求；
 - 全局 arena fd 和固定 topic 映射缓存；
 - MPSC 槽位预留、release/acquire 提交与读取；
-- 订阅槽注册、futex 等待/唤醒；
+- 本地订阅游标绑定、futex 等待/唤醒；
 - 本地映射清理。
 
 ### `src/lib/shm_protocol.h`
@@ -49,7 +49,7 @@ daemon 不读取或转发业务 payload。
 2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
 4. 发布热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
-5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 write_pos、订阅者或消息；
+5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 `reserve_pos` / `committed_pos` 或消息；
 6. 公共层不得重新引入传输类型或第二套数据面；
 7. 保持 `inc/plexus/plexus.h` 之外的后端结构为非公开实现；
 8. 遵守 `doc/coding-standards.md`。
@@ -105,7 +105,7 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v6.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v12.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
@@ -113,8 +113,8 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 - topic 映射偏移和容量；
 - slot sequence 是否等于 `position + 1`；
-- 订阅槽状态、read_pos 和 write_pos；
-- waiting、wake_sequence 与 futex 返回值，运行态订阅者不应产生唤醒系统调用。
+- 本地订阅游标与 `committed_pos` 的关系（协议 v12 起共享内存不再保存 read_pos）；
+- 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 
 ## 7. 后续工作
 

@@ -1,6 +1,6 @@
 # Plexus
 
-Linux 本机发布/订阅中间件，当前版本 **v0.2.0**。公共 API 与 demo 保持简单，数据面只有一条实现：
+Linux 本机发布/订阅中间件，当前版本 **v0.3.0**。公共 API 与 demo 保持简单，数据面只有一条实现：
 由 `plexusd` 统一分配全局 arena，lib 在固定 topic ring 中直接收发。
 
 - **共享内存数据面**：`plexusd` 是本机唯一分配者，lib 通过映射后的固定 ring 直接读写；
@@ -8,7 +8,51 @@ Linux 本机发布/订阅中间件，当前版本 **v0.2.0**。公共 API 与 de
 - 同一 topic 的多个订阅者共享一份 ring，各自维护读游标，不做按订阅者复制；
 - 后端实现位于 `src/lib/backend_shm.c`，文件名与实现一致，不再保留历史名称。
 
+## v0.3.0：no-slot 架构（协议 v12）
+
+v0.3.0 在 v0.2.6 之上移除共享内存中的订阅槽表，改用进程本地读游标，并重做多写者安全：
+
+- ring 头不再包含 `subscribers[]`、`max_subscribers`、`active_subscribers`；
+- 每个订阅在进程本地保存 `cursor`，新订阅与重订都从当前**已提交位置**起步，不读历史；
+- 订阅注册/退订不再加 arena 分片锁，订阅数不再受固定 16 槽限制；
+- 等待者改为每 topic 的**连接位图**（256 bit，覆盖 daemon 全部连接），每个去重 ring 独立置/清位，
+  daemon 在连接断开时清位，因此不存在计数残留；`plx_topic_stats.waiters` 是位图的 popcount；
+- `plx_poll` 用上下文原子 guard 拒绝重入与并发 poll（返回 `PLX_ERR_BUSY`）；
+- 控制面 I/O 失败会让上下文失效并清空连接 ID：已有映射不得再写位图或 claim，
+  所有接口返回 `PLX_ERR_PROTO`，调用方必须重新 `plx_open`；
+- 发布区分 `reserve_pos`（预留）与 `committed_pos`（最新已提交），读者只读已提交点，
+  乱序完成不会让最新位置倒退；
+- 消息槽使用带 owner 的独占 claim：只有“空槽，或槽内位置早于本次位置且早于 `committed_pos`”
+  才允许覆盖，因此暂停写者不会回写绕环新数据，最后一个已提交样本也不会被覆盖；
+  没有可用槽时 `plx_pub` 有界返回 `PLX_ERR_BUSY`；
+- 写者崩溃后 daemon 在断连时回收：仍 `WRITING` 的槽清成空槽（绝不提升半写数据），
+  已完成但未推进的槽补推进 `committed_pos`，并对该连接持有的 topic 做一次兜底唤醒
+  （不改 `wake_seq`，不污染 publishes 计数）；
+- payload 按 64 位原子字读写，写前 release fence、读后 acquire fence + claim 二次校验；
+- 共享内存协议升级到 v12（arena/socket/lock 名称同步变更），daemon 与客户端需一起重启，
+  旧映射会因协议版本与代际校验被拒绝；
+- v12 把真正的 futex 等待字独立为 `doorbell`：发布与断连兜底都递增它，
+  `wake_seq` 只作 publishes 统计，避免“只做 FUTEX_WAKE”造成的漏唤醒；
+
+同时修复了两个影响等待有效性的问题：
+
+- `futex_waitv` 的 timeout 是绝对截止时间，第 5 个系统调用参数是 clockid，必须传 `CLOCK_MONOTONIC`；
+- `plx_poll` 交付过数据后立即返回，不再补扫或继续阻塞；多订阅扫描改为轮转起点，
+  满批或本轮未扫描任何订阅时不推进轮转起点。
+
+回归用例与一键入口见 [tests/README.md](tests/README.md)。
+
 ## 版本状态
+
+v0.3.0 正式发布，no-slot 架构落地（协议 v12）：
+
+- 共享内存不再保存订阅槽与读游标，单 topic 订阅数不再受 16 槽限制；
+- 等待者改为每 topic 连接位图，断连清位，无计数残留；
+- 发布区分预留与已提交位置，槽位独占 claim，最后一个已提交样本受保护；
+- 独立 futex 等待字 `doorbell`，发布与断连兜底都不会漏唤醒；
+- `plx_poll` 拒绝重入与并发调用，`plx_pub` 在没有可覆盖槽位时有界返回 `PLX_ERR_BUSY`；
+- 协议 v12 与旧客户端不兼容，daemon 与客户端需一起重启；
+- 回归用例见 `tests/`，验证记录见 `doc/verification.md`。
 
 v0.2.0 正式发布，通知面架构收口：
 
@@ -201,12 +245,18 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 ## v0.2.0 已知限制
 
 - 全局 arena 上限 1 GiB；topic 数只受 arena 与系统内存约束；
-- 每 topic 最多 16 个订阅者，150 个订阅进程需要至少 10 个 topic 分片；
+- v0.3.0 起单 topic 订阅数不再有固定上限；每个进程单上下文最多 64 个订阅；
 - daemon 控制连接上限为 256；
 - 未初始化 topic 的发布/订阅返回 `PLX_ERR_NOTFOUND`；
 - 发布不因慢订阅者阻塞；订阅者只取最新可读值，中间消息可能被覆盖；
+- 订阅者在等待中被强杀不会留下残留：等待位图由 daemon 在连接断开时清位，
+  即使发布者连接仍存活，`waiters` 也会归零；
+- 写者独占槽位期间被暂停或杀死时，其他写者最多绕开该槽继续发布；
+  若没有可用槽（最后已提交样本必须保留），`plx_pub` 有界返回 `PLX_ERR_BUSY` 而不是阻塞；
 - 不做 topic 老化/主动缩容、daemon 崩溃恢复或跨节点传输；
-- 回调在 `plx_poll` 调用线程同步执行，禁止回调内 close、unsubscribe 和递归 poll。
+- 回调在 `plx_poll` 调用线程同步执行；回调内禁止 close 和 unsubscribe，重入 poll 返回 `PLX_ERR_BUSY`；
+- 同一上下文的并发或回调内重入 `plx_poll` 返回 `PLX_ERR_BUSY`；读游标与等待位图都不做并发保护；
+- 控制面 I/O 失败后上下文失效，需重新 `plx_open`，否则所有接口返回 `PLX_ERR_PROTO`。
 
 详见 [共享内存设计](doc/shared-memory-design.md)、[API 使用说明](doc/api-usage.md) 和 [已知限制](doc/known-limitations.md)。
 

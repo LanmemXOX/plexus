@@ -326,3 +326,306 @@ v0.2.0 与 v0.1.10 的功能与验收结果一致，仅将库版本、文档基�
 v0.2.0 压力测试覆盖 8 核矩阵、2 核矩阵、单核 TX/RX/TX+RX 上限和
 A/B 互相回调 ping-pong；数据、口径与损耗估算见
 [压力测试报告](stress-v0.2.0.md)。所有有效矩阵用例 `duplicates=0`。
+
+## no-slot 分支验证（2026-12-22）
+
+验证对象：`no-slot` 分支（基点 `cfd2075`），共享内存协议 `PLX_SHM_PROTOCOL_VERSION = 10`。
+环境：Docker `ubuntu:24.04`（`plexus-temp-build:0.2.0`），Linux `6.8.0-111-generic`，
+8 vCPU，GCC 13.3.0，`--shm-size=2g --security-opt seccomp=unconfined`。
+对照组 A 为基点源码 + 同一份等待修复补丁（`tmp/noslot/patches/01-wait-fixes.patch`，
+A 与 B 共用完全相同的等待修复）；A0 为未打补丁的基点源码，仅用于证明回归用例能暴露原缺陷。
+
+### 构建
+
+```sh
+make debug CC=gcc \
+  CFLAGS='-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread' \
+  LDFLAGS='-Wl,--fatal-warnings'
+make -C perf CC=gcc \
+  CFLAGS='-std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -fPIC -pthread'
+sh script/run_demo.sh
+```
+
+结果：库、daemon、demo 与 perf 工具在 A、B 两棵树上均 `0 warning` 构建通过；
+demo 输出 `Plexus demo passed.`；`run_perf.sh` 冒烟 `perf comparison passed`；
+`run_topology.sh --subscribe-mode auto --subscribers 20 --topics 1` 在 B 上通过
+（`slots=1019`，`duplicates_total=0`），在 A 上按旧上限直接拒绝。
+
+### 等待修复的回归证据
+
+`plx_functest` 用例（`tmp/noslot/tests/`）在三个构建上的结果：
+
+| 用例 | A0（未修复） | A（有槽+修复） | B（no-slot） |
+| --- | --- | --- | --- |
+| isolation / resubscribe / timeout / slowwrap | pass | pass | pass |
+| pollreturn（交付后不得继续阻塞） | **fail**（挂起，`timeout` 退出码 124） | pass | pass |
+| waitv（多 topic 阻塞不得忙循环） | **fail**（2 s 等待消耗约 1.1 s CPU） | pass（`cpu_ms=0`） | pass（`cpu_ms=0`） |
+
+`futex_waitv` 的根因：timeout 必须是绝对截止时间，第 5 个系统调用参数为 clockid；
+原实现传入相对剩余时长并把 clockid 留成 0（`CLOCK_REALTIME`），内核立即返回
+`ETIMEDOUT`，多 topic 阻塞退化为忙循环。
+
+### 功能与生命周期
+
+| 场景 | 结果 |
+| --- | --- |
+| 订阅隔离（同 ctx 两个订阅独立游标） | 通过 |
+| 退订 / 重订不读历史 | 通过 |
+| 超时唤醒（300 ms 超时返回 0，发布后立即唤醒） | 通过 |
+| 慢读绕环（订阅者不读、发布 500 条后取最新值） | 通过，`last_seq=500`，完整性校验通过 |
+| 异常退出后替补（8 个订阅者中 4 个 `kill -9`） | 替补订阅者全部收到最终值 |
+| `waiter_count` 残留 | 强杀 8 个等待者后 `waiters` 由 8 收敛到 1，daemon `waiter_clamps=1` |
+| 旧上限核验 | A：单 topic 第 17 个订阅者返回 `PLX_ERR_BUSY`；B：17/150 全部成功 |
+
+残留说明：收敛只保证上界（存活连接数）。测试中保留了一个发布者连接，
+因此残留停在 1 而不是 0；这不是完全恢复，只要仍有连接持有该 topic，残留就被掩盖。
+
+### 单 topic 150 真实订阅进程（B）
+
+复现依赖本次实验工作区的 `tmp/noslot/tests/` 和 `tmp/noslot/baseline-a/`，
+两者在仓库外。按工作区说明构建镜像后，从 `plexus/` 的父目录运行：
+
+```sh
+mkdir -p tmp/results/replay
+docker run --rm --shm-size=2g --security-opt seccomp=unconfined \
+  -v "$PWD/plexus:/src:ro" -v "$PWD/tmp/noslot:/noslot:ro" \
+  -v "$PWD/tmp/results/replay:/results" plexus-temp-build:0.2.0 bash -ec '
+    mkdir -p /work-a
+    cp -a /noslot/baseline-a/. /work-a/
+    cp -a /src/. /work/
+    for tree in /work-a /work; do
+      make -C "$tree" clean
+      make -C "$tree" debug CC=gcc CFLAGS="-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread" LDFLAGS="-Wl,--fatal-warnings"
+      bash /noslot/tests/harness.sh "$tree" functional
+      bash /noslot/tests/harness.sh "$tree" ab 16
+    done
+    bash /noslot/tests/harness.sh /work fanout 150
+    bash /noslot/tests/harness.sh /work ab 150
+  '
+```
+
+`ready=150 subscribe_failed=0`；`final_received=150 integrity_ok=150`；
+最差订阅者最大延迟两轮分别为 5,294 µs 与 4,032 µs；发布者 `publishes≈4000`。
+每个进程独立校验载荷 magic、长度、FNV-1a 校验值与确定性填充。
+验收时核对 `fanout-work-150/` 中每个订阅者的 `final=1`、`integrity_errors=0`
+以及 `final_seq` 与 `pub.log` 的 `last_seq` 一致。本次保留的 150 份日志均为 `4001`。
+
+### A/B 小规模可比实测（1 写 16 订，1 topic，`--topic-size 4194304`，256 B，50 kpps，5 s）
+
+| 构建 | 发布数 | 实际交付总数 | 最差订阅者交付 | 最差订阅者最大延迟 | 订阅侧 CPU 合计 | 完整性错误 |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 249,998 | 152,831 | 8,728 | 1,108 µs | 1,823 ms | 0 |
+| B | 249,996 | 149,356 | 8,650 | 1,240 µs | 1,820 ms | 0 |
+
+B 在同一参数下扩展到 150 个订阅进程（单 topic）：发布 249,993，实际交付 695,648，
+最差订阅者交付 4,421，最差最大延迟 1,726 µs，订阅侧 CPU 合计 5,952 ms，完整性错误 0。
+
+结论与局限：
+
+- 16 订阅者下 B 比 A 少交付约 2.3%，单轮不足以判断是否存在稳定差异。
+  订阅侧 CPU 为各进程约 9 秒轮询窗口的累计 CPU 时间，包含 5 秒发布窗口外的等待。
+  B 解除了每 topic 的 16 个共享订阅槽限制，异常退出不再占槽，但仍可能残留等待者计数。
+- 最差订阅者延迟在容器内波动较大（早期轮次出现过 8.6 ms 离群值），单轮数据不足以做延迟结论。
+- 交付条数远小于发布数是最新值语义的预期结果；`loss` / `gaps` 只作覆盖统计。
+- 未覆盖：多写者预留/提交分离、daemon 崩溃恢复、长时间 soak 与跨节点；本轮不涉及。
+
+## no-slot 阶段二验证（2026-12-22，协议 v11）
+
+阶段二在阶段一之上完成两项正确性改造：等待者改为每 topic 连接位图（替代计数 clamp），
+发布区分预留/已提交位置并使用带 owner 的独占 claim。通知策略未改动。
+
+### 设计不变量
+
+1. 读者只读 `committed_pos`，预留但未提交的位置不可见；`committed_pos` 只单调前进。
+2. 槽位独占由 claim 保证：`WRITING` 置位期间任何写者都不能进入；槽内位置不早于本次位置时拒绝占槽，
+   因此暂停写者恢复后不会覆盖更新一圈的数据。
+3. 写者崩溃留下的 `WRITING` claim 由 daemon 在连接断开时回收（`reclaimed_slots`），其他写者不会被锁死；
+   槽被占用时写者换位置重试，重试耗尽返回 `PLX_ERR_BUSY`，不阻塞。
+4. payload 按 64 位原子字读写，配合 claim 二次校验，避免与并发写者形成数据竞争。
+5. 等待位图按连接 ID 置位，daemon 断连时先清位再复用连接 ID；`waiters` 为位图 popcount，
+   进程被强杀后即使发布者连接仍存活，`waiters` 也会归零。
+6. 同一上下文的并发 `plx_poll` 不受支持；位图按本地上引用计数清位，误用不会提前撤销他人唤醒。
+
+### 回归用例（仓库内，一键入口）
+
+```sh
+sh tests/run_regress.sh
+```
+
+结果（全部通过，脚本退出码 0）：
+
+```text
+PASS writers_reserved_pause: reserved_pause ok: wrap_tag=147 final_tag=1 delivered=2
+PASS writers_out_of_order: out_of_order ok: latest_tag=2 delivered=1
+PASS writers_kill: kill_writer ok: last_tag=247 delivered=1
+PASS writers_lengths: lengths ok: cases=9 delivered=9
+PASS waiters: waiters ok: total=8 killed=4 replacements=4 final_waiters=0
+PASS reclaim_stat: reclaimed_slots=1
+regress: all passed
+```
+
+`kill_writer` 与 `waiters` 用例在发布者连接始终存活的前提下运行：前者验证崩溃写者的 claim 被回收后
+连续 3 圈发布全部成功，后者验证强杀后 `waiters` 归零、替补订阅者复用连接 ID 仍能收到最终值。
+
+### 复跑的基础验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 严格 Debug 构建（`-Werror`）+ perf 构建 | 通过 |
+| `sh script/run_demo.sh` | `Plexus demo passed.` |
+| 单 topic 150 真实订阅进程 | 150 就绪、150 实际收到最终值、完整性 150/150，最差最大延迟 4,269 µs |
+| 1W 16S，50 kpps，5 s | 发布 249,999，`pub_errors=0`，交付 153,338，最差订阅者 8,982，最差延迟 1,389 µs，订阅侧 CPU 1,713 ms |
+| 4W 16S，每写者 20 kpps，5 s | 发布合计 399,989，`pub_errors=0`，交付 168,370，最差订阅者 10,274，最差延迟 943 µs，订阅侧 CPU 1,490 ms |
+| 强杀 8 个等待者（发布者存活） | `waiters` 8 → 0（阶段一为收敛到 1） |
+
+### 剩余风险
+
+- 预留但未提交的位置是永久空洞：`committed_pos` 会越过它，该位置上的消息不会被任何读者读到。
+- 暂停写者会长期占用一个槽；若 ring 极小且被占满，发布返回 `PLX_ERR_BUSY`（不阻塞、不死锁）。
+- 位置序号为 48 位，约 2.8e14 条消息后耗尽并显式返回错误；按 10 Mpps 计约 0.9 年。
+- 未覆盖：多写者长时间 soak、daemon 崩溃恢复、跨节点；通知策略按要求未改动。
+
+## no-slot 阶段二复审修复（2026-12-22）
+
+复审指出的四类竞态先写成必失败回归，再修复；全部通过后复跑基础验证。
+
+### 修复项
+
+1. **等待位图**：`waiter_refs` 是全 ctx 非原子计数，且 enter 只置首个 ring、leave 只清最后一个，
+   双 topic 时第二个 topic 的位永远不置。改为每个去重 ring 独立置/清位；
+   `plx_poll` 增加上下文原子 guard，重入与并发 poll 返回 `PLX_ERR_BUSY`。
+2. **最后已提交样本保护**：占槽条件改为“槽无写者 + 槽内位置早于本次位置 + 槽内位置早于 `committed_pos`”，
+   三重条件在同一次 claim CAS 前判定；没有可用槽时有界返回 `PLX_ERR_BUSY`。
+3. **崩溃回收与兜底唤醒**：daemon 断连时把该连接仍 `WRITING` 的槽清成空槽（绝不提升半写数据），
+   对已完成但未推进的槽补推进 `committed_pos`，并对该连接持有的 topic 做一次不改 `wake_seq` 的
+   `FUTEX_WAKE`，避免“已推进未置 dirty 就被杀”造成的永久等待。
+4. **控制面失效**：`control_close` 现在清空连接 ID，控制 I/O/协议失败把上下文标记失效，
+   全部接口返回 `PLX_ERR_PROTO`，要求重新 `plx_open`；业务错误（如容量不一致）仍保持连接。
+5. payload 写入前补 release fence，与读侧 acquire fence + claim 二次校验配对。
+
+### 回归结果（`sh tests/run_regress.sh`，退出码 0）
+
+```text
+PASS writers_reserved_pause / out_of_order / kill_writer / lengths
+PASS writers_last_sample: published=40 busy=0 last_tag=1100
+PASS writers_leak_advance: tag=900
+PASS writers_half_written: tag=700
+PASS writers_wake_fallback: tag=800
+PASS waiters / waiters_dual / waiters_reentry / waiters_concurrent
+PASS reclaim_stat: reclaimed_slots=5
+regress: all passed
+```
+
+修复前同一批用例的失败形态：双 topic 唤醒失败、重入 poll 段错误（递归回调栈溢出）、
+并发 poll 未被拒绝、最后样本被覆盖、泄漏槽不可读、推进后被杀无人唤醒。
+
+### 复跑基础验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 严格 Debug 构建 + perf 构建 | 通过 |
+| `sh script/run_demo.sh` | `Plexus demo passed.` |
+| 功能用例（isolation/resubscribe/timeout/slowwrap/pollreturn/waitv） | 6/6 通过 |
+| 单 topic 150 真实订阅进程 | 150 就绪、150 实际收到最终值、完整性 150/150，最差最大延迟 5,657 µs |
+| 4W 16S，每写者 20 kpps，5 s | 发布 399,994，`pub_errors=0`，交付 159,343，最差订阅者 9,399，最差延迟 824 µs |
+
+### 剩余风险
+
+- 页对齐下最小容量为 3 槽；两个槽被暂停写者占住时只剩最后样本槽可用，发布返回 `PLX_ERR_BUSY`。
+- 预留未提交的位置是永久空洞；位置序号 48 位，耗尽后显式报错。
+- 断连兜底唤醒只覆盖该连接持有的 topic；跨连接协作场景未覆盖。
+- 未覆盖多写者长 soak、daemon 崩溃恢复、跨节点；通知策略未改动。
+
+## no-slot 阶段三：通知与合并验收（2026-12-22，协议 v12）
+
+### 漏唤醒修复
+
+`plxd_wake_topics` 原来只做 `FUTEX_WAKE` 不改等待字：读者已二次扫描但尚未进入 futex 时，
+唤醒会被丢弃，`poll(-1)` 可能永久睡眠。修复：
+
+- ring 头新增独立等待字 `doorbell`（偏移 180），`wake_seq` 只保留 publishes 统计语义；
+- 发布在推进后递增 `wake_seq` 与 `doorbell` 并置 dirty，WAIT/WAITV/WAKE 全部改用 `doorbell`；
+- 断连兜底先递增 `doorbell` 再唤醒，且位图为空时跳过系统调用（等待字已变，读者入睡前会复查）。
+
+确定性回归 `regress_notify missed_wake`：读者用 pre-wait 钩子停在“已扫描、未入睡”，
+写者死在“已推进、未置 dirty”，等 daemon 处理完断连后放行读者——无后续发布也必须收到，
+且 `publishes=0`（兜底不虚增统计）。
+
+同时合入的 daemon 侧优化：干净 topic 只读 `dirty` 不做 RMW；断连清位先读后写，位已清则跳过。
+
+### 通知候选实验（未合入）
+
+`tmp/noslot/candidate-directwake` 用 `PLX_DIRECT_WAKE` 让发布者直接 `FUTEX_WAKE`，
+与 daemon 基线同编译同负载对比（1W、50 kpps、5 s、4 MiB topic）：
+
+| 扇出 | 构建 | 发布数 | 交付总数 | 最差延迟 | 平均延迟 | 发布 CPU | 订阅 CPU | daemon CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2（三轮均值） | 基线 | ~249,976 | ~21,300 | 685–1,202 µs | ~32 µs | ~475 ms | ~304 ms | ~740 ms |
+| 2（三轮均值） | 候选 | ~249,986 | ~75,100 | 379–1,076 µs | ~4 µs | ~797 ms | ~441 ms | ~580 ms |
+| 16 | 基线 | 249,976 | 147,313 | 2,795 µs | 71 µs | 673 ms | 1,838 ms | 1,370 ms |
+| 16 | 候选 | 249,974 | 912,566 | 2,843 µs | 13 µs | 2,708 ms | 6,514 ms | 630 ms |
+| 150 | 基线 | 249,965 | 706,906 | 14,687 µs | 118 µs | 550 ms | 6,045 ms | 2,450 ms |
+| 150 | 候选 | 14,560 | 2,089,561 | 2,473 µs | 210 µs | 4,326 ms | 15,465 ms | 1,190 ms |
+
+结论：**不合入**。候选在小扇出下交付量与尾延迟明显更好，但发布热路径出现 syscall，
+发布 CPU 上升约 70%；150 扇出时发布吞吐从 25 万跌到 1.5 万（发布者把时间花在唤醒 150 个等待者），
+订阅侧 CPU 翻倍。默认路径必须无 syscall，因此保留 daemon 合并唤醒作为基线。
+
+### 回归脚本加固与新增用例
+
+`tests/run_regress.sh` 本轮修正：
+
+- 扇出阶段不再忽略 `wait` 非零退出，任一订阅进程失败即整体失败；
+- 逐个核对订阅者 `final_seq` 与发布者一致、非空、`final=1`、`integrity_errors=0`；
+- 校验 `FANOUT_N`（正整数、1..512），并在扇出前后确认 `plexusd` 仍存活。
+
+新增入库用例（原先只在 `tmp/`）：`notify timeout`（300 ms 超时确实等待、发布后唤醒、等待位归零）、
+`notify poll_return`（交付后 `plx_poll(-1)` 立即返回）、`notify slow_resubscribe`
+（慢读绕环取最新完整值、退订重订不读历史）。
+
+页大小假设：槽数由 `(round_up_page(topic_size) - sizeof(ring)) / sizeof(slot)` 推导，
+`slow_resubscribe` 的 65536 区域与扇出的 4194304 区域都按 **4 KiB 页** 计算（约 15 与 1019 槽）。
+
+### 合并前验收（实际命令与结果）
+
+```sh
+# 严格构建、perf 构建与 demo
+make debug CC=gcc CFLAGS='-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread' \
+  LDFLAGS='-Wl,--fatal-warnings'
+make -C perf CC=gcc CFLAGS='-std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -fPIC -pthread'
+sh script/run_demo.sh
+
+# 默认全量回归（含 150 独立进程真实扇出）
+sh tests/run_regress.sh
+
+# ASan + UBSan 实跑：构建与运行使用同一组环境变量，脚本内 clean 不会重编成默认配置
+CFLAGS='-std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
+LDFLAGS='-fsanitize=address,undefined' \
+UBSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 \
+FANOUT_N=8 sh tests/run_regress.sh
+ldd tests/build/bin/regress_notify | grep -E 'asan|ubsan'
+
+# 60 s 小环（容量 3）多写者压力：全部写者退出后发布唯一 FINAL
+bash tmp/noslot/tests/stress_small.sh /work 60000 4 4
+```
+
+| 项目 | 结果 |
+| --- | --- |
+| 严格构建 + perf 构建 + demo | 通过，`Plexus demo passed.` |
+| `sh tests/run_regress.sh`（默认 150） | 退出码 0；19 个用例全通过；`fanout: n=150 final_seq=4000 all_match=1 worst_max_lat_us=3935` |
+| ASan + UBSan（`FANOUT_N=8`） | 退出码 0；`ldd` 确认 `libasan.so.8` 与 `libubsan.so.1`；日志中 AddressSanitizer / UBSan / LeakSanitizer 报告数为 0；构建日志保留在 `tests/build.log` |
+| 60 s 小环 4W4R 压力 | 写者 4 个共发布 413,915,223（`busy=55,536`）；读者 4 个共交付 618,124,383，`integrity_errors=0`；唯一 FINAL `seq=6840143426475589633`，4/4 读者 `final_seq` 完全一致 |
+
+说明：早前一次“sanitize 后跑回归”实际被脚本内 `make clean` 重编成默认配置，不构成 ASan 实跑，
+本轮已改为在同一条命令上设置 `CFLAGS`/`LDFLAGS`/`UBSAN_OPTIONS` 并用 `ldd` 与日志复核。
+早前一次压力测试里每个写者各自发 FINAL，读者 `final_seq` 不一致，无法证明最后值一致；
+现已改为写者全部退出后由协调进程发布唯一 FINAL 并逐读者核对。
+
+### 局限
+
+- 未提交/推送；GitHub Action 需要 commit message 第二行起出现独立行 `action: debug` 才构建并跑 demo，
+  本轮不涉及提交，因此未触发。
+- 150 扇出基线的最差延迟在容器内波动大（1.7 ms ~ 14.7 ms），单轮数据不足以做延迟结论。
+- 候选实验只覆盖单写者；多写者直接唤醒未评估。
+- ASan/UBSan 只跑了 `FANOUT_N=8` 与全部功能/并发用例，未跑 150 扇出与 60 s 压力。
+- 未覆盖多写者长 soak（>60 s）、daemon 崩溃恢复、跨节点。

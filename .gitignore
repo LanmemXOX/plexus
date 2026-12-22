@@ -1,5 +1,7 @@
 # Build output
 build/
+tests/build/
+tests/build.log
 
 # Editor settings
 .vscode/

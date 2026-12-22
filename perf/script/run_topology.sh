@@ -181,35 +181,50 @@ if [ "$size" -lt 32 ] || [ "$size" -gt 4096 ]; then
 fi
 
 # 订阅者上限来自库协议头，不在脚本里写死；库宏本身不改。
-shm_max_subscribers=0
-if [ -f "$SHM_HEADER" ]; then
-    shm_max_subscribers=$(awk '/^#define[ \t]+PLX_SHM_MAX_SUBSCRIBERS[ \t]+/ {
-        value = $3; sub(/[uUlL]+$/, "", value); print value + 0; exit
-    }' "$SHM_HEADER")
-fi
+# 协议 v10 起共享订阅槽已移除，宏不存在即表示单 topic 订阅数不再受限。
+shm_max_subscribers=$(awk '/^#define[ \t]+PLX_SHM_MAX_SUBSCRIBERS[ \t]+/ {
+    value = $3; sub(/[uUlL]+$/, "", value); print value + 0; exit
+}' "$SHM_HEADER" 2>/dev/null || true)
+# awk 在宏不存在时输出空串，必须先归一化，否则 [ "" -lt 1 ] 会报整数错误并走错分支。
+case "$shm_max_subscribers" in
+    ''|*[!0-9]*) shm_max_subscribers=0 ;;
+esac
+no_slot=0
 if [ "$shm_max_subscribers" -lt 1 ]; then
-    fail "cannot read PLX_SHM_MAX_SUBSCRIBERS from $SHM_HEADER"
+    no_slot=1
 fi
 if [ -n "$daemon_cpu" ] && ! is_uint "$daemon_cpu"; then
     fail "--daemon-cpu must be a non-negative integer"
 fi
-if [ "$subscribe_mode" = "auto" ]; then
-    if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-        subscribe_mode=single
-    else
+if [ "$no_slot" -eq 1 ]; then
+    # v10：无槽位上限，不做任何订阅数校验；single 模式仍按 topic 数向上取整统计。
+    if [ "$subscribe_mode" = "auto" ]; then
         subscribe_mode=all
     fi
-fi
-if [ "$subscribe_mode" = "single" ]; then
-    subs_per_topic=$(( (subscribers + topics - 1) / topics ))
-    if [ "$subs_per_topic" -gt "$shm_max_subscribers" ]; then
-        fail "--subscribers $subscribers over --topics $topics exceeds $shm_max_subscribers per topic; raise --topics or use --subscribe-mode all with <=$shm_max_subscribers"
+    if [ "$subscribe_mode" = "single" ]; then
+        subs_per_topic=$(( (subscribers + topics - 1) / topics ))
+    else
+        subs_per_topic=$subscribers
     fi
 else
-    if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
-        fail "--subscribe-mode all supports at most $shm_max_subscribers subscribers; use single with more topics"
+    if [ "$subscribe_mode" = "auto" ]; then
+        if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
+            subscribe_mode=single
+        else
+            subscribe_mode=all
+        fi
     fi
-    subs_per_topic=$subscribers
+    if [ "$subscribe_mode" = "single" ]; then
+        subs_per_topic=$(( (subscribers + topics - 1) / topics ))
+        if [ "$subs_per_topic" -gt "$shm_max_subscribers" ]; then
+            fail "--subscribers $subscribers over --topics $topics exceeds $shm_max_subscribers per topic; raise --topics or use --subscribe-mode all with <=$shm_max_subscribers"
+        fi
+    else
+        if [ "$subscribers" -gt "$shm_max_subscribers" ]; then
+            fail "--subscribe-mode all supports at most $shm_max_subscribers subscribers; use single with more topics"
+        fi
+        subs_per_topic=$subscribers
+    fi
 fi
 
 # 拓扑默认区域大小：历史背压模型下，12512 名义值只有 2 槽；多订阅者或多写者时

@@ -110,8 +110,8 @@ static inline uint32_t perf_topic_slot_count(uint32_t request_size,
 #define PERF_WARMUP_DEFAULT_MS 200u
 #define PERF_WARMUP_MAX_MS 60000u
 
-/* 拓扑上限：单个 perfTX 承载的发布者标识最多 16 个；订阅者上限由库的
- * PLX_SHM_MAX_SUBSCRIBERS 决定，脚本层负责校验并给出明确错误。 */
+/* 拓扑上限：单个 perfTX 承载的发布者标识最多 16 个；订阅者上限由 daemon 的连接数
+ * 与系统资源决定，脚本层负责校验并给出明确错误。 */
 #define PERF_SUBSCRIBERS_MAX 256u
 #define PERF_WRITERS_MAX PERF_SUBSCRIBERS_MAX
 /* 未指定 CPU 或 CPU 集合时的哨兵值。 */

@@ -45,9 +45,11 @@
 `demo/procTX` 和 `demo/procRX`，也不修改根 `Makefile`。库只有共享内存后端，
 因此压测必须先运行 `plexusd`，脚本会自动完成 daemon 的启动和清理。
 
-> **最新值语义**：v0.1.2 起发布路径不再返回 `PLX_ERR_BUSY`，订阅者可能跳过
-> 中间消息。v0.1.5 起 perf 工具已适配：`loss` / `gaps` 只表示被覆盖的中间消息，
+> **最新值语义**：发布不因订阅者慢而阻塞，订阅者可能跳过中间消息。
+> v0.1.5 起 perf 工具已适配：`loss` / `gaps` 只表示被覆盖的中间消息，
 > 不作为失败条件；完整性只要求 END 和无畸形帧，一致性只要求无重复投递。
+> 协议 v11 起 `plx_pub` 只在“没有可覆盖的槽”（其余槽被暂停/未回收写者独占，
+> 或只剩最后一个已提交样本）时返回 `PLX_ERR_BUSY`，正常负载下 `pub_errors` 预期为 0。
 
 ## 目录结构
 
@@ -112,37 +114,38 @@ v0.1.5 起 perf 工具已适配单上下文：
 | `--csv` | 无 | 文件路径 | 每轮一行的机器可读结果 |
 | `--cpus` | 进程可用集合 | 如 `0`、`0,1`、`0-3` | 拓扑可用的 CPU 列表（`run_topology.sh` 使用） |
 | `--writers` | `1` | 1..16 | 发布者进程数；每个写者有自己的 `writer_id` |
-| `--subscribers` | `1` | 0..256（`PERF_SUBSCRIBERS_MAX`） | 订阅者进程数；`0` 表示只测发布端；超过 16 时由拓扑脚本按 topic 分片 |
+| `--subscribers` | `1` | 0..256（`PERF_SUBSCRIBERS_MAX`） | 订阅者进程数；`0` 表示只测发布端；协议 v12 起单 topic 不再需要按 topic 分片 |
 | `--pin` | `round-robin` | `round-robin` / `none` | 进程按 CPU 列表轮转绑定，并打印 pid→cpu 映射 |
 | `--writer-id` | `0` | 0..15 | 单进程直接指定写者编号（`run_topology.sh` 内部使用） |
 | `--subscriber-id` | `0` | 0..255 | 单进程直接指定订阅者编号（`run_topology.sh` 内部使用） |
 | `--cpu` | 不绑定 | 0..65535 | 单进程绑定到指定 CPU（`run_topology.sh` 内部使用） |
-| `--subscribe-mode` | `auto` | `auto` / `all` / `single` | 订阅者进程订阅全部 topic 还是单个 topic；`auto` 在 subscribers>16 时用 `single` |
+| `--subscribe-mode` | `auto` | `auto` / `all` / `single` | 订阅者进程订阅全部 topic 还是单个 topic；协议 v12 起 `auto` 恒为 `all` |
 | `--daemon-cpu` | 继承调用方 | CPU 编号 | 把 `plexusd` 单独绑到一个 CPU；用于单核上限和隔离测试 |
 
 全局 topic 数不受限制，总 topic 数只受 1 GiB arena 与系统内存约束。
 `--topic-size` 决定每个 topic 的 ring 容量，布局来自 `src/lib/shm_protocol.h`：
-ring 头 `sizeof(plx_shm_ring_t)` = 4288 B、每个槽 `sizeof(plx_shm_slot_t)` = 4112 B，
-最小区域为 `4288 + PLX_SHM_MIN_SLOTS(2) × 4112 = 12512 B`（页对齐后可用 2 个槽）。
+ring 头 `sizeof(plx_shm_ring_t)` = 256 B、每个槽 `sizeof(plx_shm_slot_t)` = 4112 B，
+最小区域为 `256 + PLX_SHM_MIN_SLOTS(2) × 4112 = 8480 B`（4 KiB 页对齐后可用 3 个槽）。
 `PERF_TOPIC_SIZE_MIN` 由头文件布局在编译期算出，`perfTX/perfRX --print-topic-size-min`
 会打印它，`run_perf.sh` 读取该输出做范围校验。槽按最大 payload 固定分配
-（每槽 4112 B），因此槽数只取决于区域大小：64 KiB 区域约 14 个槽，12512 B
-最小区域恰好 2 个槽。区域由 daemon 按页取整，之后不扩容。
+（每槽 4112 B），因此槽数只取决于区域大小：64 KiB 区域 15 个槽，8480 B
+最小区域页对齐后 3 个槽。区域由 daemon 按页取整，之后不扩容。
 
-**槽位与速率的匹配（历史背压模型）**：v0.1.1 及以前，最小区域（12512 B，2 个槽）
-在多写者或多订阅者并发时会在瞬时突发下打满，`plx_pub` 返回 `PLX_ERR_AGAIN`
-（现名 `PLX_ERR_BUSY`）。v0.1.2 起发布路径不再返回该错误，订阅者只取最新值，
-因此 v0.1.5 起 `pub_errors` 预期为 0，`loss` / `gaps` 只作覆盖统计，不再作为失败条件。
+**槽位与速率的匹配（历史背压模型）**：v0.1.1 及以前，最小区域在多写者或多订阅者并发时
+会在瞬时突发下打满，`plx_pub` 返回 `PLX_ERR_AGAIN`（现名 `PLX_ERR_BUSY`）。
+v0.1.2 起发布路径不再因慢订阅者背压，订阅者只取最新值；协议 v11 起仅在
+“没有可覆盖的槽”时返回 `PLX_ERR_BUSY`（其余槽被暂停/未回收写者独占，或只剩最后一个
+已提交样本），因此正常负载下 `pub_errors` 预期为 0，`loss` / `gaps` 只作覆盖统计。
 
 `run_topology.sh` 因此在未显式给 `--topic-size` 时按拓扑自动放大：
-每 topic 订阅者数 `>=2` 或 `writers>=2` 用 `1048576`（253 槽），
-每 topic 订阅者数 `>=16` 用 `4194304`（1018 槽），单写单读仍用 `65536`（14 槽）。
-订阅进程数超过单 ring 的 16 个槽位时，`--subscribe-mode auto` 会让每个订阅者只订阅
-一个 topic（`subscriber_id % topics`），因此 150 个订阅进程至少需要 10 个 topic。
+每 topic 订阅者数 `>=2` 或 `writers>=2` 用 `1048576`（254 槽），
+每 topic 订阅者数 `>=16` 用 `4194304`（1019 槽），单写单读仍用 `65536`（15 槽）。
+协议 v12 起共享订阅槽已移除，单 topic 订阅数不再受限：`--subscribe-mode auto` 直接用 `all`，
+脚本不再做按 topic 分片的强制校验（`PLX_SHM_MAX_SUBSCRIBERS` 不存在时自动跳过）。
 显式给出的值不被改写；CSV 的 `topic_size` / `topic_slots` 两列记录实际值与
 由 `src/lib/shm_protocol.h` 布局推导出的槽数，报告与阶段二数据对比时必须带上
-这两列，否则不同容量的结果不可比：**阶段二的 2 槽数据（`--topic-size 12512`）
-与阶段三的 253/1018 槽数据在容量维度不可直接对比**。单个 topic 区域受
+这两列，否则不同容量的结果不可比：**3 槽数据（`--topic-size 8480` 或 `12512`）
+与 254/1019 槽数据在容量维度不可直接对比**。单个 topic 区域受
 `PLXD_MAX_ARENA_BYTES`（1 GiB）约束，4 MiB 远低于上限；但 `--topics` 不宜随
 `--topic-size` 一起放大，多个大区域叠加会耗尽 1 GiB arena。
 
@@ -200,12 +203,11 @@ DATA 帧的 `payload_size` 等于命令行 `--size`；END 帧固定为 32 字节
 
 ### 多写者的 p99 来自协议，不是丢包
 
-共享内存后端是 **MPSC 预留式环**：`plx_pub` 先用 CAS 抢占
-`write_pos` 拿到槽位序号，再由写者自己把 payload 写进该槽并提交独立序列。
-如果写者 A 抢到序号 N 后被调度走、写者 B 抢到 N+1 并先提交，订阅者游标停在
-N-1 时 `plx_shm_receive` 的 `sequence != position + 1u` 分支只能继续等 N 提交。
-这段等待会计入该帧的端到端延迟，因此在多写者档出现 p99 尖峰是**协议的既有
-属性**，不是 perf 的计数错误，也不是丢包。
+共享内存后端是 **MPSC 预留式环**：`plx_pub` 先原子推进 `reserve_pos` 拿到逻辑位置，
+再用 CAS 独占一个可覆盖的槽位，写完 payload 后提交该槽并单调推进 `committed_pos`。
+读者只看 `committed_pos` 的最新位置：写者 A 抢到位置 N 后被调度走、写者 B 抢到 N+1 并先提交时，
+读者直接读到 N+1，不会等 N；A 恢复后只能换位置重试。因此多写者档的 p99 尖峰来自
+调度与绕环重试，不是 perf 的计数错误，也不是丢包。
 
 判据很简单：**`seq_gaps == 0` 且 `loss == 0`** 时，尖峰全部来自预留-提交乱序；
 一旦 `seq_gaps > 0` 或 `loss > 0` 才是真问题（脚本会直接判失败）。
@@ -500,7 +502,7 @@ cat /tmp/perf_rx.log
 | `topic_size` | 本轮实际使用的 `--topic-size`（未显式指定时由拓扑自动放大） |
 | `topic_slots` | 由区域大小与协议布局推导出的槽数：`(round_up(topic_size, page) - sizeof(ring)) / sizeof(slot)` |
 | `again_mode` | `stall` 或 `drop` |
-| `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_BUSY` 次数；v0.1.2 起发布路径不再返回，保留列用于旧背压模型 |
+| `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_BUSY` 次数；协议 v11 起仅在无可覆盖槽位时出现，正常负载预期为 0 |
 | `again_wait_ms` | 背压累计等待毫秒；订阅者行填所有写者之和 |
 | `duplicates` | 订阅者行填同一 seq 的重复投递数；写者行填 0 |
 | `gaps` | 订阅者行填 `seq_gaps`（发布端放弃过的序号数，不等于漏收）；写者行填 0 |
@@ -648,7 +650,7 @@ mount -o remount,size=1G /dev/shm
   传输不在本工具范围。
 - 共享内存的 topic 区域由 daemon 固定分配，全局 topic 数不受限，只受 1 GiB
   arena 与系统内存约束；单 topic 的 `--topic-size` 范围是
-  布局下限..1 GiB（v6 为 12512..1073741824，可用
+  布局下限..1 GiB（v12 为 8480..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
 - perf 使用单进程单上下文；最多 `PERF_TOPICS_MAX`（1024）个 topic / 进程。

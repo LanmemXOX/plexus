@@ -26,6 +26,12 @@
  *   2026-12-09 发布 v0.2.5：daemon 指标与 topic 统计输出。
  *   2026-12-09 发布 v0.2.6：扩展 perf 基线覆盖速率与少核多 topic。
  *   2026-12-09 暂停死订阅者 /proc 硬扫描回收，后续重新设计。
+ *   2026-12-22 no-slot（协议 v10）：移除共享订阅槽，读游标改为进程本地。
+ *   2026-12-22 协议 v11：等待者改为连接位图；发布区分预留/已提交位置；
+ *               重入与并发 plx_poll 返回 PLX_ERR_BUSY；控制面失败后上下文失效。
+ *   2026-12-22 协议 v12：独立 futex 等待字 doorbell（与 publishes 统计分离），
+ *               发布与断连兜底都递增该字，避免只做 FUTEX_WAKE 造成漏唤醒。
+ *   2026-12-22 发布 v0.3.0：no-slot 架构落地（协议 v12）。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -40,9 +46,9 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 2u
-#define PLX_VERSION_PATCH 6u
-#define PLX_VERSION_STRING "0.2.6"
+#define PLX_VERSION_MINOR 3u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.3.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -125,7 +131,8 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
  * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
  * 返回值：成功返回 PLX_OK；参数非法或写入路径失败返回 PLX_ERR_* 负数错误码。
- *         发布路径不因订阅者慢而返回 PLX_ERR_BUSY。
+ *         没有可覆盖的槽位时返回 PLX_ERR_BUSY（其余槽被暂停/未回收写者独占，
+ *         或只剩最后一个已提交样本），发布不因订阅者慢而阻塞。
  * 备注：无论有没有订阅者都写入 ring；订阅者只取最新可读值，
  *       不保证逐条收到，也不记录 gap。
  */
@@ -170,8 +177,8 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
  * 入参 timeout_ms：大于 0 表示等待毫秒数，0 表示立即检查，-1 表示持续等待。
  * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
  * 备注：一次调用最多处理内部批量常量条已提交消息，返回 1 后由调用方继续 poll；
- *       回调在调用线程内逐条同步执行。同一上下文的 poll 不得与其他线程的
- *       unsubscribe/close 并发；回调内禁止 poll、unsubscribe 和 close。
+ *       回调在调用线程内逐条同步执行。同一上下文的重入或并发 poll 返回
+ *       PLX_ERR_BUSY；回调内禁止 unsubscribe 和 close。
  */
 int plx_poll(plx_ctx_t *plx, int timeout_ms);
 

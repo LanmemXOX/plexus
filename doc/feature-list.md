@@ -247,7 +247,7 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 | SHM-407 | 性能回归基线 | 必须 | 建立本机吞吐、延迟和内存基线，CI 做阈值检查 |
 | SHM-408 | v0.x API 稳定候选 | 必须 | 公共接口、错误码和生命周期语义完成评审 |
 | SHM-409 | 内存水线与动态老化策略 | 建议 | 立即销毁稳定后再引入，避免过早复杂化 |
-| SHM-410 | 全局订阅槽池（方案 B） | 必须 | topic ring 不再内嵌订阅槽；全局 slot pool 按需扩容；slot 复用、generation、连接生命周期回收 |
+| SHM-410 | 全局订阅槽池（方案 B） | 已被 v0.3.0 取代 | 协议 v12 直接移除共享订阅槽、读游标改为进程本地；全局槽池不再是前置需求 |
 | SHM-411 | 全局 arena 扩容（固定 topic 容量） | 必须 | daemon 可扩展全局 arena；单 topic 仍以 init 的 `max_size` 为上限，不提供 resize/attach 扩容 API |
 | SHM-412 | 大文件共享内存分发（复用现有 API） | 必须 | 按 `max_size` / `len` 进入 large mode；daemon 内部管理 shm 对象/分段；不新增公共 API；默认 copy-in，zero-copy 后续 |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
@@ -261,7 +261,11 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 订阅槽通过 owner/connection 生命周期回收，再重新绑定新 topic。这样 topic
 区域不再为 16 个槽预留 3 KiB 头，扩容也只涉及全局槽池。
 
-meta/data 分离后，publisher 必须按“data payload + write_pos → meta wake_seq/dirty”
+v0.3.0（协议 v12）已落地更彻底的简化：共享内存完全不再保存订阅者状态，
+读游标由进程本地维护，订阅数不再受限，异常退出也不遗留槽位；此时 SHM-410 不再需要，
+SHM-414 的 meta 只保留 topic 通知表（`doorbell` / 等待位图 / `dirty`）。
+
+meta/data 分离后，publisher 必须按“data payload + committed_pos → meta doorbell/dirty”
 的顺序 release 发布；subscriber 先 acquire 读取 meta 门铃，再读 data。topic
 销毁时同时失效 meta 通知项和 data ring，slot 通过 topic_id + generation 检测旧绑定。
 
