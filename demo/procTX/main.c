@@ -1,9 +1,10 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-09
- * åŠŸèƒ½: å‘å¸ƒç«¯ demoï¼Œå‘ä¸¤ä¸ª topic å‘å¸ƒå›ºå®š payloadã€‚
- * å†å²:
- *   2026-11-10 æŒ‰ doc/coding-standards.md ç»Ÿä¸€å•ä¸€å‡ºå£å’Œè¿”å›å€¼æ£€æŸ¥ã€‚
- *   2026-12-03 å¢åŠ ç¬¬äºŒä¸ª topicï¼Œç”¨äºéªŒè¯å•ä¸Šä¸‹æ–‡å¤šè®¢é˜…ã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-09
+ * ¹¦ÄÜ: ·¢²¼¶Ë demo£¬ÏòÁ½¸ö topic ·¢²¼¹Ì¶¨ payload¡£
+ * ÀúÊ·:
+ *   2026-11-10 °´ doc/coding-standards.md Í³Ò»µ¥Ò»³ö¿ÚºÍ·µ»ØÖµ¼ì²é¡£
+ *   2026-12-03 Ôö¼ÓµÚ¶ş¸ö topic£¬ÓÃÓÚÑéÖ¤µ¥ÉÏÏÂÎÄ¶à¶©ÔÄ¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md ÒÆ³ı±ê×¼¿âº¯Êı¶àÓà (void) ²¢Í³Ò»±àÂë¡£
  */
 
 #include <plexus/plexus.h>
@@ -22,10 +23,10 @@ struct demo_publish_s {
 };
 
 /*
- * åŠŸèƒ½ï¼šå‘å¸ƒç«¯ demo å…¥å£ï¼Œå‘ä¸¤ä¸ª topic å‘é€å›ºå®š payloadã€‚
- * å…¥å‚ï¼šæ— ã€‚
- * è¿”å›å€¼ï¼š0 è¡¨ç¤ºå‘å¸ƒæˆåŠŸï¼›1 è¡¨ç¤ºä¸Šä¸‹æ–‡åˆ›å»ºã€åˆå§‹åŒ–æˆ–å‘å¸ƒå¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šé€šè¿‡ plx_topic_init ç”³è¯·å›ºå®šåŒºåŸŸï¼›æ¶ˆæ¯æ•°æ®ä¸ç»è¿‡ daemonã€‚
+ * ¹¦ÄÜ£º·¢²¼¶Ë demo Èë¿Ú£¬ÏòÁ½¸ö topic ·¢ËÍ¹Ì¶¨ payload¡£
+ * Èë²Î£ºÎŞ¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾·¢²¼³É¹¦£»1 ±íÊ¾ÉÏÏÂÎÄ´´½¨¡¢³õÊ¼»¯»ò·¢²¼Ê§°Ü¡£
+ * ±¸×¢£ºÍ¨¹ı plx_topic_init ÉêÇë¹Ì¶¨ÇøÓò£»ÏûÏ¢Êı¾İ²»¾­¹ı daemon¡£
  */
 int main(void)
 {
@@ -41,11 +42,11 @@ int main(void)
     int pub_status = PLX_OK;
     int result = 0;
 
-    /* åˆ›å»ºä¸Šä¸‹æ–‡åæ‰å‘ daemon ç”³è¯· topicï¼›ä¸åœ¨ open ä¸­éšå¼åˆ†é…å†…å­˜ã€‚ */
+    /* ´´½¨ÉÏÏÂÎÄºó²ÅÏò daemon ÉêÇë topic£»²»ÔÚ open ÖĞÒşÊ½·ÖÅäÄÚ´æ¡£ */
     plx = plx_open(NULL);
     if (plx == NULL) {
-        (void)fprintf(stderr, "procTX: plx_open failed\n");
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        fprintf(stderr, "procTX: plx_open failed\n");
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         result = 1;
         goto out;
     }
@@ -54,9 +55,9 @@ int main(void)
         init_status = plx_topic_init(plx, publishes[index].topic,
                                      DEMO_TOPIC_SIZE);
         if (init_status != PLX_OK) {
-            (void)fprintf(stderr, "procTX: plx_topic_init failed for %s: %d\n",
+            fprintf(stderr, "procTX: plx_topic_init failed for %s: %d\n",
                           publishes[index].topic, init_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             result = 1;
             goto out;
         }
@@ -66,19 +67,19 @@ int main(void)
         pub_status = plx_pub(plx, publishes[index].topic,
                              publishes[index].payload, publishes[index].len);
         if (pub_status != PLX_OK) {
-            (void)fprintf(stderr, "procTX: plx_pub failed for %s: %d\n",
+            fprintf(stderr, "procTX: plx_pub failed for %s: %d\n",
                           publishes[index].topic, pub_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             result = 1;
             goto out;
         }
-        (void)printf("procTX: topic=%s, published=%zu bytes\n",
+        printf("procTX: topic=%s, published=%zu bytes\n",
                      publishes[index].topic, publishes[index].len);
-        /* è¾“å‡ºå¤±è´¥ä¸å½±å“å·²ç»å®Œæˆçš„å‘å¸ƒç»“æœ */
+        /* Êä³öÊ§°Ü²»Ó°ÏìÒÑ¾­Íê³ÉµÄ·¢²¼½á¹û */
     }
 
 out:
-    /* close é‡Šæ”¾æœ¬åœ°æ˜ å°„ï¼›å…¨å±€ topic åŒºåŸŸç”± daemon ç»Ÿä¸€ç®¡ç†ã€‚ */
+    /* close ÊÍ·Å±¾µØÓ³Éä£»È«¾Ö topic ÇøÓòÓÉ daemon Í³Ò»¹ÜÀí¡£ */
     if (plx != NULL) {
         plx_close(plx);
         plx = NULL;

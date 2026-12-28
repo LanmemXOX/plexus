@@ -1,8 +1,6 @@
 # 验证记录
 
-> 历史说明：本文验证对象为 v0.1.0。v0.1.1 起 demo 改为两个 topic、单上下文多订阅，
-> 订阅 ID 不再恒为 1，重复订阅同一 topic 不再返回错误；当前 API 行为以
-> [API 使用说明](api-usage.md) 为准。
+> 当前最新验证见文末 **「v0.3.1：固定 4 槽 SeqLock + direct 直唤验证」**；前文保留 v0.1.0 ~ v0.3.0 历史验证记录，当前 API 行为以 [API 使用说明](api-usage.md) 为准。
 
 ## 代码与环境
 
@@ -138,9 +136,7 @@ Linux 容器（Linux 6.8、GCC 15.2）上实际执行（第 1–5 项在同一�
 ## 拓扑数据出处
 
 T1/T2/T3 三类拓扑的完整压测数据由 `share-memory` 分支 @ `4d44060`（2026-11-25）在
-`perf/` 入库后测得，口径与原始 CSV 说明见 [perf-topology-report.md](perf-topology-report.md)。
-本次裁剪只删除 epoll 对照后端的代码与文档，没有重新运行整套拓扑矩阵，因此
-`perf-topology-report.md` 中的数字仍是那次测量的结果，不应据此推算当前分支的新性能。
+`perf/` 入库后测得（历史基线，对应报告已随文档清理移除，不应据此推算当前分支的新性能）。
 
 ## v0.1.0 发布复测（2026-12-01）
 
@@ -325,7 +321,7 @@ v0.2.0 与 v0.1.10 的功能与验收结果一致，仅将库版本、文档基�
 
 v0.2.0 压力测试覆盖 8 核矩阵、2 核矩阵、单核 TX/RX/TX+RX 上限和
 A/B 互相回调 ping-pong；数据、口径与损耗估算见
-[压力测试报告](stress-v0.2.0.md)。所有有效矩阵用例 `duplicates=0`。
+历史 v0.2.0 压力测试报告（已随文档清理移除）。所有有效矩阵用例 `duplicates=0`。
 
 ## no-slot 分支验证（2026-12-22）
 
@@ -629,3 +625,42 @@ bash tmp/noslot/tests/stress_small.sh /work 60000 4 4
 - 候选实验只覆盖单写者；多写者直接唤醒未评估。
 - ASan/UBSan 只跑了 `FANOUT_N=8` 与全部功能/并发用例，未跑 150 扇出与 60 s 压力。
 - 未覆盖多写者长 soak（>60 s）、daemon 崩溃恢复、跨节点。
+
+## v0.3.1：固定 4 槽 SeqLock + direct 直唤验证（2026-12-28，协议 v13）
+
+### 验证环境
+
+- 容器镜像：`plexus-temp-build:0.3.0`（Ubuntu 24.04，x86_64，Linux 6.8.0-111-generic，8 核，`--shm-size=2g`）；
+- 编译选项：严格 `-std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread` 与 `-Wl,--fatal-warnings`；
+- 校验产物：`libplexus.so.0.3.1`、`libplexus.so.0`、`libplexus.so`、`plexusd`、`procTX`、`procRX`、`perfTX`、`perfRX`；另验证 `-DPLX_STRICT_ATOMIC_COPY=1` 回退路径构建通过。
+
+### 功能与回归验证
+
+1. `sh script/run_demo.sh`：通过（`Plexus demo passed.`）。
+2. `sh tests/run_regress.sh`（默认 `direct` 模式）：20/20 全通过（含 `writers_last_sample` 3 个暂停写者占满非 active 槽后返回 `PLX_ERR_BUSY`、`fanout n=150 final_seq=3998 all_match=1 worst_max_lat_us=3377`、`reclaim_stat: reclaimed_slots=7`）。
+3. `PLXD_NOTIFY_MODE=adaptive sh tests/run_regress.sh`（daemon 合并回退模式）：20/20 全通过（`fanout n=150 final_seq=4001 all_match=1 worst_max_lat_us=2895`、`reclaim_stat: reclaimed_slots=7`）。
+
+### 关键性能对比（vs v0.3.0 / 协议 v12 baseline）
+
+所有压测用例均满足 `duplicates_total=0`、`pub_errors_total=0`、`completeness=pass`、`consistency=pass`：
+
+| 场景 | v0.3.0 (v12) | v0.3.1 (v13, 默认 direct) | v0.3.1 (adaptive 回退) |
+| --- | --- | --- | --- |
+| Ping-pong 同核 RTT p50 / p99 | 1216.4 / 2235.5 µs | **6.9 / 37.2 µs** | 1203.1 / 2236.5 µs |
+| Ping-pong 跨核 RTT p50 / p99 | 1207.9 / 2228.4 µs | **59.4 / 114.4 µs** | 1218.2 / 2244.8 µs |
+| 1W1T1S 1k p99 | 976 µs | **149 µs** | - |
+| 1W1T1S 10k p99 | 579 µs | **111 µs** | - |
+| 1W1T1S 100k p99 | 94 µs | **78 µs** | - |
+| 1W1T1S unlimited 256B TX | 13.29M pps | **15.83M pps** | - |
+| 1W1T1S unlimited 4KB TX | 2.39M pps | **10.69M pps** | - |
+| 1W1T1S rxcap 256B RX med | 4.31M pps | **6.29M pps** | - |
+| 1W1T1S rxcap 4KB RX med | 0.52M pps | **2.65M pps** | - |
+| 1W1T16S 1M p99 max / RX med | 796 µs / 213.7k | **46 µs / 422.5k** | - |
+| 4W1T4S 1M block RX med | 2.04M pps | **2.64M pps** (again=1.08M) | - |
+| 1W1T32S 100k / 1M | - | 99.98k / 269.1k pps | - |
+| 1W1T64S 10k / 100k | - | 8.71k / 9.01k pps | 99.98k pps (p99 max 623 µs) |
+| 1W1T150S 1k | - | 988.4 pps (p99 med 669.5 µs) | - |
+| 1W16T150S 60k | 959.8k pps (p99 max 2293 µs) | 111.5k pps (p99 max 162 µs) | **959.9k pps** (p99 max 2561 µs) |
+| 4W16T150S 25k | 1.60M pps (p99 max 1194 µs) | 848.1k pps (p99 max 152 µs) | **1.60M pps** (p99 max 864 µs) |
+
+说明：高订阅数（64S 及以上）且要求极致发布吞吐时，`direct` 模式受发布线程内 `FUTEX_WAKE(INT_MAX)` 核开销制约（如 64S 单核约 ~9kHz、1W16T150S 60k 约 111k pps）；切换 `PLXD_NOTIFY_MODE=adaptive` 即可恢复 daemon 合并吞吐（64S 100k 满速、1W16T150S 60k 960k pps、4W16T150S 25k 1.60M pps）。

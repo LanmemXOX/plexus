@@ -1,12 +1,13 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-10
- * åŠŸèƒ½: perfTX ä¸ perfRX å…±ç”¨å‚æ•°è§£æã€å•è°ƒè®¡æ—¶å’Œä¼‘çœ å·¥å…·ã€‚
- * å†å²:
- *   2026-11-10 æ–°å¢ perf å»¶è¿Ÿä¸ååå¯¹æ¯” demo çš„å…¬å…±å®ç°ã€‚
- *   2026-11-24 æ–°å¢ --print-topic-size-minï¼Œä¾›å¯åŠ¨è„šæœ¬æŸ¥è¯¢å¸ƒå±€æ¨å¯¼çš„ä¸‹é™ã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-10
+ * ¹¦ÄÜ: perfTX Óë perfRX ¹²ÓÃ²ÎÊı½âÎö¡¢µ¥µ÷¼ÆÊ±ºÍĞİÃß¹¤¾ß¡£
+ * ÀúÊ·:
+ *   2026-11-10 ĞÂÔö perf ÑÓ³ÙÓëÍÌÍÂ¶Ô±È demo µÄ¹«¹²ÊµÏÖ¡£
+ *   2026-11-24 ĞÂÔö --print-topic-size-min£¬¹©Æô¶¯½Å±¾²éÑ¯²¼¾ÖÍÆµ¼µÄÏÂÏŞ¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md ÇåÀí¶àÓà (void)¡¢²¹Æë×¢ÊÍÓë·µ»ØÖµ¼ì²é¡£
  */
 
-#define _GNU_SOURCE 1 /* CPU_ZERO/CPU_SET ä¸ sched_setaffinity éœ€è¦ GNU æ‰©å±• */
+#define _GNU_SOURCE 1 /* CPU_ZERO/CPU_SET Óë sched_setaffinity ĞèÒª GNU À©Õ¹ */
 
 #include "perf_common.h"
 
@@ -21,10 +22,10 @@
 #include <unistd.h>
 
 /*
- * åŠŸèƒ½ï¼šæŠŠå‚æ•°ç»“æ„æ¢å¤ä¸ºé»˜è®¤å€¼ã€‚
- * å…¥å‚ argsï¼šå¾…åˆå§‹åŒ–çš„å‚æ•°ç»“æ„ï¼›ä¸ºç©ºæ—¶ç›´æ¥è¿”å›ã€‚
- * è¿”å›å€¼ï¼šæ— ã€‚
- * å¤‡æ³¨ï¼šè°ƒç”¨æ–¹å¿…é¡»åœ¨è§£æå‘½ä»¤è¡Œå‰è°ƒç”¨ä¸€æ¬¡ã€‚
+ * ¹¦ÄÜ£º°Ñ²ÎÊı½á¹¹»Ö¸´ÎªÄ¬ÈÏÖµ¡£
+ * Èë²Î args£º´ı³õÊ¼»¯µÄ²ÎÊı½á¹¹£»Îª¿ÕÊ±Ö±½Ó·µ»Ø¡£
+ * ·µ»ØÖµ£ºÎŞ¡£
+ * ±¸×¢£ºµ÷ÓÃ·½±ØĞëÔÚ½âÎöÃüÁîĞĞÇ°µ÷ÓÃÒ»´Î¡£
  */
 void perf_args_init(perf_args_t *args)
 {
@@ -32,7 +33,7 @@ void perf_args_init(perf_args_t *args)
         goto out;
     }
 
-    (void)memset(args, 0, sizeof(*args)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(args, 0, sizeof(*args));
     args->topics[0] = PERF_TOPIC_DEFAULT;
     args->topic = PERF_TOPIC_DEFAULT;
     args->topic_count = 1u;
@@ -63,11 +64,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæŠŠåè¿›åˆ¶å­—ç¬¦ä¸²è§£æä¸ºé™å®šèŒƒå›´çš„ uint32_tã€‚
- * å…¥å‚ textï¼šåè¿›åˆ¶å­—ç¬¦ä¸²ï¼›min_value/max_valueï¼šå…è®¸èŒƒå›´ã€‚
- * å…¥å‚ valueï¼šè§£æç»“æœè¾“å‡ºï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤ºæ ¼å¼æˆ–èŒƒå›´éæ³•ã€‚
- * å¤‡æ³¨ï¼šä¸æ¥å—è´Ÿå·ã€ç©ºä¸²ã€å°¾éšå­—ç¬¦ã€‚
+ * ¹¦ÄÜ£º°ÑÊ®½øÖÆ×Ö·û´®½âÎöÎªÏŞ¶¨·¶Î§µÄ uint32_t¡£
+ * Èë²Î text£ºÊ®½øÖÆ×Ö·û´®£»min_value/max_value£ºÔÊĞí·¶Î§¡£
+ * Èë²Î value£º½âÎö½á¹ûÊä³ö£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾¸ñÊ½»ò·¶Î§·Ç·¨¡£
+ * ±¸×¢£º²»½ÓÊÜ¸ººÅ¡¢¿Õ´®¡¢Î²Ëæ×Ö·û¡£
  */
 int perf_parse_u32(const char *text, uint32_t min_value, uint32_t max_value,
                    uint32_t *value)
@@ -107,14 +108,14 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæŠŠé€—å·åˆ†éš”çš„ topic åˆ—è¡¨åˆ‡åˆ†åˆ°è°ƒç”¨æ–¹æä¾›çš„ç§æœ‰å­˜å‚¨ã€‚
- * å…¥å‚ textï¼šå½¢å¦‚ "a,b,c" çš„åˆ—è¡¨ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * å…¥å‚ storageï¼šå­˜å‚¨å‰¯æœ¬çš„ç¼“å†²åŒºï¼›storage_size ä¸ºå…¶å­—èŠ‚æ•°ã€‚
- * å…¥å‚ topicsï¼šè¾“å‡ºæŒ‡é’ˆæ•°ç»„ï¼›max_topics ä¸ºå¯å®¹çº³çš„å…ƒç´ ä¸ªæ•°ã€‚
- * å…¥å‚ countï¼šè¾“å‡ºå®é™… topic ä¸ªæ•°ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤ºæ ¼å¼éæ³•ã€é‡å¤æˆ–è¶…å‡ºä¸Šé™ã€‚
- * å¤‡æ³¨ï¼šæˆåŠŸæ—¶ topics å…ƒç´ æŒ‡å‘ storage å†…éƒ¨ï¼Œè°ƒç”¨æ–¹éœ€ä¿è¯ storage ç”Ÿå‘½å‘¨æœŸ
- *       è¦†ç›– topics çš„ä½¿ç”¨æœŸï¼›å¤±è´¥æ—¶ä¸ä¿®æ”¹ countã€‚
+ * ¹¦ÄÜ£º°Ñ¶ººÅ·Ö¸ôµÄ topic ÁĞ±íÇĞ·Öµ½µ÷ÓÃ·½Ìá¹©µÄË½ÓĞ´æ´¢¡£
+ * Èë²Î text£ºĞÎÈç "a,b,c" µÄÁĞ±í£¬²»µÃÎª¿Õ¡£
+ * Èë²Î storage£º´æ´¢¸±±¾µÄ»º³åÇø£»storage_size ÎªÆä×Ö½ÚÊı¡£
+ * Èë²Î topics£ºÊä³öÖ¸ÕëÊı×é£»max_topics Îª¿ÉÈİÄÉµÄÔªËØ¸öÊı¡£
+ * Èë²Î count£ºÊä³öÊµ¼Ê topic ¸öÊı£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾¸ñÊ½·Ç·¨¡¢ÖØ¸´»ò³¬³öÉÏÏŞ¡£
+ * ±¸×¢£º³É¹¦Ê± topics ÔªËØÖ¸Ïò storage ÄÚ²¿£¬µ÷ÓÃ·½Ğè±£Ö¤ storage ÉúÃüÖÜÆÚ
+ *       ¸²¸Ç topics µÄÊ¹ÓÃÆÚ£»Ê§°ÜÊ±²»ĞŞ¸Ä count¡£
  */
 int perf_topics_parse(const char *text, char *storage, size_t storage_size,
                       const char **topics, uint32_t max_topics,
@@ -149,11 +150,11 @@ int perf_topics_parse(const char *text, char *storage, size_t storage_size,
         result = PERF_ERR;
         goto out;
     }
-    (void)memcpy(storage, text, text_len + 1u); /* å·²ç¡®è®¤ç›®æ ‡ç¼“å†²åŒºè¶³å¤Ÿ */
+    memcpy(storage, text, text_len + 1u);
 
-    /* å°±åœ°åˆ‡åˆ†å‰¯æœ¬ï¼šé€—å·æ›¿æ¢ä¸ºç»“æŸç¬¦ï¼Œè·³è¿‡ç©ºé¡¹ã€‚
-     * æ³¨æ„æ¸¸æ ‡å¿…é¡»æŒ‰åŸå§‹çš„ token é•¿åº¦æ¨è¿›ï¼ˆå«åˆ†éš”ç¬¦ï¼‰ï¼Œå¦åˆ™å†™å…¥çš„ç»“æŸç¬¦
-     * ä¼šæŠŠæ¸¸æ ‡æœ¬èº«è¦†ç›–æ‰ï¼Œå¯¼è‡´å‰©ä½™ topic å…¨éƒ¨è¢«å½“æˆå·²å¤„ç†ã€‚ */
+    /* ¾ÍµØÇĞ·Ö¸±±¾£º¶ººÅÌæ»»Îª½áÊø·û£¬Ìø¹ı¿ÕÏî¡£
+     * ×¢ÒâÓÎ±ê±ØĞë°´Ô­Ê¼µÄ token ³¤¶ÈÍÆ½ø£¨º¬·Ö¸ô·û£©£¬·ñÔòĞ´ÈëµÄ½áÊø·û
+     * »á°ÑÓÎ±ê±¾Éí¸²¸Çµô£¬µ¼ÖÂÊ£Óà topic È«²¿±»µ±³ÉÒÑ´¦Àí¡£ */
     cursor = storage;
     write_at = storage;
     while ((*cursor != '\0') && (parsed < max_topics)) {
@@ -166,7 +167,7 @@ int perf_topics_parse(const char *text, char *storage, size_t storage_size,
             goto out;
         }
         separator = (cursor[token_len] == ',') ? 1u : 0u;
-        (void)memmove(write_at, cursor, token_len); /* ç›®æ ‡ä¸æ™šäºæºï¼Œå¯å®‰å…¨å‰ç§» */
+        memmove(write_at, cursor, token_len);
         write_at[token_len] = '\0';
         topics[parsed] = write_at;
         for (index = 0u; index < parsed; index++) {
@@ -182,7 +183,7 @@ int perf_topics_parse(const char *text, char *storage, size_t storage_size,
     }
 
     if (*cursor != '\0') {
-        /* ä»æœ‰æœªåˆ‡åˆ†å†…å®¹ï¼Œè¯´æ˜æ¡ç›®æ•°è¶…è¿‡ max_topicsã€‚ */
+        /* ÈÔÓĞÎ´ÇĞ·ÖÄÚÈİ£¬ËµÃ÷ÌõÄ¿Êı³¬¹ı max_topics¡£ */
         result = PERF_ERR;
         goto out;
     }
@@ -198,14 +199,14 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šè§£æ perfTX/perfRX å…±ç”¨å‘½ä»¤è¡Œå‚æ•°ã€‚
- * å…¥å‚ argcï¼šå‚æ•°ä¸ªæ•°ï¼›argvï¼šå‚æ•°æ•°ç»„ã€‚
- * å…¥å‚ argsï¼šè¾“å‡ºå‚æ•°ç»“æ„ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_HELP è¡¨ç¤ºè¯·æ±‚å¸®åŠ©ï¼›
- *         PERF_PRINT_TOPIC_SIZE_MIN è¡¨ç¤ºè¯·æ±‚æ‰“å° topic åŒºåŸŸä¸‹é™ï¼›
- *         PERF_ERR è¡¨ç¤ºå‚æ•°éæ³•ã€‚
- * å¤‡æ³¨ï¼š--rate åœ¨ RX ä¸­åªä½œä¸ºé…ç½®å±•ç¤ºï¼Œä¸å‚ä¸æ¥æ”¶é€»è¾‘ï¼›--topic ä¸ --topics
- *       åŒæ—¶å‡ºç°æ—¶ä»¥æœ€åä¸€ä¸ªä¸ºå‡†ã€‚
+ * ¹¦ÄÜ£º½âÎö perfTX/perfRX ¹²ÓÃÃüÁîĞĞ²ÎÊı¡£
+ * Èë²Î argc£º²ÎÊı¸öÊı£»argv£º²ÎÊıÊı×é¡£
+ * Èë²Î args£ºÊä³ö²ÎÊı½á¹¹£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_HELP ±íÊ¾ÇëÇó°ïÖú£»
+ *         PERF_PRINT_TOPIC_SIZE_MIN ±íÊ¾ÇëÇó´òÓ¡ topic ÇøÓòÏÂÏŞ£»
+ *         PERF_ERR ±íÊ¾²ÎÊı·Ç·¨¡£
+ * ±¸×¢£º--rate ÔÚ RX ÖĞÖ»×÷ÎªÅäÖÃÕ¹Ê¾£¬²»²ÎÓë½ÓÊÕÂß¼­£»--topic Óë --topics
+ *       Í¬Ê±³öÏÖÊ±ÒÔ×îºóÒ»¸öÎª×¼¡£
  */
 int perf_args_parse(int argc, char **argv, perf_args_t *args)
 {
@@ -244,17 +245,17 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--topic");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
             index++;
             topic_len = strlen(argv[index]);
             if ((topic_len == 0u) || (topic_len > PLX_MAX_TOPIC)) {
-                (void)fprintf(stderr, "perf: topic must be 1..%u bytes\n",
+                fprintf(stderr, "perf: topic must be 1..%u bytes\n",
                               (unsigned int)PLX_MAX_TOPIC);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -267,8 +268,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--topics");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -278,12 +279,12 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                             args->topics, PERF_TOPICS_MAX,
                                             &topic_count);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr,
+                fprintf(stderr,
                               "perf: invalid --topics (1..%u comma separated"
                               " unique topics of 1..%u bytes)\n",
                               (unsigned int)PERF_TOPICS_MAX,
                               (unsigned int)PLX_MAX_TOPIC);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -295,8 +296,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--spin-us");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -304,8 +305,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 0u, PERF_SPIN_MAX_US,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --spin-us\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --spin-us\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -317,8 +318,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--warmup-ms");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -326,8 +327,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 0u, PERF_WARMUP_MAX_MS,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --warmup-ms\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --warmup-ms\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -338,8 +339,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--rx-idle-mode");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -354,8 +355,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 args->rx_idle_mode = PERF_RX_IDLE_BLOCK;
                 continue;
             }
-            (void)fprintf(stderr, "perf: --rx-idle-mode must be spin or block\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+            fprintf(stderr, "perf: --rx-idle-mode must be spin or block\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
             result = PERF_ERR;
             goto out;
         }
@@ -363,8 +364,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--again-mode");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -379,8 +380,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 args->again_mode = PERF_AGAIN_DROP;
                 continue;
             }
-            (void)fprintf(stderr, "perf: --again-mode must be stall or drop\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+            fprintf(stderr, "perf: --again-mode must be stall or drop\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
             result = PERF_ERR;
             goto out;
         }
@@ -388,8 +389,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--rate");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -397,8 +398,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 1u, PERF_RATE_MAX,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --rate\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --rate\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -409,8 +410,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--size");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -418,8 +419,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], PERF_HEADER_SIZE,
                                           PLX_MAX_PAYLOAD, &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --size\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --size\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -430,8 +431,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--topic-size");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -439,8 +440,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], PERF_TOPIC_SIZE_MIN,
                                           PERF_TOPIC_SIZE_MAX, &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --topic-size\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --topic-size\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -451,8 +452,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--duration");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -460,8 +461,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 1u, PERF_DURATION_MAX,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --duration\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --duration\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -472,8 +473,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--timeout-ms");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -481,8 +482,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 1000u,
                                           PERF_TIMEOUT_MAX_MS, &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --timeout-ms\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --timeout-ms\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -493,8 +494,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--cpus");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -502,8 +503,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_cpus_parse(argv[index], args->cpu_list,
                                            PERF_CPUS_MAX, &args->cpu_count);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --cpus %s\n", argv[index]);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --cpus %s\n", argv[index]);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -513,8 +514,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--writers");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -522,9 +523,9 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 1u, PERF_WRITERS_MAX,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: --writers must be 1..%u\n",
+                fprintf(stderr, "perf: --writers must be 1..%u\n",
                               (unsigned int)PERF_WRITERS_MAX);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -535,8 +536,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--subscribers");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -544,9 +545,9 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 1u, PERF_SUBSCRIBERS_MAX,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: --subscribers must be 1..%u\n",
+                fprintf(stderr, "perf: --subscribers must be 1..%u\n",
                               (unsigned int)PERF_SUBSCRIBERS_MAX);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -557,8 +558,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--writer-id");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -566,9 +567,9 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 0u, PERF_WRITERS_MAX - 1u,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: --writer-id must be 0..%u\n",
+                fprintf(stderr, "perf: --writer-id must be 0..%u\n",
                               (unsigned int)(PERF_WRITERS_MAX - 1u));
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -579,8 +580,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--subscriber-id");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -589,9 +590,9 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PERF_SUBSCRIBERS_MAX - 1u,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: --subscriber-id must be 0..%u\n",
+                fprintf(stderr, "perf: --subscriber-id must be 0..%u\n",
                               (unsigned int)(PERF_SUBSCRIBERS_MAX - 1u));
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -602,8 +603,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--cpu");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -611,8 +612,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             parse_status = perf_parse_u32(argv[index], 0u, 65535u,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --cpu\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --cpu\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -623,8 +624,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--pin");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -639,8 +640,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 args->pin_none = false;
                 continue;
             }
-            (void)fprintf(stderr, "perf: --pin must be round-robin or none\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+            fprintf(stderr, "perf: --pin must be round-robin or none\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
             result = PERF_ERR;
             goto out;
         }
@@ -648,8 +649,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--barrier-path");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -661,8 +662,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--barrier-tag");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -674,8 +675,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--barrier-expect");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -684,8 +685,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PERF_BARRIER_EXPECT_MAX,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --barrier-expect\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --barrier-expect\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -696,8 +697,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         compare_status = strcmp(value, "--barrier-lead-ms");
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
-                (void)fprintf(stderr, "perf: missing value for %s\n", value);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: missing value for %s\n", value);
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -706,8 +707,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PERF_BARRIER_LEAD_MAX_MS,
                                           &parsed_value);
             if (parse_status != PERF_OK) {
-                (void)fprintf(stderr, "perf: invalid --barrier-lead-ms\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+                fprintf(stderr, "perf: invalid --barrier-lead-ms\n");
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
                 result = PERF_ERR;
                 goto out;
             }
@@ -715,8 +716,8 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             continue;
         }
 
-        (void)fprintf(stderr, "perf: unknown option %s\n", value);
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‚æ•°è§£æç»“æœ */
+        fprintf(stderr, "perf: unknown option %s\n", value);
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä²ÎÊı½âÎö½á¹û */
         result = PERF_ERR;
         goto out;
     }
@@ -726,10 +727,10 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæ‰“å°å‘½ä»¤è¡Œç”¨æ³•ã€‚
- * å…¥å‚ programï¼šç¨‹åºåï¼Œå¯ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šæ— ã€‚
- * å¤‡æ³¨ï¼šè¾“å‡ºå¤±è´¥ä¸æ”¹å˜ç¨‹åºé€€å‡ºçŠ¶æ€ã€‚
+ * ¹¦ÄÜ£º´òÓ¡ÃüÁîĞĞÓÃ·¨¡£
+ * Èë²Î program£º³ÌĞòÃû£¬¿ÉÎª¿Õ¡£
+ * ·µ»ØÖµ£ºÎŞ¡£
+ * ±¸×¢£ºÊä³öÊ§°Ü²»¸Ä±ä³ÌĞòÍË³ö×´Ì¬¡£
  */
 void perf_args_print_usage(const char *program)
 {
@@ -738,76 +739,76 @@ void perf_args_print_usage(const char *program)
     if (program != NULL) {
         name = program;
     }
-    (void)printf("Usage: %s [options]\n", name);
-    (void)printf("  --topic NAME       single topic, 1..%u bytes, default %s\n",
+    printf("Usage: %s [options]\n", name);
+    printf("  --topic NAME       single topic, 1..%u bytes, default %s\n",
                  (unsigned int)PLX_MAX_TOPIC, PERF_TOPIC_DEFAULT);
-    (void)printf("  --topics A,B,C     up to %u comma separated unique topics;\n",
+    printf("  --topics A,B,C     up to %u comma separated unique topics;\n",
                  (unsigned int)PERF_TOPICS_MAX);
-    (void)printf("                     each topic uses its own plx context\n");
-    (void)printf("  --rate PPS         TX target packet rate per topic, "
+    printf("                     each topic uses its own plx context\n");
+    printf("  --rate PPS         TX target packet rate per topic, "
                  "1..%u, default %u\n",
                  (unsigned int)PERF_RATE_MAX,
                  (unsigned int)PERF_RATE_DEFAULT);
-    (void)printf("  --size BYTES       total payload incl 32-byte header, "
+    printf("  --size BYTES       total payload incl 32-byte header, "
                  "%u..%u, default %u\n",
                  (unsigned int)PERF_HEADER_SIZE,
                  (unsigned int)PLX_MAX_PAYLOAD,
                  (unsigned int)PERF_PAYLOAD_SIZE_DEFAULT);
-    (void)printf("  --topic-size BYTES shared-memory region per topic, "
+    printf("  --topic-size BYTES shared-memory region per topic, "
                  "%u..%u, default %u\n",
                  (unsigned int)PERF_TOPIC_SIZE_MIN,
                  (unsigned int)PERF_TOPIC_SIZE_MAX,
                  (unsigned int)PERF_TOPIC_SIZE_DEFAULT);
-    (void)printf("  --duration SEC     TX send duration, 1..%u, default %u\n",
+    printf("  --duration SEC     TX send duration, 1..%u, default %u\n",
                  (unsigned int)PERF_DURATION_MAX,
                  (unsigned int)PERF_DURATION_DEFAULT);
-    (void)printf("  --timeout-ms MS    RX maximum wait, 1000..%u, default %u\n",
+    printf("  --timeout-ms MS    RX maximum wait, 1000..%u, default %u\n",
                  (unsigned int)PERF_TIMEOUT_MAX_MS,
                  (unsigned int)PERF_TIMEOUT_DEFAULT_MS);
-    (void)printf("  --spin-us US       TX tail spin window replacing the last\n");
-    (void)printf("                     sleep slice, 0..%u, default: auto-calibrated\n",
+    printf("  --spin-us US       TX tail spin window replacing the last\n");
+    printf("                     sleep slice, 0..%u, default: auto-calibrated\n",
                  (unsigned int)PERF_SPIN_MAX_US);
-    (void)printf("                     (0 disables spinning; see README)\n");
-    (void)printf("  --warmup-ms MS     TX warm-up before timing starts, "
+    printf("                     (0 disables spinning; see README)\n");
+    printf("  --warmup-ms MS     TX warm-up before timing starts, "
                  "0..%u, default %u\n",
                  (unsigned int)PERF_WARMUP_MAX_MS,
                  (unsigned int)PERF_WARMUP_DEFAULT_MS);
-    (void)printf("                     (warm-up frames are not counted by RX)\n");
-    (void)printf("  --rx-idle-mode M   RX idle policy after the queue drains: "
+    printf("                     (warm-up frames are not counted by RX)\n");
+    printf("  --rx-idle-mode M   RX idle policy after the queue drains: "
                  "block|spin,\n");
-    (void)printf("                     default block (spin keeps one core busy)\n");
-    (void)printf("  --again-mode M     TX policy when plx_pub returns BUSY (legacy AGAIN): "
+    printf("                     default block (spin keeps one core busy)\n");
+    printf("  --again-mode M     TX policy when plx_pub returns BUSY (legacy AGAIN): "
                  "stall|drop,\n");
-    (void)printf("                     default stall (wait until accepted, "
+    printf("                     default stall (wait until accepted, "
                  "count again_wait_ms)\n");
-    (void)printf("  --cpus LIST        CPU set for this process, e.g. 0 / 0,1 / "
+    printf("  --cpus LIST        CPU set for this process, e.g. 0 / 0,1 / "
                  "0-3;\n");
-    (void)printf("                     default: the process affinity set\n");
-    (void)printf("  --cpu N            bind this process to one CPU; "
+    printf("                     default: the process affinity set\n");
+    printf("  --cpu N            bind this process to one CPU; "
                  "default: no binding\n");
-    (void)printf("  --pin M            round-robin|none, default round-robin "
+    printf("  --pin M            round-robin|none, default round-robin "
                  "(run_topology.sh)\n");
-    (void)printf("  --writers N        publisher processes on one topic, "
+    printf("  --writers N        publisher processes on one topic, "
                  "1..%u, default 1\n",
                  (unsigned int)PERF_WRITERS_MAX);
-    (void)printf("  --subscribers N    subscriber processes on one topic, "
+    printf("  --subscribers N    subscriber processes on one topic, "
                  "1..%u, default 1\n",
                  (unsigned int)PERF_SUBSCRIBERS_MAX);
-    (void)printf("  --writer-id N      this publisher's id, 0..%u, default 0 "
+    printf("  --writer-id N      this publisher's id, 0..%u, default 0 "
                  "(written to header reserved)\n",
                  (unsigned int)(PERF_WRITERS_MAX - 1u));
-    (void)printf("  --subscriber-id N  this subscriber's id, 0..%u, default 0\n",
+    printf("  --subscriber-id N  this subscriber's id, 0..%u, default 0\n",
                  (unsigned int)(PERF_SUBSCRIBERS_MAX - 1u));
-    (void)printf("  --print-topic-size-min  print the layout-derived "
+    printf("  --print-topic-size-min  print the layout-derived "
                  "--topic-size lower bound\n");
-    (void)printf("  --help             show this help\n");
+    printf("  --help             show this help\n");
 }
 
 /*
- * åŠŸèƒ½ï¼šè¯»å–å•è°ƒæ—¶é’Ÿå½“å‰çº³ç§’å€¼ã€‚
- * å…¥å‚ï¼šæ— ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸè¿”å›çº³ç§’å€¼ï¼›æ—¶é’Ÿè¯»å–å¤±è´¥è¿”å› 0ã€‚
- * å¤‡æ³¨ï¼šåŒä¸€ä¸»æœºä¸Šçš„æ‰€æœ‰è¿›ç¨‹å…±äº« CLOCK_MONOTONICï¼Œå¯ç”¨äºå•æœºå•å‘å»¶è¿Ÿã€‚
+ * ¹¦ÄÜ£º¶ÁÈ¡µ¥µ÷Ê±ÖÓµ±Ç°ÄÉÃëÖµ¡£
+ * Èë²Î£ºÎŞ¡£
+ * ·µ»ØÖµ£º³É¹¦·µ»ØÄÉÃëÖµ£»Ê±ÖÓ¶ÁÈ¡Ê§°Ü·µ»Ø 0¡£
+ * ±¸×¢£ºÍ¬Ò»Ö÷»úÉÏµÄËùÓĞ½ø³Ì¹²Ïí CLOCK_MONOTONIC£¬¿ÉÓÃÓÚµ¥»úµ¥ÏòÑÓ³Ù¡£
  */
 uint64_t perf_clock_now_ns(void)
 {
@@ -815,7 +816,7 @@ uint64_t perf_clock_now_ns(void)
     uint64_t result = 0;
     int clock_status = 0;
 
-    (void)memset(&now, 0, sizeof(now)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(&now, 0, sizeof(now));
     clock_status = clock_gettime(CLOCK_MONOTONIC, &now);
     if (clock_status == 0) {
         result = ((uint64_t)now.tv_sec * 1000000000ull) +
@@ -826,10 +827,10 @@ uint64_t perf_clock_now_ns(void)
 }
 
 /*
- * åŠŸèƒ½ï¼šä¼‘çœ åˆ°æŒ‡å®šçš„å•è°ƒæ—¶é’Ÿç»å¯¹æ—¶åˆ»ã€‚
- * å…¥å‚ deadline_nsï¼šç›®æ ‡æ—¶åˆ»ï¼Œå•ä½çº³ç§’ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºå·²åˆ°è¾¾ï¼›PERF_ERR è¡¨ç¤ºä¼‘çœ å¤±è´¥æˆ–è¢«ä¸­æ–­ã€‚
- * å¤‡æ³¨ï¼šä½¿ç”¨ç»å¯¹æ—¶é’Ÿé¿å…é€åŒ…ç´¯ç§¯è°ƒåº¦è¯¯å·®ã€‚
+ * ¹¦ÄÜ£ºĞİÃßµ½Ö¸¶¨µÄµ¥µ÷Ê±ÖÓ¾ø¶ÔÊ±¿Ì¡£
+ * Èë²Î deadline_ns£ºÄ¿±êÊ±¿Ì£¬µ¥Î»ÄÉÃë¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾ÒÑµ½´ï£»PERF_ERR ±íÊ¾ĞİÃßÊ§°Ü»ò±»ÖĞ¶Ï¡£
+ * ±¸×¢£ºÊ¹ÓÃ¾ø¶ÔÊ±ÖÓ±ÜÃâÖğ°üÀÛ»ıµ÷¶ÈÎó²î¡£
  */
 int perf_sleep_until_ns(uint64_t deadline_ns)
 {
@@ -837,7 +838,7 @@ int perf_sleep_until_ns(uint64_t deadline_ns)
     int sleep_status = 0;
     int result = PERF_OK;
 
-    (void)memset(&deadline, 0, sizeof(deadline)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(&deadline, 0, sizeof(deadline));
     deadline.tv_sec = (time_t)(deadline_ns / 1000000000ull);
     deadline.tv_nsec = (long)(deadline_ns % 1000000000ull);
 
@@ -854,10 +855,10 @@ int perf_sleep_until_ns(uint64_t deadline_ns)
 }
 
 /*
- * åŠŸèƒ½ï¼šè‡ªæ—‹åˆ°æŒ‡å®šçš„å•è°ƒæ—¶é’Ÿç»å¯¹æ—¶åˆ»ã€‚
- * å…¥å‚ deadline_nsï¼šç›®æ ‡æ—¶åˆ»ï¼Œå•ä½çº³ç§’ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºå·²åˆ°è¾¾ï¼›PERF_ERR è¡¨ç¤ºæ—¶é’Ÿè¯»å–å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šçº¯è‡ªæ—‹ä¼šå æ»¡ä¸€ä¸ª CPUï¼Œä»…é€‚åˆæ¯«ç§’ä»¥ä¸‹çš„çŸ­çª—å£ã€‚
+ * ¹¦ÄÜ£º×ÔĞıµ½Ö¸¶¨µÄµ¥µ÷Ê±ÖÓ¾ø¶ÔÊ±¿Ì¡£
+ * Èë²Î deadline_ns£ºÄ¿±êÊ±¿Ì£¬µ¥Î»ÄÉÃë¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾ÒÑµ½´ï£»PERF_ERR ±íÊ¾Ê±ÖÓ¶ÁÈ¡Ê§°Ü¡£
+ * ±¸×¢£º´¿×ÔĞı»áÕ¼ÂúÒ»¸ö CPU£¬½öÊÊºÏºÁÃëÒÔÏÂµÄ¶Ì´°¿Ú¡£
  */
 int perf_spin_until_ns(uint64_t deadline_ns)
 {
@@ -880,10 +881,10 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæŒ‰â€œä¼‘çœ åˆ°çª—å£èµ·ç‚¹å†è‡ªæ—‹â€çš„æ··åˆç­–ç•¥ç­‰å¾…åˆ°ç›®æ ‡æ—¶åˆ»ã€‚
- * å…¥å‚ deadline_nsï¼šç›®æ ‡æ—¶åˆ»ï¼Œå•ä½çº³ç§’ï¼›spin_nsï¼šæœ«æ®µè‡ªæ—‹çª—å£é•¿åº¦ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºå·²åˆ°è¾¾ï¼›PERF_ERR è¡¨ç¤ºä¼‘çœ æˆ–æ—¶é’Ÿè¯»å–å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šspin_ns ä¸º 0 æ—¶é€€åŒ–ä¸ºçº¯ä¼‘çœ ï¼›çª—å£å¤§äºå‰©ä½™æ—¶é—´æ—¶ç«‹å³è¿›å…¥è‡ªæ—‹ã€‚
+ * ¹¦ÄÜ£º°´¡°ĞİÃßµ½´°¿ÚÆğµãÔÙ×ÔĞı¡±µÄ»ìºÏ²ßÂÔµÈ´ıµ½Ä¿±êÊ±¿Ì¡£
+ * Èë²Î deadline_ns£ºÄ¿±êÊ±¿Ì£¬µ¥Î»ÄÉÃë£»spin_ns£ºÄ©¶Î×ÔĞı´°¿Ú³¤¶È¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾ÒÑµ½´ï£»PERF_ERR ±íÊ¾ĞİÃß»òÊ±ÖÓ¶ÁÈ¡Ê§°Ü¡£
+ * ±¸×¢£ºspin_ns Îª 0 Ê±ÍË»¯Îª´¿ĞİÃß£»´°¿Ú´óÓÚÊ£ÓàÊ±¼äÊ±Á¢¼´½øÈë×ÔĞı¡£
  */
 int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
 {
@@ -899,7 +900,7 @@ int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
         goto out;
     }
     if (deadline_ns <= now_ns) {
-        /* ç›®æ ‡æ—¶åˆ»å·²è¿‡ï¼Œæ— éœ€ç­‰å¾…ï¼›æ­¤å¤„å¿…é¡»åœ¨ä¼‘çœ åˆ†æ”¯ä¹‹å‰åˆ¤æ–­ã€‚ */
+        /* Ä¿±êÊ±¿ÌÒÑ¹ı£¬ÎŞĞèµÈ´ı£»´Ë´¦±ØĞëÔÚĞİÃß·ÖÖ§Ö®Ç°ÅĞ¶Ï¡£ */
         goto out;
     }
     if (spin_ns == 0ull) {
@@ -909,7 +910,7 @@ int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
 
     remaining_ns = deadline_ns - now_ns;
     if (spin_ns >= remaining_ns) {
-        /* å‰©ä½™æ—¶é—´å·²è½åœ¨è‡ªæ—‹çª—å£å†…ï¼Œç›´æ¥è‡ªæ—‹æ”¶å°¾ã€‚ */
+        /* Ê£ÓàÊ±¼äÒÑÂäÔÚ×ÔĞı´°¿ÚÄÚ£¬Ö±½Ó×ÔĞıÊÕÎ²¡£ */
         result = perf_spin_until_ns(deadline_ns);
         goto out;
     }
@@ -930,12 +931,12 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæ ‡å®šæœ¬æœº clock_nanosleep çš„å”¤é†’è¿‡å†²ï¼Œç»™å‡ºå»ºè®®çš„è‡ªæ—‹çª—å£ã€‚
- * å…¥å‚ samplesï¼šè¦é‡‡é›†çš„ç¡çœ æ¬¡æ•°ï¼›è‡³å°‘ 16 æ¬¡æ‰å…·å¤‡ç»Ÿè®¡æ„ä¹‰ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸè¿”å›å»ºè®®çš„è‡ªæ—‹çª—å£ï¼ˆå•ä½å¾®ç§’ï¼‰ï¼›æ—¶é’Ÿè¯»å–å¤±è´¥è¿”å›é»˜è®¤å€¼ã€‚
- * å¤‡æ³¨ï¼šæŒ‰ 1 ms ç¡çœ é‡‡æ ·å¹¶å– 99 åˆ†ä½è¿‡å†²ï¼Œå†ä¸Šæµ® 25% ä½œä¸ºä½™é‡ï¼Œæœ€åé’³åˆ¶åˆ°
- *       PERF_SPIN_MIN_US..PERF_SPIN_MAX_USï¼›æµ‹é‡ç»“æœç›´æ¥å†³å®šæ··åˆç­‰å¾…çš„çª—å£ï¼Œ
- *       å› æ­¤æ¯æ¬¡è¿è¡Œæ€§èƒ½æµ‹è¯•éƒ½ä¼šåæ˜ å½“ä¸‹å®¿ä¸»æœºçš„å®é™…å”¤é†’ç‰¹æ€§ã€‚
+ * ¹¦ÄÜ£º±ê¶¨±¾»ú clock_nanosleep µÄ»½ĞÑ¹ı³å£¬¸ø³ö½¨ÒéµÄ×ÔĞı´°¿Ú¡£
+ * Èë²Î samples£ºÒª²É¼¯µÄË¯Ãß´ÎÊı£»ÖÁÉÙ 16 ´Î²Å¾ß±¸Í³¼ÆÒâÒå¡£
+ * ·µ»ØÖµ£º³É¹¦·µ»Ø½¨ÒéµÄ×ÔĞı´°¿Ú£¨µ¥Î»Î¢Ãë£©£»Ê±ÖÓ¶ÁÈ¡Ê§°Ü·µ»ØÄ¬ÈÏÖµ¡£
+ * ±¸×¢£º°´ 1 ms Ë¯Ãß²ÉÑù²¢È¡ 99 ·ÖÎ»¹ı³å£¬ÔÙÉÏ¸¡ 25% ×÷ÎªÓàÁ¿£¬×îºóÇ¯ÖÆµ½
+ *       PERF_SPIN_MIN_US..PERF_SPIN_MAX_US£»²âÁ¿½á¹ûÖ±½Ó¾ö¶¨»ìºÏµÈ´ıµÄ´°¿Ú£¬
+ *       Òò´ËÃ¿´ÎÔËĞĞĞÔÄÜ²âÊÔ¶¼»á·´Ó³µ±ÏÂËŞÖ÷»úµÄÊµ¼Ê»½ĞÑÌØĞÔ¡£
  */
 uint32_t perf_spin_calibrate(uint32_t samples)
 {
@@ -951,7 +952,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
     uint32_t result = PERF_SPIN_DEFAULT_US;
     int sleep_status = PERF_OK;
 
-    (void)memset(overrun, 0, sizeof(overrun)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ï¼Œæ— éœ€å¤„ç†ã€‚ */
+    memset(overrun, 0, sizeof(overrun));
     if (samples < 16u) {
         samples = 16u;
     }
@@ -963,7 +964,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
     for (index = 0u; index < effective; index++) {
         deadline_ns = perf_clock_now_ns() + PERF_SPIN_CALIB_SLEEP_NS;
         if (deadline_ns <= PERF_SPIN_CALIB_SLEEP_NS) {
-            /* æ—¶é’Ÿä¸å¯ç”¨æ—¶ä¿ç•™å…œåº•å€¼ã€‚ */
+            /* Ê±ÖÓ²»¿ÉÓÃÊ±±£Áô¶µµ×Öµ¡£ */
             goto out;
         }
         sleep_status = perf_sleep_until_ns(deadline_ns);
@@ -978,7 +979,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
         overrun[index] = overrun_ns;
     }
 
-    /* å– 99 åˆ†ä½ï¼šå…ˆåšæ’å…¥æ’åºï¼Œæ ·æœ¬é‡åªæœ‰æ•°ç™¾ï¼Œå¼€é”€å¯å¿½ç•¥ã€‚ */
+    /* È¡ 99 ·ÖÎ»£ºÏÈ×ö²åÈëÅÅĞò£¬Ñù±¾Á¿Ö»ÓĞÊı°Ù£¬¿ªÏú¿ÉºöÂÔ¡£ */
     for (index = 1u; index < effective; index++) {
         overrun_ns = overrun[index];
         sorted_index = index;
@@ -989,7 +990,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
         overrun[sorted_index] = overrun_ns;
     }
     overrun_ns = overrun[(effective * 99u) / 100u];
-    /* ä¸Šæµ® 25% ä½™é‡ï¼Œå†æŠŠçº³ç§’æ¢ç®—ä¸ºå¾®ç§’ã€‚ */
+    /* ÉÏ¸¡ 25% ÓàÁ¿£¬ÔÙ°ÑÄÉÃë»»ËãÎªÎ¢Ãë¡£ */
     overrun_ns = overrun_ns + (overrun_ns / 4u);
     suggested = (uint32_t)(overrun_ns / 1000ull);
     if (suggested < PERF_SPIN_MIN_US) {
@@ -1005,11 +1006,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šè¯»å–æœ¬è¿›ç¨‹ç´¯è®¡æ¶ˆè€—çš„ CPU æ—¶é—´ã€‚
- * å…¥å‚ï¼šæ— ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸè¿”å›ç´¯è®¡ CPU æ—¶é—´ï¼ˆå•ä½å¾®ç§’ï¼‰ï¼›è¯»å–å¤±è´¥è¿”å› 0ã€‚
- * å¤‡æ³¨ï¼šåŸºäº CLOCK_PROCESS_CPUTIME_IDï¼Œç”¨äºè®¡ç®—è¯¥è¿›ç¨‹åœ¨ç»Ÿè®¡åŒºé—´å†…çš„ CPU
- *       å ç”¨ç‡ã€‚
+ * ¹¦ÄÜ£º¶ÁÈ¡±¾½ø³ÌÀÛ¼ÆÏûºÄµÄ CPU Ê±¼ä¡£
+ * Èë²Î£ºÎŞ¡£
+ * ·µ»ØÖµ£º³É¹¦·µ»ØÀÛ¼Æ CPU Ê±¼ä£¨µ¥Î»Î¢Ãë£©£»¶ÁÈ¡Ê§°Ü·µ»Ø 0¡£
+ * ±¸×¢£º»ùÓÚ CLOCK_PROCESS_CPUTIME_ID£¬ÓÃÓÚ¼ÆËã¸Ã½ø³ÌÔÚÍ³¼ÆÇø¼äÄÚµÄ CPU
+ *       Õ¼ÓÃÂÊ¡£
  */
 uint64_t perf_process_cpu_us(void)
 {
@@ -1017,7 +1018,7 @@ uint64_t perf_process_cpu_us(void)
     uint64_t result = 0;
     int clock_status = 0;
 
-    (void)memset(&now, 0, sizeof(now)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(&now, 0, sizeof(now));
     clock_status = clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
     if (clock_status == 0) {
         result = ((uint64_t)now.tv_sec * 1000000ull) +
@@ -1028,16 +1029,17 @@ uint64_t perf_process_cpu_us(void)
 }
 
 /*
- * åŠŸèƒ½ï¼šè§£æä¸€ä¸ª CPU ç‰‡æ®µï¼Œå¦‚ "3" æˆ– "0-3"ã€‚
- * å…¥å‚ textï¼šç‰‡æ®µæ–‡æœ¬ï¼Œå·²ç”±è°ƒç”¨æ–¹æŒ‰é€—å·æˆªæ–­ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * å…¥å‚ range_start/range_endï¼šè¾“å‡ºåŒºé—´ç«¯ç‚¹ï¼Œä¸¤ç«¯éƒ½å«ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤ºæ ¼å¼éæ³•æˆ–åŒºé—´åå‘ã€‚
- * å¤‡æ³¨ï¼šåªæ¥å—åè¿›åˆ¶æ•°å­—ä¸è‡³å¤šä¸€ä¸ªè¿å­—ç¬¦ï¼›åŒºé—´ä¸Šé™ç”±è°ƒç”¨æ–¹ç»§ç»­æ£€æŸ¥ã€‚
+ * ¹¦ÄÜ£º½âÎöÒ»¸ö CPU Æ¬¶Î£¬Èç "3" »ò "0-3"¡£
+ * Èë²Î text£ºÆ¬¶ÎÎÄ±¾£¬ÒÑÓÉµ÷ÓÃ·½°´¶ººÅ½Ø¶Ï£¬²»µÃÎª¿Õ¡£
+ * Èë²Î range_start/range_end£ºÊä³öÇø¼ä¶Ëµã£¬Á½¶Ë¶¼º¬¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾¸ñÊ½·Ç·¨»òÇø¼ä·´Ïò¡£
+ * ±¸×¢£ºÖ»½ÓÊÜÊ®½øÖÆÊı×ÖÓëÖÁ¶àÒ»¸öÁ¬×Ö·û£»Çø¼äÉÏÏŞÓÉµ÷ÓÃ·½¼ÌĞø¼ì²é¡£
  */
 static int perf_cpus_parse_range(const char *text, unsigned long *range_start,
                                  unsigned long *range_end)
 {
     const char *dash = NULL;
+    const char *extra_dash = NULL;
     const char *digit = NULL;
     unsigned long start_value = 0ul;
     unsigned long end_value = 0ul;
@@ -1081,7 +1083,8 @@ static int perf_cpus_parse_range(const char *text, unsigned long *range_start,
             result = PERF_ERR;
             goto out;
         }
-        if (strchr(dash + 1, '-') != NULL) {
+        extra_dash = strchr(dash + 1, '-');
+        if (extra_dash != NULL) {
             result = PERF_ERR;
             goto out;
         }
@@ -1106,12 +1109,12 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šè§£æ CPU åˆ—è¡¨æ–‡æœ¬ï¼Œå¦‚ "0"ã€"0,1"ã€"0-3"ã€"0-1,4,6-7"ã€‚
- * å…¥å‚ textï¼šé€—å·åˆ†éš”çš„åˆ—è¡¨ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * å…¥å‚ cpusï¼šè¾“å‡ºæ•°ç»„ï¼›max_cpus ä¸ºå…¶å¯å®¹çº³çš„å…ƒç´ ä¸ªæ•°ã€‚
- * å…¥å‚ countï¼šè¾“å‡ºè§£æå‡ºçš„ CPU ä¸ªæ•°ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤ºæ ¼å¼éæ³•ã€åŒºé—´åå‘æˆ–è¶…å‡ºä¸Šé™ã€‚
- * å¤‡æ³¨ï¼šåŒºé—´ä¸¤ç«¯å«ç«¯ç‚¹ï¼›é‡å¤ CPU è§†ä¸ºéæ³•ï¼Œé¿å…æ‹“æ‰‘æ˜ å°„å‡ºç°æ­§ä¹‰ã€‚
+ * ¹¦ÄÜ£º½âÎö CPU ÁĞ±íÎÄ±¾£¬Èç "0"¡¢"0,1"¡¢"0-3"¡¢"0-1,4,6-7"¡£
+ * Èë²Î text£º¶ººÅ·Ö¸ôµÄÁĞ±í£¬²»µÃÎª¿Õ¡£
+ * Èë²Î cpus£ºÊä³öÊı×é£»max_cpus ÎªÆä¿ÉÈİÄÉµÄÔªËØ¸öÊı¡£
+ * Èë²Î count£ºÊä³ö½âÎö³öµÄ CPU ¸öÊı£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾¸ñÊ½·Ç·¨¡¢Çø¼ä·´Ïò»ò³¬³öÉÏÏŞ¡£
+ * ±¸×¢£ºÇø¼äÁ½¶Ëº¬¶Ëµã£»ÖØ¸´ CPU ÊÓÎª·Ç·¨£¬±ÜÃâÍØÆËÓ³Éä³öÏÖÆçÒå¡£
  */
 int perf_cpus_parse(const char *text, int *cpus, uint32_t max_cpus,
                     uint32_t *count)
@@ -1148,11 +1151,11 @@ int perf_cpus_parse(const char *text, int *cpus, uint32_t max_cpus,
         result = PERF_ERR;
         goto out;
     }
-    (void)memcpy(buffer, text, text_len + 1u); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memcpy(buffer, text, text_len + 1u);
 
     cursor = buffer;
     while (*cursor != '\0') {
-        /* å–ä¸‹ä¸€ä¸ªé€—å·åˆ†éš”çš„ç‰‡æ®µï¼Œå¹¶å°±åœ°æˆªæ–­ã€‚ */
+        /* È¡ÏÂÒ»¸ö¶ººÅ·Ö¸ôµÄÆ¬¶Î£¬²¢¾ÍµØ½Ø¶Ï¡£ */
         token_end = strchr(cursor, ',');
         if (token_end != NULL) {
             *token_end = '\0';
@@ -1202,10 +1205,10 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæŠŠå½“å‰çº¿ç¨‹ç»‘å®šåˆ°æŒ‡å®š CPUã€‚
- * å…¥å‚ cpuï¼šç›®æ ‡ CPU ç¼–å·ï¼›PERF_CPU_NONE è¡¨ç¤ºä¸åšç»‘å®šã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸæˆ–æ— éœ€ç»‘å®šï¼›PERF_ERR è¡¨ç¤º sched_setaffinity å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šåªå½±å“è°ƒç”¨çº¿ç¨‹ï¼›å¤±è´¥æ—¶æ‰“å° errno ä¾¿äºå®šä½å®¹å™¨ CPU é™åˆ¶ã€‚
+ * ¹¦ÄÜ£º°Ñµ±Ç°Ïß³Ì°ó¶¨µ½Ö¸¶¨ CPU¡£
+ * Èë²Î cpu£ºÄ¿±ê CPU ±àºÅ£»PERF_CPU_NONE ±íÊ¾²»×ö°ó¶¨¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦»òÎŞĞè°ó¶¨£»PERF_ERR ±íÊ¾ sched_setaffinity Ê§°Ü¡£
+ * ±¸×¢£ºÖ»Ó°Ïìµ÷ÓÃÏß³Ì£»Ê§°ÜÊ±´òÓ¡ errno ±ãÓÚ¶¨Î»ÈİÆ÷ CPU ÏŞÖÆ¡£
  */
 int perf_cpu_bind(int cpu)
 {
@@ -1222,14 +1225,15 @@ int perf_cpu_bind(int cpu)
         goto out;
     }
 
+    memset(&set, 0, sizeof(set));
     CPU_ZERO(&set);
     CPU_SET((size_t)cpu, &set);
     affinity_status = sched_setaffinity(0, sizeof(set), &set);
     if (affinity_status != 0) {
         saved_errno = errno;
-        (void)fprintf(stderr, "perf: sched_setaffinity cpu=%d failed: %s\n",
+        fprintf(stderr, "perf: sched_setaffinity cpu=%d failed: %s\n",
                       cpu, strerror(saved_errno));
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         result = PERF_ERR;
     }
 
@@ -1238,11 +1242,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šè¯»å–å½“å‰è¿›ç¨‹å…è®¸ä½¿ç”¨çš„ CPU é›†åˆã€‚
- * å…¥å‚ cpusï¼šè¾“å‡ºæ•°ç»„ï¼›max_cpus ä¸ºå…¶å®¹é‡ã€‚
- * å…¥å‚ countï¼šè¾“å‡º CPU ä¸ªæ•°ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤º sched_getaffinity å¤±è´¥æˆ–é›†åˆä¸ºç©ºã€‚
- * å¤‡æ³¨ï¼šç»“æœæŒ‰ CPU ç¼–å·å‡åºæ’åˆ—ï¼Œé»˜è®¤ --cpus å³å–è¯¥é›†åˆã€‚
+ * ¹¦ÄÜ£º¶ÁÈ¡µ±Ç°½ø³ÌÔÊĞíÊ¹ÓÃµÄ CPU ¼¯ºÏ¡£
+ * Èë²Î cpus£ºÊä³öÊı×é£»max_cpus ÎªÆäÈİÁ¿¡£
+ * Èë²Î count£ºÊä³ö CPU ¸öÊı£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾ sched_getaffinity Ê§°Ü»ò¼¯ºÏÎª¿Õ¡£
+ * ±¸×¢£º½á¹û°´ CPU ±àºÅÉıĞòÅÅÁĞ£¬Ä¬ÈÏ --cpus ¼´È¡¸Ã¼¯ºÏ¡£
  */
 int perf_cpus_current(int *cpus, uint32_t max_cpus, uint32_t *count)
 {
@@ -1253,6 +1257,7 @@ int perf_cpus_current(int *cpus, uint32_t max_cpus, uint32_t *count)
     int saved_errno = 0;
     int result = PERF_OK;
 
+    memset(&set, 0, sizeof(set));
     if (cpus == NULL) {
         result = PERF_ERR;
         goto out;
@@ -1270,9 +1275,9 @@ int perf_cpus_current(int *cpus, uint32_t max_cpus, uint32_t *count)
     affinity_status = sched_getaffinity(0, sizeof(set), &set);
     if (affinity_status != 0) {
         saved_errno = errno;
-        (void)fprintf(stderr, "perf: sched_getaffinity failed: %s\n",
+        fprintf(stderr, "perf: sched_getaffinity failed: %s\n",
                       strerror(saved_errno));
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         result = PERF_ERR;
         goto out;
     }
@@ -1300,11 +1305,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæŠŠ CPU æ•°ç»„æ ¼å¼åŒ–ä¸º "0,1" å½¢å¼çš„æ–‡æœ¬ã€‚
- * å…¥å‚ cpusï¼šCPU æ•°ç»„ï¼›countï¼šå…ƒç´ ä¸ªæ•°ã€‚
- * å…¥å‚ textï¼šè¾“å‡ºç¼“å†²åŒºï¼›text_size ä¸ºå…¶å­—èŠ‚æ•°ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºæˆåŠŸï¼›PERF_ERR è¡¨ç¤ºç¼“å†²åŒºä¸è¶³ã€‚
- * å¤‡æ³¨ï¼šè¾“å‡ºå¤±è´¥ä¸æ”¹å˜ç¨‹åºé€€å‡ºçŠ¶æ€ï¼Œè°ƒç”¨æ–¹æŒ‰éœ€æ£€æŸ¥ã€‚
+ * ¹¦ÄÜ£º°Ñ CPU Êı×é¸ñÊ½»¯Îª "0,1" ĞÎÊ½µÄÎÄ±¾¡£
+ * Èë²Î cpus£ºCPU Êı×é£»count£ºÔªËØ¸öÊı¡£
+ * Èë²Î text£ºÊä³ö»º³åÇø£»text_size ÎªÆä×Ö½ÚÊı¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾³É¹¦£»PERF_ERR ±íÊ¾»º³åÇø²»×ã¡£
+ * ±¸×¢£ºÊä³öÊ§°Ü²»¸Ä±ä³ÌĞòÍË³ö×´Ì¬£¬µ÷ÓÃ·½°´Ğè¼ì²é¡£
  */
 int perf_cpus_format(const int *cpus, uint32_t count, char *text,
                      size_t text_size)
@@ -1344,20 +1349,20 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæ–‡ä»¶æ …æ ï¼Œç”¨äºå¤šä¸ª perf è¿›ç¨‹ä¹‹é—´åŒæ­¥å¯åŠ¨çª—å£ã€‚
- * å…¥å‚ pathï¼šæ …æ æ–‡ä»¶è·¯å¾„ï¼Œè°ƒç”¨æ–¹è´Ÿè´£åœ¨æ¯è½®å¼€å§‹å‰åˆ é™¤æ—§æ–‡ä»¶ã€‚
- * å…¥å‚ tagï¼šæœ¬è¿›ç¨‹å†™å…¥çš„æ ‡è¯†è¡Œï¼Œå¦‚ "rx0"ã€"tx1"ã€‚
- * å…¥å‚ expectedï¼šéœ€è¦é›†é½çš„æ ‡è¯†è¡Œæ•°ï¼ˆè®¢é˜…è€…æ•°åŠ å‘å¸ƒè€…æ•°ï¼‰ã€‚
- * å…¥å‚ timeout_msï¼šæœ€é•¿ç­‰å¾…æ¯«ç§’æ•°ã€‚
- * å…¥å‚ lead_nsï¼šé›†é½åç•™ç»™å„è¿›ç¨‹è¿›å…¥æµ‹é‡å¾ªç¯çš„æå‰é‡ã€‚
- * å…¥å‚ start_nsï¼šè¾“å‡ºç»Ÿä¸€çª—å£èµ·ç‚¹ï¼ˆå•è°ƒæ—¶é’Ÿçº³ç§’ï¼‰ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºå·²é›†é½å¹¶å–å¾—ç»Ÿä¸€èµ·ç‚¹ï¼›PERF_ERR è¡¨ç¤ºè¶…æ—¶ã€å†™å…¥æˆ–
- *         æ—¶é’Ÿå¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šæ‰€æœ‰è¿›ç¨‹ä»¥ O_APPEND è¿½åŠ ä¸€è¡Œåè½®è¯¢è¡Œæ•°ï¼›é›†é½åç”±ç¬¬ä¸€ä¸ªæˆåŠŸç‹¬å 
- *       åˆ›å»º "<path>.start" çš„è¿›ç¨‹ç®—å‡ºç»Ÿä¸€çª—å£èµ·ç‚¹å†™è¿›å»ï¼Œå…¶ä½™è¿›ç¨‹è¯»å–
- *       åŒä¸€æ•°å€¼ã€‚ç›¸æ¯”å›ºå®š sleepï¼Œæ …æ ä¿è¯ TX ä¸€å®šç­‰åˆ°å…¨éƒ¨ RX æ³¨å†Œå®Œæˆï¼Œ
- *       é¿å… plx_shm_reserve åœ¨ active_subscribers==0 æ—¶é™é»˜ä¸¢å¼ƒé¦–æ®µåŒ…ï¼Œ
- *       åŒæ—¶è®©æ‰€æœ‰è¿›ç¨‹çš„è®¡æ—¶çª—å£è½åœ¨åŒä¸€æ—¶åˆ»ã€‚
+ * ¹¦ÄÜ£ºÎÄ¼şÕ¤À¸£¬ÓÃÓÚ¶à¸ö perf ½ø³ÌÖ®¼äÍ¬²½Æô¶¯´°¿Ú¡£
+ * Èë²Î path£ºÕ¤À¸ÎÄ¼şÂ·¾¶£¬µ÷ÓÃ·½¸ºÔğÔÚÃ¿ÂÖ¿ªÊ¼Ç°É¾³ı¾ÉÎÄ¼ş¡£
+ * Èë²Î tag£º±¾½ø³ÌĞ´ÈëµÄ±êÊ¶ĞĞ£¬Èç "rx0"¡¢"tx1"¡£
+ * Èë²Î expected£ºĞèÒª¼¯ÆëµÄ±êÊ¶ĞĞÊı£¨¶©ÔÄÕßÊı¼Ó·¢²¼ÕßÊı£©¡£
+ * Èë²Î timeout_ms£º×î³¤µÈ´ıºÁÃëÊı¡£
+ * Èë²Î lead_ns£º¼¯ÆëºóÁô¸ø¸÷½ø³Ì½øÈë²âÁ¿Ñ­»·µÄÌáÇ°Á¿¡£
+ * Èë²Î start_ns£ºÊä³öÍ³Ò»´°¿ÚÆğµã£¨µ¥µ÷Ê±ÖÓÄÉÃë£©£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾ÒÑ¼¯Æë²¢È¡µÃÍ³Ò»Æğµã£»PERF_ERR ±íÊ¾³¬Ê±¡¢Ğ´Èë»ò
+ *         Ê±ÖÓÊ§°Ü¡£
+ * ±¸×¢£ºËùÓĞ½ø³ÌÒÔ O_APPEND ×·¼ÓÒ»ĞĞºóÂÖÑ¯ĞĞÊı£»¼¯ÆëºóÓÉµÚÒ»¸ö³É¹¦¶ÀÕ¼
+ *       ´´½¨ "<path>.start" µÄ½ø³ÌËã³öÍ³Ò»´°¿ÚÆğµãĞ´½øÈ¥£¬ÆäÓà½ø³Ì¶ÁÈ¡
+ *       Í¬Ò»ÊıÖµ¡£Ïà±È¹Ì¶¨ sleep£¬Õ¤À¸±£Ö¤ TX Ò»¶¨µÈµ½È«²¿ RX ×¢²áÍê³É£¬
+ *       ±ÜÃâ plx_shm_reserve ÔÚ active_subscribers==0 Ê±¾²Ä¬¶ªÆúÊ×¶Î°ü£¬
+ *       Í¬Ê±ÈÃËùÓĞ½ø³ÌµÄ¼ÆÊ±´°¿ÚÂäÔÚÍ¬Ò»Ê±¿Ì¡£
  */
 int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
                       uint32_t timeout_ms, uint64_t lead_ns, uint64_t *start_ns)
@@ -1373,6 +1378,8 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
     ssize_t read_size = 0;
     int fd = -1;
     int poll_fd = -1;
+    ssize_t wrote = 0;
+    int sleep_rv = 0;
     int result = PERF_OK;
     uint32_t lines = 0u;
     size_t scan = 0u;
@@ -1400,14 +1407,15 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
         result = PERF_ERR;
         goto out;
     }
-    if (write(fd, line, (size_t)written) != written) {
+    wrote = write(fd, line, (size_t)written);
+    if (wrote != written) {
         result = PERF_ERR;
         goto out;
     }
-    (void)close(fd);
+    (void)close(fd); /* ÆÁÕÏµÇ¼ÇĞ´ÈëÍê³É£¬ºóĞøÍ¨¹ı¶ÀÁ¢Ö»¶Á´ò¿ªÂÖÑ¯¡£ */
     fd = -1;
 
-    /* é˜¶æ®µä¸€ï¼šè½®è¯¢è¡Œæ•°ç›´åˆ°é›†é½ï¼›æ¯ 1 ms ä¸€æ¬¡ï¼Œé¿å…å¿™ç­‰å æ»¡ CPUã€‚ */
+    /* ½×¶ÎÒ»£ºÂÖÑ¯ĞĞÊıÖ±µ½¼¯Æë£»Ã¿ 1 ms Ò»´Î£¬±ÜÃâÃ¦µÈÕ¼Âú CPU¡£ */
     for (;;) {
         poll_fd = open(path, O_RDONLY | O_CLOEXEC);
         if (poll_fd < 0) {
@@ -1415,7 +1423,7 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
             goto out;
         }
         read_size = read(poll_fd, buffer, sizeof(buffer) - 1u);
-        (void)close(poll_fd);
+        (void)close(poll_fd); /* Ö»¶ÁÂÖÑ¯¾ä±ú¹Ø±ÕÊ§°Ü²»Ó°ÏìÒÑ¶Á×Ö½ÚÊıÅĞ¶Ï¡£ */
         poll_fd = -1;
         if (read_size < 0) {
             result = PERF_ERR;
@@ -1435,21 +1443,22 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
         }
         now_ns = perf_clock_now_ns();
         if ((now_ns == 0ull) || (now_ns >= deadline_ns)) {
-            (void)fprintf(stderr,
+            fprintf(stderr,
                           "perf: barrier timeout at %s (need %u entries, "
                           "have %u)\n",
                           path, (unsigned int)expected, (unsigned int)lines);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜åŒæ­¥ç»“æœ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍ¬²½½á¹û */
             result = PERF_ERR;
             goto out;
         }
-        if (perf_sleep_until_ns(now_ns + 1000000ull) != PERF_OK) {
+        sleep_rv = perf_sleep_until_ns(now_ns + 1000000ull);
+        if (sleep_rv != PERF_OK) {
             result = PERF_ERR;
             goto out;
         }
     }
 
-    /* é˜¶æ®µäºŒï¼šå…ˆåˆ°è€…ç‹¬å åˆ›å»ºæ´¾ç”Ÿæ–‡ä»¶å¹¶å†™å…¥ç»Ÿä¸€èµ·ç‚¹ã€‚ */
+    /* ½×¶Î¶ş£ºÏÈµ½Õß¶ÀÕ¼´´½¨ÅÉÉúÎÄ¼ş²¢Ğ´ÈëÍ³Ò»Æğµã¡£ */
     written = (ssize_t)snprintf(start_path, sizeof(start_path), "%s.start", path);
     if ((written <= 0) || ((size_t)written >= sizeof(start_path))) {
         result = PERF_ERR;
@@ -1470,21 +1479,22 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
             result = PERF_ERR;
             goto out;
         }
-        if (write(fd, start_text, (size_t)written) != written) {
+        wrote = write(fd, start_text, (size_t)written);
+        if (wrote != written) {
             result = PERF_ERR;
             goto out;
         }
-        (void)close(fd);
+        (void)close(fd); /* Í³Ò»ÆğµãÎÄ¼şÒÑĞ´Èë£¬¹Ø±Õ½á¹û²»¸Ä±ä leader Æğµã¡£ */
         fd = -1;
         *start_ns = proposed_ns;
     }
 
-    /* é˜¶æ®µä¸‰ï¼šé leader è½®è¯¢æ´¾ç”Ÿæ–‡ä»¶ï¼Œç›´åˆ°è¯»åˆ°åˆæ³•èµ·ç‚¹ã€‚ */
+    /* ½×¶ÎÈı£º·Ç leader ÂÖÑ¯ÅÉÉúÎÄ¼ş£¬Ö±µ½¶Áµ½ºÏ·¨Æğµã¡£ */
     while ((leader == false) && (*start_ns == 0ull)) {
         poll_fd = open(start_path, O_RDONLY | O_CLOEXEC);
         if (poll_fd >= 0) {
             read_size = read(poll_fd, start_text, sizeof(start_text) - 1u);
-            (void)close(poll_fd);
+            (void)close(poll_fd); /* Ö»¶ÁÂÖÑ¯¾ä±ú¹Ø±ÕÊ§°Ü²»Ó°ÏìÒÑ¶ÁÄÚÈİ¡£ */
             poll_fd = -1;
             if (read_size > 0) {
                 start_text[read_size] = '\0';
@@ -1497,14 +1507,15 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
         }
         now_ns = perf_clock_now_ns();
         if ((now_ns == 0ull) || (now_ns >= deadline_ns)) {
-            (void)fprintf(stderr,
+            fprintf(stderr,
                           "perf: barrier start timestamp timeout at %s\n",
                           start_path);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜åŒæ­¥ç»“æœ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍ¬²½½á¹û */
             result = PERF_ERR;
             goto out;
         }
-        if (perf_sleep_until_ns(now_ns + 1000000ull) != PERF_OK) {
+        sleep_rv = perf_sleep_until_ns(now_ns + 1000000ull);
+        if (sleep_rv != PERF_OK) {
             result = PERF_ERR;
             goto out;
         }
@@ -1512,10 +1523,10 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
 
 out:
     if (fd >= 0) {
-        (void)close(fd);
+        (void)close(fd); /* ÇåÀíÂ·¾¶²»¸²¸ÇÖ÷Á÷³Ì·µ»ØÂë¡£ */
     }
     if (poll_fd >= 0) {
-        (void)close(poll_fd);
+        (void)close(poll_fd); /* ÇåÀíÂ·¾¶²»¸²¸ÇÖ÷Á÷³Ì·µ»ØÂë¡£ */
     }
     return result;
 }

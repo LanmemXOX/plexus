@@ -7,6 +7,7 @@ insert_final_newline = true
 trim_trailing_whitespace = true
 
 [*.{c,h}]
+charset = gb2312
 indent_style = space
 indent_size = 4
 

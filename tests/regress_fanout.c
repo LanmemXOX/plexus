@@ -1,11 +1,14 @@
 /*
- * æ–‡ä»¶ï¼šregress_fanout.c
- * åˆ›å»ºæ—¥æœŸï¼š2026-12-22
- * åŠŸèƒ½ï¼šçœŸå®è¿›ç¨‹æ‰‡å‡ºéªŒæ”¶ï¼šN ä¸ªç‹¬ç«‹è®¢é˜…è¿›ç¨‹åœ¨åŒä¸€ topic ä¸ŠåŒæ­¥å°±ç»ªï¼Œ
- *       å‘å¸ƒè€…å‘å¸ƒæœ€ç»ˆåºå·åï¼Œæ¯ä¸ªè¿›ç¨‹å¿…é¡»å®é™…æ”¶åˆ°å¹¶é€šè¿‡å®Œæ•´æ€§æ ¡éªŒã€‚
- * ç”¨æ³•ï¼šregress_fanout sub <topic> <id> <expect_final> <timeout_ms>
+ * ÎÄ¼ş£ºregress_fanout.c
+ * ´´½¨ÈÕÆÚ£º2026-12-22
+ * ¹¦ÄÜ£ºÕæÊµ½ø³ÌÉÈ³öÑéÊÕ£ºN ¸ö¶ÀÁ¢¶©ÔÄ½ø³ÌÔÚÍ¬Ò» topic ÉÏÍ¬²½¾ÍĞ÷£¬
+ *       ·¢²¼Õß·¢²¼×îÖÕĞòºÅºó£¬Ã¿¸ö½ø³Ì±ØĞëÊµ¼ÊÊÕµ½²¢Í¨¹ıÍêÕûĞÔĞ£Ñé¡£
+ * ÓÃ·¨£ºregress_fanout sub <topic> <id> <expect_final> <timeout_ms>
  *       regress_fanout pub <topic> <rate> <duration_ms>
- * é€€å‡ºç ï¼šè®¢é˜…è€… 0=æ”¶åˆ°æœ€ç»ˆå€¼ä¸”å®Œæ•´ï¼Œ2=è¶…æ—¶æˆ–æ ¡éªŒå¤±è´¥ï¼Œ3=åˆå§‹åŒ–å¤±è´¥ã€‚
+ * ÍË³öÂë£º¶©ÔÄÕß 0=ÊÕµ½×îÖÕÖµÇÒÍêÕû£¬2=³¬Ê±»òĞ£ÑéÊ§°Ü£¬3=³õÊ¼»¯Ê§°Ü¡£
+ * ÀúÊ·:
+ *   2026-12-22 ĞÂÔö¶à½ø³ÌÉÈ³öÑéÊÕ»Ø¹é¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»½á¹¹Ìå±êÇ©¡¢±äÁ¿ÉùÃ÷¡¢ÍË³öÂëºêÓëº¯Êı×¢ÊÍ¡£
  */
 #define _GNU_SOURCE
 #include <plexus/plexus.h>
@@ -20,8 +23,12 @@
 #define TOPIC_SIZE 4194304u
 #define PAYLOAD_MAGIC 0x504C4631u
 #define FLAG_FINAL 1u
+#define FANOUT_EXIT_OK 0
+#define FANOUT_EXIT_FAIL 2
+#define FANOUT_EXIT_INIT 3
+#define FANOUT_EXIT_IO 4
 
-typedef struct {
+typedef struct sub_state_s {
     uint64_t delivered;
     uint64_t last_seq;
     uint64_t integrity_errors;
@@ -78,7 +85,7 @@ static int verify_payload(const uint8_t *buf, size_t size, uint64_t *seq,
     size_t i = 0;
 
     if (size < 32u) {
-        return 0;
+        return FANOUT_EXIT_OK;
     }
     memcpy(&magic, buf + 0, 4);
     memcpy(flags, buf + 4, 4);
@@ -87,11 +94,11 @@ static int verify_payload(const uint8_t *buf, size_t size, uint64_t *seq,
     memcpy(&len, buf + 24, 4);
     memcpy(&crc, buf + 28, 4);
     if (magic != PAYLOAD_MAGIC || len != (uint32_t)size) {
-        return 0;
+        return FANOUT_EXIT_OK;
     }
     for (i = 32u; i < size; i++) {
         if (buf[i] != (uint8_t)((*seq + i * 17u) & 0xFFu)) {
-            return 0;
+            return FANOUT_EXIT_OK;
         }
     }
     return crc == crc32_of(buf + 32u, size - 32u);
@@ -124,29 +131,29 @@ static int run_sub(const char *topic, int id, int expect_final, int timeout_ms)
     plx_ctx_t *plx = NULL;
     rx_state_t st;
     uint64_t deadline = 0;
-    int rc = 2;
+    int rv = 0;
+    int rc = FANOUT_EXIT_FAIL;
 
     memset(&st, 0, sizeof(st));
     plx = plx_open(NULL);
     if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
         printf("SUB_FAIL id=%d err=init\n", id);
-        return 3;
+        return FANOUT_EXIT_INIT;
     }
     if (plx_subscribe(plx, topic, on_msg, &st) <= 0) {
         printf("SUB_FAIL id=%d err=subscribe\n", id);
         plx_close(plx);
-        return 3;
+        return FANOUT_EXIT_INIT;
     }
     printf("READY id=%d\n", id);
     fflush(stdout);
     deadline = now_ns() + (uint64_t)timeout_ms * 1000000ull;
     while (now_ns() < deadline) {
-        int rv = plx_poll(plx, 200);
-
+        rv = plx_poll(plx, 200);
         if (rv < 0) {
             printf("SUB_ERROR id=%d rv=%d\n", id, rv);
             plx_close(plx);
-            return 4;
+            return FANOUT_EXIT_IO;
         }
         if (expect_final && st.final_seen) {
             break;
@@ -175,12 +182,17 @@ static int run_pub(const char *topic, long rate, int duration_ms)
     uint8_t buf[256];
     uint64_t start = 0, next = 0, seq = 0;
     long interval_ns = rate > 0 ? 1000000000L / rate : 0L;
+    uint64_t now = 0;
+    uint64_t wait = 0;
+    struct timespec ts;
     int rc = 1;
+
+    memset(&ts, 0, sizeof(ts));
 
     plx = plx_open(NULL);
     if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
         fprintf(stderr, "pub open/topic_init failed\n");
-        return 2;
+        return FANOUT_EXIT_FAIL;
     }
     start = now_ns();
     next = start;
@@ -190,15 +202,12 @@ static int run_pub(const char *topic, long rate, int duration_ms)
         if (plx_pub(plx, topic, buf, sizeof(buf)) != PLX_OK) {
             fprintf(stderr, "pub failed seq=%" PRIu64 "\n", seq);
             plx_close(plx);
-            return 2;
+            return FANOUT_EXIT_FAIL;
         }
         if (interval_ns > 0) {
             next += (uint64_t)interval_ns;
             for (;;) {
-                uint64_t now = now_ns();
-                uint64_t wait = 0;
-                struct timespec ts;
-
+                now = now_ns();
                 if (now >= next) {
                     break;
                 }
@@ -214,7 +223,7 @@ static int run_pub(const char *topic, long rate, int duration_ms)
     if (plx_pub(plx, topic, buf, sizeof(buf)) != PLX_OK) {
         fprintf(stderr, "final pub failed\n");
         plx_close(plx);
-        return 2;
+        return FANOUT_EXIT_FAIL;
     }
     printf("PUB publishes=%" PRIu64 " final_seq=%" PRIu64 "\n", seq, seq);
     fflush(stdout);
@@ -223,27 +232,33 @@ static int run_pub(const char *topic, long rate, int duration_ms)
     return rc;
 }
 
+/*
+ * ¹¦ÄÜ£º¶à½ø³ÌÉÈ³öÑéÊÕ»Ø¹éÈë¿Ú£¬°´½ÇÉ«Æô¶¯¶©ÔÄ¶Ë»ò·¢²¼¶Ë¡£
+ * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı¡£
+ * Èë²Î argv£ºÃüÁîĞĞ²ÎÊıÊı×é£¬argv[1] Îª sub »ò pub¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾Í¨¹ı£»·Ç 0 ±íÊ¾Ê§°Ü»ò²ÎÊı´íÎó¡£
+ */
 int main(int argc, char **argv)
 {
     if (argc < 3) {
         fprintf(stderr, "usage: %s sub|pub ...\n", argv[0]);
-        return 2;
+        return FANOUT_EXIT_FAIL;
     }
     if (strcmp(argv[1], "sub") == 0) {
         if (argc < 6) {
             fprintf(stderr, "usage: %s sub <topic> <id> <expect_final> <timeout_ms>\n",
                     argv[0]);
-            return 2;
+            return FANOUT_EXIT_FAIL;
         }
         return run_sub(argv[2], atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
     }
     if (strcmp(argv[1], "pub") == 0) {
         if (argc < 5) {
             fprintf(stderr, "usage: %s pub <topic> <rate> <duration_ms>\n", argv[0]);
-            return 2;
+            return FANOUT_EXIT_FAIL;
         }
         return run_pub(argv[2], strtol(argv[3], NULL, 10), atoi(argv[4]));
     }
     fprintf(stderr, "unknown role %s\n", argv[1]);
-    return 2;
+    return FANOUT_EXIT_FAIL;
 }

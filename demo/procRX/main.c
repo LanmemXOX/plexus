@@ -1,10 +1,11 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-09
- * åŠŸèƒ½: è®¢é˜…ç«¯ demoï¼Œåœ¨å•ä¸ªä¸Šä¸‹æ–‡ä¸­è®¢é˜…ä¸¤ä¸ª topic å¹¶æ ¡éªŒ payloadã€‚
- * å†å²:
- *   2026-11-10 æŒ‰ doc/coding-standards.md ç»Ÿä¸€ç±»å‹æ ‡ç­¾ã€å•ä¸€å‡ºå£å’Œè¿”å›å€¼æ£€æŸ¥ã€‚
- *   2026-11-26 å¸ƒå°”åˆ¤æ–­æ”¹ä¸ºç›´æ¥å†™æ³•ï¼Œé€€å‡ºæ¡ä»¶æ›´æ˜“è¯»ã€‚
- *   2026-12-03 æ”¹ä¸ºå•ä¸Šä¸‹æ–‡å¤šè®¢é˜…ï¼ŒåŒæ—¶æ ¡éªŒ demo.basic å’Œ demo.secondã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-09
+ * ¹¦ÄÜ: ¶©ÔÄ¶Ë demo£¬ÔÚµ¥¸öÉÏÏÂÎÄÖĞ¶©ÔÄÁ½¸ö topic ²¢Ğ£Ñé payload¡£
+ * ÀúÊ·:
+ *   2026-11-10 °´ doc/coding-standards.md Í³Ò»ÀàĞÍ±êÇ©¡¢µ¥Ò»³ö¿ÚºÍ·µ»ØÖµ¼ì²é¡£
+ *   2026-11-26 ²¼¶ûÅĞ¶Ï¸ÄÎªÖ±½ÓĞ´·¨£¬ÍË³öÌõ¼ş¸üÒ×¶Á¡£
+ *   2026-12-03 ¸ÄÎªµ¥ÉÏÏÂÎÄ¶à¶©ÔÄ£¬Í¬Ê±Ğ£Ñé demo.basic ºÍ demo.second¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md ÇåÀí¶àÓà (void)¡¢¹ıÊ±×¢ÊÍ²¢Í³Ò»±àÂë¡£
  */
 
 #include <plexus/plexus.h>
@@ -27,7 +28,7 @@ struct demo_expect_s {
     bool valid;
 };
 
-/* æœ¬å‡½æ•°ç”± plx_poll åŒæ­¥è§¦å‘ï¼Œä¸æ˜¯ç‹¬ç«‹çš„æ¥æ”¶çº¿ç¨‹ï¼Œä¹Ÿæ²¡æœ‰ plx_receiveã€‚ */
+/* ±¾º¯ÊıÓÉ plx_poll Í¬²½´¥·¢£¬²»ÊÇ¶ÀÁ¢µÄ½ÓÊÕÏß³Ì£¬Ò²Ã»ÓĞ plx_receive¡£ */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
     struct demo_expect_s *expect = NULL;
@@ -46,7 +47,7 @@ static void demo_handle_message(plx_msg_t *message, void *user_data)
         goto out;
     }
 
-    /* æ ¡éªŒå®Œæ•´ topicã€é•¿åº¦å’ŒåŸå§‹å­—èŠ‚ï¼Œé˜²æ­¢åªéªŒè¯â€œæœ‰äº‹ä»¶â€è€ŒæœªéªŒè¯å†…å®¹ã€‚ */
+    /* Ğ£ÑéÍêÕû topic¡¢³¤¶ÈºÍÔ­Ê¼×Ö½Ú£¬·ÀÖ¹Ö»ÑéÖ¤¡°ÓĞÊÂ¼ş¡±¶øÎ´ÑéÖ¤ÄÚÈİ¡£ */
     topic_cmp = strcmp(message->topic, expect->topic);
     if (topic_cmp == 0) {
         topic_ok = true;
@@ -67,18 +68,18 @@ static void demo_handle_message(plx_msg_t *message, void *user_data)
         expect->valid = false;
     }
     expect->done = true;
-    (void)printf("procRX: topic=%s, received=%zu bytes, valid=%s\n",
+    printf("procRX: topic=%s, received=%zu bytes, valid=%s\n",
                  message->topic, message->len, expect->valid ? "yes" : "no");
-    /* è¾“å‡ºå¤±è´¥ä¸å½±å“æ¶ˆæ¯æ ¡éªŒç»“æœ */
+    /* Êä³öÊ§°Ü²»Ó°ÏìÏûÏ¢Ğ£Ñé½á¹û */
 out:
     return;
 }
 
 /*
- * åŠŸèƒ½ï¼šè®¢é˜…ç«¯ demo å…¥å£ï¼Œåœ¨å•ä¸ªä¸Šä¸‹æ–‡ä¸­è®¢é˜…ä¸¤ä¸ª topic å¹¶ç­‰å¾…æ ¡éªŒã€‚
- * å…¥å‚ï¼šæ— ã€‚
- * è¿”å›å€¼ï¼š0 è¡¨ç¤ºä¸¤ä¸ª topic éƒ½æ”¶åˆ°å¹¶æ ¡éªŒé€šè¿‡ï¼›1 è¡¨ç¤ºè¶…æ—¶ã€é”™è¯¯æˆ–æ ¡éªŒå¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šå›è°ƒåœ¨ plx_poll çš„è°ƒç”¨çº¿ç¨‹å†…åŒæ­¥æ‰§è¡Œã€‚
+ * ¹¦ÄÜ£º¶©ÔÄ¶Ë demo Èë¿Ú£¬ÔÚµ¥¸öÉÏÏÂÎÄÖĞ¶©ÔÄÁ½¸ö topic ²¢µÈ´ıĞ£Ñé¡£
+ * Èë²Î£ºÎŞ¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾Á½¸ö topic ¶¼ÊÕµ½²¢Ğ£ÑéÍ¨¹ı£»1 ±íÊ¾³¬Ê±¡¢´íÎó»òĞ£ÑéÊ§°Ü¡£
+ * ±¸×¢£º»Øµ÷ÔÚ plx_poll µÄµ÷ÓÃÏß³ÌÄÚÍ¬²½Ö´ĞĞ¡£
  */
 int main(void)
 {
@@ -95,8 +96,8 @@ int main(void)
     int unsubscribe_status = 0;
     int result = 0;
 
-    (void)memset(expects, 0, sizeof(expects)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(subscriptions, 0, sizeof(subscriptions)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(expects, 0, sizeof(expects));
+    memset(subscriptions, 0, sizeof(subscriptions));
     expects[0].topic = DEMO_TOPIC_BASIC;
     expects[0].payload = basic_payload;
     expects[0].payload_len = sizeof(basic_payload);
@@ -106,15 +107,15 @@ int main(void)
     expects[1].payload_len = sizeof(second_payload);
     expects[1].valid = true;
 
-    /* è¡Œç¼“å†²è®© run_demo.sh èƒ½åœ¨è¿›ç¨‹ç»§ç»­ç­‰å¾…æ—¶è§‚å¯Ÿåˆ°è®¢é˜…å·²å°±ç»ªã€‚ */
-    (void)setvbuf(stdout, NULL, _IOLBF, 0);
-    /* è¡Œç¼“å†²è®¾ç½®å¤±è´¥ä¸é˜»æ–­æ¼”ç¤º */
+    /* ĞĞ»º³åÈÃ run_demo.sh ÄÜÔÚ½ø³Ì¼ÌĞøµÈ´ıÊ±¹Û²ìµ½¶©ÔÄÒÑ¾ÍĞ÷¡£ */
+    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* ĞĞ»º³åÊ§°Ü²»Ó°ÏìÊÕ°üÂß¼­¡£ */
+    /* ĞĞ»º³åÉèÖÃÊ§°Ü²»×è¶ÏÑİÊ¾ */
 
-    /* RX åŒæ ·åªåˆ›å»º lib ä¸Šä¸‹æ–‡ï¼Œä¸å¯åŠ¨ daemonï¼Œä¹Ÿä¸å‘é€æ³¨å†ŒæŠ¥æ–‡ã€‚ */
+    /* RX Í¬ÑùÖ»´´½¨ lib ÉÏÏÂÎÄ£¬²»Æô¶¯ daemon£¬Ò²²»·¢ËÍ×¢²á±¨ÎÄ¡£ */
     plx = plx_open(NULL);
     if (plx == NULL) {
-        (void)fprintf(stderr, "procRX: plx_open failed\n");
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        fprintf(stderr, "procRX: plx_open failed\n");
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         result = 1;
         goto out;
     }
@@ -122,9 +123,9 @@ int main(void)
     for (index = 0u; index < DEMO_SUBSCRIPTION_COUNT; index++) {
         init_status = plx_topic_init(plx, expects[index].topic, DEMO_TOPIC_SIZE);
         if (init_status != PLX_OK) {
-            (void)fprintf(stderr, "procRX: plx_topic_init failed for %s: %d\n",
+            fprintf(stderr, "procRX: plx_topic_init failed for %s: %d\n",
                           expects[index].topic, init_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             result = 1;
             goto out;
         }
@@ -135,44 +136,44 @@ int main(void)
                                              demo_handle_message,
                                              &expects[index]);
         if (subscriptions[index] < 0) {
-            (void)fprintf(stderr, "procRX: plx_subscribe failed for %s: %d\n",
+            fprintf(stderr, "procRX: plx_subscribe failed for %s: %d\n",
                           expects[index].topic, subscriptions[index]);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             result = 1;
             goto out;
         }
         ready++;
     }
-    (void)printf("procRX: subscribed to %s, %s\n",
+    printf("procRX: subscribed to %s, %s\n",
                  DEMO_TOPIC_BASIC, DEMO_TOPIC_SECOND);
-    /* è¾“å‡ºå¤±è´¥ä¸å½±å“è®¢é˜…çŠ¶æ€ */
+    /* Êä³öÊ§°Ü²»Ó°Ïì¶©ÔÄ×´Ì¬ */
 
-    /* futex ç­‰å¾…åœ¨ lib å†…å®Œæˆï¼›å›è°ƒç”±å½“å‰çº¿ç¨‹åœ¨ plx_poll ä¸­æ‰§è¡Œã€‚ */
+    /* futex µÈ´ıÔÚ lib ÄÚÍê³É£»»Øµ÷ÓÉµ±Ç°Ïß³ÌÔÚ plx_poll ÖĞÖ´ĞĞ¡£ */
     while ((expects[0].done == false) || (expects[1].done == false)) {
         poll_status = plx_poll(plx, 3000);
         if (poll_status < 0) {
-            (void)fprintf(stderr, "procRX: plx_poll failed: %d\n", poll_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "procRX: plx_poll failed: %d\n", poll_status);
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             break;
         }
         if (poll_status == 0) {
-            (void)fprintf(stderr, "procRX: receive timeout\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "procRX: receive timeout\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             break;
         }
     }
 
 out:
-    /* æ­£å¸¸æˆ–å¼‚å¸¸é€€å‡ºéƒ½å–æ¶ˆè®¢é˜…ï¼Œç§»é™¤æœ¬æœºè®¢é˜…æ§½ï¼Œç„¶åé‡Šæ”¾ä¸Šä¸‹æ–‡ã€‚ */
+    /* Õı³£»òÒì³£ÍË³ö¶¼È¡Ïû¶©ÔÄ£¬ÊÍ·Å±¾µØ¶©ÔÄ°ó¶¨£¬È»ºóÊÍ·ÅÉÏÏÂÎÄ¡£ */
     if (plx != NULL) {
         for (index = 0u; index < ready; index++) {
             unsubscribe_status = plx_unsubscribe(plx, subscriptions[index]);
             if (unsubscribe_status != PLX_OK) {
-                (void)fprintf(stderr, "procRX: plx_unsubscribe failed: %d\n",
+                fprintf(stderr, "procRX: plx_unsubscribe failed: %d\n",
                               unsubscribe_status);
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
                 failed = true;
             }
         }

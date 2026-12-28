@@ -1,10 +1,13 @@
 /*
- * æ–‡ä»¶ï¼šregress_waiters.c
- * åˆ›å»ºæ—¥æœŸï¼š2026-12-22
- * åŠŸèƒ½ï¼šç­‰å¾…ä½å›¾å›å½’ï¼ˆæ–­è¿æ¸…ä½ã€æ··åˆå­˜æ´»/æ­»äº¡ã€è¿æ¥ ID å¤ç”¨ä¸æ¼å”¤é†’ã€æ®‹ç•™å½’é›¶ï¼‰ã€‚
- * è¯´æ˜ï¼šå‘å¸ƒè€…è¿æ¥å§‹ç»ˆå­˜æ´»ï¼Œç”¨æ¥è¯æ˜æ®‹ç•™ä¸ä¼šå› ä¸ºå­˜æ´»è¿æ¥è€Œè¢«æ©ç›–ã€‚
- * ç”¨æ³•ï¼šregress_waiters <topic> <subscribers>
- * é€€å‡ºç ï¼š0 é€šè¿‡ï¼Œ1 å¤±è´¥ï¼Œ2 ç”¨æ³•é”™è¯¯ã€‚
+ * ÎÄ¼ş£ºregress_waiters.c
+ * ´´½¨ÈÕÆÚ£º2026-12-22
+ * ¹¦ÄÜ£ºµÈ´ıÎ»Í¼»Ø¹é£¨¶ÏÁ¬ÇåÎ»¡¢»ìºÏ´æ»î/ËÀÍö¡¢Á¬½Ó ID ¸´ÓÃ²»Â©»½ĞÑ¡¢²ĞÁô¹éÁã£©¡£
+ * ËµÃ÷£º·¢²¼ÕßÁ¬½ÓÊ¼ÖÕ´æ»î£¬ÓÃÀ´Ö¤Ã÷²ĞÁô²»»áÒòÎª´æ»îÁ¬½Ó¶ø±»ÑÚ¸Ç¡£
+ * ÓÃ·¨£ºregress_waiters <topic> <subscribers>
+ * ÍË³öÂë£º0 Í¨¹ı£¬1 Ê§°Ü£¬2 ÓÃ·¨´íÎó¡£
+ * ÀúÊ·:
+ *   2026-12-22 ĞÂÔöµÈ´ıÎ»Í¼»Ø¹é²âÊÔ¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»½á¹¹Ìå±êÇ©¡¢¾²Ì¬È«¾Ö s_ Ç°×º¡¢ÉùÃ÷Î»ÖÃÓë×¢ÊÍ¡£
  */
 #define _GNU_SOURCE
 #include <plexus/plexus.h>
@@ -37,7 +40,7 @@ static int fail(const char *what)
     return 1;
 }
 
-typedef struct {
+typedef struct rx_state_s {
     int got_final;
     int integrity_ok;
 } rx_state_t;
@@ -81,7 +84,7 @@ static void child_subscriber_main(const char *topic, int id, int timeout_ms)
     printf("READY id=%d\n", id);
     fflush(stdout);
     while (waited < timeout_ms && !st.got_final) {
-        (void)plx_poll(plx, 100);
+        (void)plx_poll(plx, 100); /* ×Ó½ø³Ì½öÓÃÓÚ±£³ÖµÈ´ıÎ»£¬µ¥ÂÖ³¬Ê±»ò»½ĞÑ¾ù¿É¼ÌĞøÑ­»·¡£ */
         waited += 100;
     }
     printf("SUB id=%d final=%d integrity=%d\n", id, st.got_final,
@@ -116,7 +119,7 @@ static int wait_waiters(plx_ctx_t *plx, const char *topic, uint32_t expect,
         sleep_ms(20);
         waited += 20;
     }
-    (void)read_waiters(plx, topic, &waiters);
+    (void)read_waiters(plx, topic, &waiters); /* ¾¡Á¦¶ÁÈ¡Õï¶ÏÖµ£¬ºóĞø¶ÏÑÔÓÉ wait_waiters ¸ºÔğ¡£ */
     fprintf(stderr, "waiters=%u expect=%u\n", waiters, expect);
     return 0;
 }
@@ -131,16 +134,16 @@ static int spawn_subscriber(const char *topic, int id, int timeout_ms)
     return (int)pid;
 }
 
-/* ---- é˜¶æ®µäºŒå¤å®¡è¡¥å……ç”¨ä¾‹ï¼šåŒ topic ä½å›¾ã€å›è°ƒé‡å…¥ã€å¹¶å‘ poll ---- */
+/* ---- ½×¶Î¶ş¸´Éó²¹³äÓÃÀı£ºË« topic Î»Í¼¡¢»Øµ÷ÖØÈë¡¢²¢·¢ poll ---- */
 
-static plx_ctx_t *g_reentry_ctx = NULL;
-static int g_reentry_rv = 99;
+static plx_ctx_t *s_reentry_ctx = NULL;
+static int s_reentry_rv = 99;
 
 static void on_msg_reentry(plx_msg_t *msg, void *user_data)
 {
-    (void)msg;
-    (void)user_data;
-    g_reentry_rv = plx_poll(g_reentry_ctx, 0);
+    (void)msg; /* »Øµ÷Ç©ÃûÒªÇó²ÎÊı£¬±¾ÓÃÀı½öÑéÖ¤ÖØÈëĞĞÎª¡£ */
+    (void)user_data; /* »Øµ÷Ç©ÃûÒªÇó²ÎÊı£¬±¾ÓÃÀı²»Ê¹ÓÃÓÃ»§Êı¾İ¡£ */
+    s_reentry_rv = plx_poll(s_reentry_ctx, 0);
 }
 
 static void publish_final(plx_ctx_t *plx, const char *topic)
@@ -155,10 +158,10 @@ static void publish_final(plx_ctx_t *plx, const char *topic)
     for (i = 8u; i < sizeof(payload); i++) {
         payload[i] = (uint8_t)((tag + i) & 0xFFu);
     }
-    (void)plx_pub(plx, topic, payload, sizeof(payload));
+    (void)plx_pub(plx, topic, payload, sizeof(payload)); /* ½ö×÷¾¡Á¦»½ĞÑ£¬³É¹¦Óë·ñÓÉÍâ²ãÂÖÑ¯ÅĞ¶¨¡£ */
 }
 
-/* åŒ topicï¼šä¸¤ä¸ªå»é‡ ring å¿…é¡»å„è‡ªç½®ä½ï¼Œä»…å‘å¸ƒéé¦–ä¸ª topic ä¹Ÿè¦ç«‹å³å”¤é†’ï¼Œå…¨éƒ¨å½’é›¶ã€‚ */
+/* Ë« topic£ºÁ½¸öÈ¥ÖØ ring ±ØĞë¸÷×ÔÖÃÎ»£¬½ö·¢²¼·ÇÊ×¸ö topic Ò²ÒªÁ¢¼´»½ĞÑ£¬È«²¿¹éÁã¡£ */
 static int case_dual(const char *topic)
 {
     char second[PLX_MAX_TOPIC + 8u];
@@ -166,9 +169,15 @@ static int case_dual(const char *topic)
     rx_state_t st;
     pid_t child = 0;
     int status = 0;
+    plx_ctx_t *pub = NULL;
+    plx_topic_stats_t stats_a;
+    plx_topic_stats_t stats_b;
+    plx_topic_stats_t sa;
+    plx_topic_stats_t sb;
+    int st_child = 0;
 
     memset(&st, 0, sizeof(st));
-    (void)snprintf(second, sizeof(second), "%s.b", topic);
+    snprintf(second, sizeof(second), "%s.b", topic);
     plx = plx_open(NULL);
     if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
         plx_topic_init(plx, second, TOPIC_SIZE) != PLX_OK) {
@@ -178,11 +187,13 @@ static int case_dual(const char *topic)
         plx_subscribe(plx, second, on_msg, &st) <= 0) {
         return fail("subscribe two topics");
     }
+    memset(&stats_a, 0, sizeof(stats_a));
+    memset(&stats_b, 0, sizeof(stats_b));
+    memset(&sa, 0, sizeof(sa));
+    memset(&sb, 0, sizeof(sb));
     child = fork();
     if (child == 0) {
-        plx_ctx_t *pub = plx_open(NULL);
-        plx_topic_stats_t stats_a, stats_b;
-
+        pub = plx_open(NULL);
         if (pub == NULL || plx_topic_init(pub, topic, TOPIC_SIZE) != PLX_OK ||
             plx_topic_init(pub, second, TOPIC_SIZE) != PLX_OK) {
             _exit(3);
@@ -202,14 +213,11 @@ static int case_dual(const char *topic)
         _exit(0);
     }
     if (plx_poll(plx, 5000) != 1 || !st.got_final) {
-        plx_topic_stats_t sa, sb;
-        int st_child = 0;
-
         sa.size = sizeof(sa);
         sb.size = sizeof(sb);
-        (void)plx_topic_stats(plx, topic, &sa);
-        (void)plx_topic_stats(plx, second, &sb);
-        (void)waitpid(child, &st_child, WNOHANG);
+        (void)plx_topic_stats(plx, topic, &sa); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+        (void)plx_topic_stats(plx, second, &sb); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+        (void)waitpid(child, &st_child, WNOHANG); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯×Ó½ø³Ì×´Ì¬¡£ */
         fprintf(stderr, "diag: final=%d waiters_a=%u waiters_b=%u child=%d "
                 "pub_a=%llu pub_b=%llu\n", st.got_final, sa.waiters, sb.waiters,
                 st_child, (unsigned long long)sa.publishes,
@@ -230,7 +238,7 @@ static int case_dual(const char *topic)
     return 0;
 }
 
-/* å›è°ƒå†…é‡å…¥ poll å¿…é¡»è¢«æ‹’ç»ã€‚ */
+/* »Øµ÷ÄÚÖØÈë poll ±ØĞë±»¾Ü¾ø¡£ */
 static int case_reentry(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -240,8 +248,8 @@ static int case_reentry(const char *topic)
     if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
         return fail("open/topic_init");
     }
-    g_reentry_ctx = plx;
-    g_reentry_rv = 99;
+    s_reentry_ctx = plx;
+    s_reentry_rv = 99;
     if (plx_subscribe(plx, topic, on_msg_reentry, NULL) <= 0) {
         return fail("subscribe");
     }
@@ -250,16 +258,16 @@ static int case_reentry(const char *topic)
     if (rv != 1) {
         return fail("outer poll must deliver");
     }
-    if (g_reentry_rv != PLX_ERR_BUSY) {
-        fprintf(stderr, "inner rv=%d\n", g_reentry_rv);
+    if (s_reentry_rv != PLX_ERR_BUSY) {
+        fprintf(stderr, "inner rv=%d\n", s_reentry_rv);
         return fail("re-entrant poll must be rejected");
     }
-    printf("reentry ok: inner_rv=%d\n", g_reentry_rv);
+    printf("reentry ok: inner_rv=%d\n", s_reentry_rv);
     plx_close(plx);
     return 0;
 }
 
-typedef struct {
+typedef struct thread_arg_s {
     plx_ctx_t *plx;
     const char *topic;
     int rv;
@@ -275,7 +283,7 @@ static void *poll_thread(void *arg)
     return NULL;
 }
 
-/* å¹¶å‘ poll å¿…é¡»è¢«æ‹’ç»ï¼Œä¸”ä¸èƒ½æ’¤é”€å¦ä¸€ä¸ªç­‰å¾…è€…çš„å”¤é†’ã€‚ */
+/* ²¢·¢ poll ±ØĞë±»¾Ü¾ø£¬ÇÒ²»ÄÜ³·ÏúÁíÒ»¸öµÈ´ıÕßµÄ»½ĞÑ¡£ */
 static int case_concurrent(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -300,11 +308,11 @@ static int case_concurrent(const char *topic)
     rv = plx_poll(plx, 0);
     if (rv != PLX_ERR_BUSY) {
         fprintf(stderr, "concurrent rv=%d\n", rv);
-        (void)pthread_join(thread, NULL);
+        (void)pthread_join(thread, NULL); /* Ïß³ÌÊÕÎ²²»¸Ä±äÒÑ»ñµÃµÄ²âÊÔ½á¹û¡£ */
         return fail("concurrent poll must be rejected");
     }
     publish_final(plx, topic);
-    (void)pthread_join(thread, NULL);
+    (void)pthread_join(thread, NULL); /* Ïß³ÌÊÕÎ²²»¸Ä±äÒÑ»ñµÃµÄ²âÊÔ½á¹û¡£ */
     if (ta.rv != 1 || !st.got_final) {
         fprintf(stderr, "thread rv=%d final=%d\n", ta.rv, st.got_final);
         return fail("blocked poll must still be woken by publish");
@@ -345,8 +353,8 @@ static int case_main(const char *topic, int total)
         return fail("all subscribers must register as waiters");
     }
     for (index = 0; index < killed; index++) {
-        (void)kill((pid_t)pids[index], SIGKILL);
-        (void)waitpid((pid_t)pids[index], &status, 0);
+        (void)kill((pid_t)pids[index], SIGKILL); /* ÇåÀí²âÊÔ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÅĞ¶¨¡£ */
+        (void)waitpid((pid_t)pids[index], &status, 0); /* »ØÊÕ²âÊÔ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÅĞ¶¨¡£ */
     }
     if (!wait_waiters(plx, topic, (uint32_t)(total - killed), 5000)) {
         return fail("killed subscribers must release their waiter bits");
@@ -389,6 +397,12 @@ static int case_main(const char *topic, int total)
     return rc;
 }
 
+/*
+ * ¹¦ÄÜ£ºµÈ´ıÎ»Í¼»Ø¹é²âÊÔÈë¿Ú¡£
+ * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı¡£
+ * Èë²Î argv£ºÃüÁîĞĞ²ÎÊıÊı×é£¬°üº¬ topic Óë¶©ÔÄÕßÊıÁ¿¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾Í¨¹ı£»1 ±íÊ¾¶ÏÑÔÊ§°Ü£»2 ±íÊ¾ÓÃ·¨´íÎó¡£
+ */
 int main(int argc, char **argv)
 {
     const char *case_name = "waiters";

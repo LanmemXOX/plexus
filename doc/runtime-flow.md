@@ -1,7 +1,7 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.3.0（协议 v12）
+适用基线：v0.3.1（协议 v13）
 说明：本文描述当前实现；v0.2.0 的目标变化在文末单列。
 
 ## 1. 总览
@@ -47,7 +47,7 @@ plx_topic_init(topic, max_size)
   ├── 查本地 topic 缓存
   │     └── 已存在：检查 max_size，直接返回
   ├── 未存在：
-  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v12.sock)
+  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v13.sock)
   │     ├── send(INIT_TOPIC, topic, max_size)（复用 control_fd）
   │     ├── recv(offset, region_size, capacity)
   │     ├── shm_open(global arena)
@@ -71,29 +71,25 @@ plx_close
 plx_subscribe(topic)
   ├── 查找已 init 的 topic（未 init -> PLX_ERR_NOTFOUND）
   ├── 分配本地绑定 { topic 区域, cursor }
-  ├── cursor = 当前 committed_pos   # 不读历史，也不读未提交位置
-  └── 返回唯一订阅 ID（v0.1.1 起为正数，不再恒为 1）
+  ├── cursor = 当前 pub_seq（acquire）   # 不读历史，也不读未发布版本
+  └── 返回唯一订阅 ID
 ```
 
-协议 v12 起共享内存不再有订阅槽表，注册/退订不加锁，单 topic 订阅数没有固定上限。
+协议 v12 起共享内存不再有订阅槽表，注册/退订不加锁，单 topic 订阅数没有固定上限；协议 v13 起每个 topic 固定 4 槽 SeqLock 池，最小区域 `17088 B`（页对齐 `20480 B`）。
 
 ## 4. 发布路径
 
 ```text
 plx_pub(topic, data, len)
   ├── 查找 topic 映射
-  ├── plx_shm_reserve()
-  │     └── 原子推进 reserve_pos，不扫描订阅者
-  ├── 按 position % capacity 定位 slot
-  ├── 读取 claim：槽位有写者或槽内位置不早于本次位置 -> 换位置重试
-  ├── CAS claim = WRITING | owner | (position + 1)
-  ├── 按 64 位原子字写 payload，写 payload_len
-  ├── 清 WRITING 提交槽位
-  ├── CAS 单调推进 committed_pos（不回退）
-  ├── fetch_add(ring.wake_seq, 1)   # publishes 统计
-  ├── fetch_add(ring.doorbell, 1)   # futex 等待字
-  ├── store(ring.dirty = 1)
-  └── 返回 PLX_OK / PLX_ERR_BUSY（重试耗尽）
+  ├── 读取 ctrl，CAS 抢占非 active 且 owner==0 的槽（写 slot_owner = connection_id + 1）
+  ├── 若槽 seq 为奇数先归一偶数，再递增 seq 为奇数
+  ├── 写入 version/payload_len/payload（默认 memcpy，可选严格原子字拷贝，release）
+  ├── 递增 seq 为偶数提交槽位，CAS 清 owner 并仅在 version > active_ver 时切换 active_idx
+  ├── fetch_add(ring.pub_seq, 1) / fetch_add(ring.wake_seq, 1)
+  ├── direct 模式：seq_cst fetch_add(doorbell) -> 若 armed==1 则 exchange(0) + FUTEX_WAKE(INT_MAX)
+  ├── daemon 模式：fetch_add(doorbell) -> store(dirty = 1)
+  └── 返回 PLX_OK / PLX_ERR_BUSY（重试 64 次耗尽）
 ```
 
 当前行为：
@@ -112,17 +108,15 @@ plx_poll(timeout_ms)
   └── 循环：
         ├── 从上一轮终点开始轮转遍历所有订阅：
         │     ├── plx_shm_receive(subscription)
-        │     ├── 读 committed_pos；若本地 cursor < committed_pos
-        │     ├── 取 committed_pos - 1 对应的最新 slot
-        │     ├── 校验 claim：无 WRITING 且位置匹配
-        │     ├── 按 64 位原子字复制 payload 并二次校验 claim
+        │     ├── 读取 pub_seq 与 ctrl.active_idx 对应槽的 seq1（偶数且 version > cursor）
+        │     ├── 复制 payload（默认 memcpy，可选严格原子字拷贝）并 acquire fence 后二次校验 seq1 == seq2
         │     ├── 回调该订阅的 callback(user_data)
-        │     └── 本地 cursor = committed_pos
+        │     └── 本地 cursor = version
         ├── 处理到消息 -> 立即返回 1（不补扫、不再阻塞）
         ├── timeout_ms == 0 -> 返回 0
         ├── 收集本轮涉及的唯一 topic 等待：
-        │     ├── 置本连接在每个去重 ring 等待位图上的 bit
-        │     ├── expected = ring.doorbell
+        │     ├── 置本连接在每个去重 ring 等待位图上的 bit，并 store(armed = 1, seq_cst)
+        │     ├── expected = load(ring.doorbell, seq_cst)
         │     ├── 再检查所有订阅
         │     ├── 单 topic：futex(WAIT) 使用剩余相对超时
         │     ├── 多 topic：futex_waitv 使用绝对截止时间 + CLOCK_MONOTONIC
@@ -134,7 +128,7 @@ plx_poll(timeout_ms)
               └── 其他错误 -> 返回 PLX_ERR_IO
 ```
 
-daemon 按 adaptive / immediate / spin / timed 模式扫描 dirty topic；同一 topic
+默认 direct 模式下由发布者 `seq_cst` 递增 `doorbell` 并在 `armed == 1` 时直接 `FUTEX_WAKE`；若配置 `PLXD_NOTIFY_MODE=adaptive|immediate|spin|timed`，则由 daemon 扫描 dirty topic 并唤醒；同一 topic
 在一个窗口内只执行一次 `FUTEX_WAKE(INT_MAX)`。多 topic 订阅者使用
 `futex_waitv` 同时等待所有 topic 门铃，旧内核退化为首 topic 短超时等待。
 
@@ -158,9 +152,9 @@ futex   → 只负责“叫醒订阅者”
 
 协议 v12 起数据面不再使用 `flock`：发布与订阅注册都没有需要互斥的共享状态。
 
-## 7. 后续变化
+## 7. 演进节点（历史摘要）
 
-当前 v0.1.3 已具备：
+早期 v0.1.x 阶段已具备：
 
 ```text
 一个进程

@@ -1,20 +1,21 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-10
- * åŠŸèƒ½: perfTX æŒ‰ç›®æ ‡åŒ…é€Ÿå’ŒåŒ…é•¿å‘é€å¸¦å•è°ƒæ—¶é—´æˆ³çš„æµ‹è¯•æŠ¥æ–‡ã€‚
- * å†å²:
- *   2026-11-10 æ–°å¢å»¶è¿Ÿä¸ååå¯¹æ¯” perf demo çš„å‘é€ç«¯ã€‚
- *   2026-11-11 æ”¯æŒå•è¿›ç¨‹å¤š topicï¼šæ¯ä¸ª topic ç‹¬å ä¸€ä¸ª plx ä¸Šä¸‹æ–‡ï¼Œ
- *              é™é€Ÿæ”¹ä¸ºä¼‘çœ åŠ æœ«æ®µè‡ªæ—‹çš„æ··åˆç­‰å¾…ã€‚
- *   2026-11-16 å¢åŠ  plx_topic_initï¼Œé€‚é… shared memory çš„å›ºå®š topic åŒºåŸŸã€‚
- *   2026-11-24 æ–°å¢ --print-topic-size-minï¼Œè¾“å‡ºç”±åè®®å¸ƒå±€æ¨å¯¼çš„æœ€å°åŒºåŸŸã€‚
- *   2026-11-25 æµ‹é‡ç¨³å®šæ€§æ”¹é€ ï¼šæ­£å¼è®¡æ—¶å‰å…ˆè·‘ä¸€æ®µä¸è®¡å…¥ç»Ÿè®¡çš„é¢„çƒ­ï¼›
- *              é¢„çƒ­ä¸æ­£å¼çª—å£å…±ç”¨åŒä¸€å¥—é™é€Ÿå‘é€é€»è¾‘ï¼›è¡¥å…… CPU æ—¶é—´è¾“å‡ºã€‚
- *   2026-11-25 æ‹“æ‰‘æ‰©å±•ï¼šreserved å­—æ®µæ‰¿è½½ writer_idï¼›æ–°å¢ --again-mode
- *              ï¼ˆstall é»˜è®¤ / dropï¼‰ã€--cpu ç»‘å®šä¸å¯åŠ¨æ …æ ï¼Œå¹¶è¾“å‡ºæ§½æ•°ã€
- *              again_count ä¸ again_wait_msã€‚
- *   2026-12-03 v0.1.5 æ”¹ä¸ºå•ä¸Šä¸‹æ–‡å¤š topicã€‚
- *   2026-12-04 æ”¯æŒ >=1Gpps çš„ä¸é™é€Ÿç›®æ ‡ï¼›çª—å£æŒ‰å¢™é’Ÿæ”¶å£ï¼Œé¿å…
- *              1ns ç›®æ ‡é—´éš”å¯¼è‡´å‘é€çª—å£ä¸ç»“æŸã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-10
+ * ¹¦ÄÜ: perfTX °´Ä¿±ê°üËÙºÍ°ü³¤·¢ËÍ´øµ¥µ÷Ê±¼ä´ÁµÄ²âÊÔ±¨ÎÄ¡£
+ * ÀúÊ·:
+ *   2026-11-10 ĞÂÔöÑÓ³ÙÓëÍÌÍÂ¶Ô±È perf demo µÄ·¢ËÍ¶Ë¡£
+ *   2026-11-11 Ö§³Öµ¥½ø³Ì¶à topic£ºÃ¿¸ö topic ¶ÀÕ¼Ò»¸ö plx ÉÏÏÂÎÄ£¬
+ *              ÏŞËÙ¸ÄÎªĞİÃß¼ÓÄ©¶Î×ÔĞıµÄ»ìºÏµÈ´ı¡£
+ *   2026-11-16 Ôö¼Ó plx_topic_init£¬ÊÊÅä shared memory µÄ¹Ì¶¨ topic ÇøÓò¡£
+ *   2026-11-24 ĞÂÔö --print-topic-size-min£¬Êä³öÓÉĞ­Òé²¼¾ÖÍÆµ¼µÄ×îĞ¡ÇøÓò¡£
+ *   2026-11-25 ²âÁ¿ÎÈ¶¨ĞÔ¸ÄÔì£ºÕıÊ½¼ÆÊ±Ç°ÏÈÅÜÒ»¶Î²»¼ÆÈëÍ³¼ÆµÄÔ¤ÈÈ£»
+ *              Ô¤ÈÈÓëÕıÊ½´°¿Ú¹²ÓÃÍ¬Ò»Ì×ÏŞËÙ·¢ËÍÂß¼­£»²¹³ä CPU Ê±¼äÊä³ö¡£
+ *   2026-11-25 ÍØÆËÀ©Õ¹£ºreserved ×Ö¶Î³ĞÔØ writer_id£»ĞÂÔö --again-mode
+ *              £¨stall Ä¬ÈÏ / drop£©¡¢--cpu °ó¶¨ÓëÆô¶¯Õ¤À¸£¬²¢Êä³ö²ÛÊı¡¢
+ *              again_count Óë again_wait_ms¡£
+ *   2026-12-03 v0.1.5 ¸ÄÎªµ¥ÉÏÏÂÎÄ¶à topic¡£
+ *   2026-12-04 Ö§³Ö >=1Gpps µÄ²»ÏŞËÙÄ¿±ê£»´°¿Ú°´Ç½ÖÓÊÕ¿Ú£¬±ÜÃâ
+ *              1ns Ä¿±ê¼ä¸ôµ¼ÖÂ·¢ËÍ´°¿Ú²»½áÊø¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Ìæ»»·Ç GB2312 ÆÆÕÛºÅ¡¢ÇåÀí¶àÓà (void) ²¢Í³Ò»±àÂë¡£
  */
 
 #include "perf_common.h"
@@ -29,7 +30,7 @@
 
 #define PERF_TX_TOPIC_MAX PERF_TOPICS_MAX
 
-/* å•ä¸ª topic çš„å‘é€çŠ¶æ€ï¼šé™é€Ÿæ—¶åˆ»ä¸ç‹¬ç«‹ç»Ÿè®¡ã€‚ */
+/* µ¥¸ö topic µÄ·¢ËÍ×´Ì¬£ºÏŞËÙÊ±¿ÌÓë¶ÀÁ¢Í³¼Æ¡£ */
 typedef struct perf_tx_topic_s {
     const char *name;
     uint64_t next_target_ns;
@@ -43,10 +44,10 @@ typedef struct perf_tx_topic_s {
 } perf_tx_topic_t;
 
 /*
- * åŠŸèƒ½ï¼šåœ¨ç»™å®š topic æ•°ç»„ä¸­æŒ‘é€‰æœ€æ—©åˆ°æœŸçš„å‘é€é¡¹ã€‚
- * å…¥å‚ topicsï¼štopic çŠ¶æ€æ•°ç»„ï¼›countï¼šæ•°ç»„é•¿åº¦ï¼›limit_nsï¼šå‘é€çª—å£å³è¾¹ç•Œã€‚
- * è¿”å›å€¼ï¼šæœ€æ—©åˆ°æœŸé¡¹çš„ä¸‹æ ‡ï¼›æ²¡æœ‰å¯å‘é€é¡¹æ—¶è¿”å› countã€‚
- * å¤‡æ³¨ï¼šåªæœ‰ next_target_ns æœªè¶Šè¿‡çª—å£å³è¾¹ç•Œæ—¶æ‰å‚ä¸é€‰æ‹©ã€‚
+ * ¹¦ÄÜ£ºÔÚ¸ø¶¨ topic Êı×éÖĞÌôÑ¡×îÔçµ½ÆÚµÄ·¢ËÍÏî¡£
+ * Èë²Î topics£ºtopic ×´Ì¬Êı×é£»count£ºÊı×é³¤¶È£»limit_ns£º·¢ËÍ´°¿ÚÓÒ±ß½ç¡£
+ * ·µ»ØÖµ£º×îÔçµ½ÆÚÏîµÄÏÂ±ê£»Ã»ÓĞ¿É·¢ËÍÏîÊ±·µ»Ø count¡£
+ * ±¸×¢£ºÖ»ÓĞ next_target_ns Î´Ô½¹ı´°¿ÚÓÒ±ß½çÊ±²Å²ÎÓëÑ¡Ôñ¡£
  */
 static uint32_t perf_tx_pick(const perf_tx_topic_t *topics, uint32_t count,
                              uint64_t limit_ns)
@@ -68,7 +69,7 @@ static uint32_t perf_tx_pick(const perf_tx_topic_t *topics, uint32_t count,
     return picked;
 }
 
-/* ä¸€å‘é€çª—å£çš„æ‰§è¡Œå‚æ•°ï¼šæŠŠé¢„çƒ­ä¸æ­£å¼è®¡æ—¶å…±ç”¨åŒä¸€å¥—é™é€Ÿé€»è¾‘ã€‚ */
+/* Ò»·¢ËÍ´°¿ÚµÄÖ´ĞĞ²ÎÊı£º°ÑÔ¤ÈÈÓëÕıÊ½¼ÆÊ±¹²ÓÃÍ¬Ò»Ì×ÏŞËÙÂß¼­¡£ */
 typedef struct perf_tx_window_s {
     plx_ctx_t *plx;
     perf_tx_topic_t *topics;
@@ -77,18 +78,18 @@ typedef struct perf_tx_window_s {
     uint8_t *payload;
     const perf_args_t *args;
     uint64_t spin_ns;
-    uint16_t flags;      /* æ•°æ®å¸§æˆ–é¢„çƒ­å¸§ */
-    bool count_stats;    /* æ­£å¼çª—å£æ‰ç´¯è®¡åŒ…æ•°ä¸å­—èŠ‚æ•° */
+    uint16_t flags;      /* Êı¾İÖ¡»òÔ¤ÈÈÖ¡ */
+    bool count_stats;    /* ÕıÊ½´°¿Ú²ÅÀÛ¼Æ°üÊıÓë×Ö½ÚÊı */
 } perf_tx_window_t;
 
 /*
- * åŠŸèƒ½ï¼šåœ¨ç»™å®šæ—¶é—´çª—å£å†…æŒ‰ç›®æ ‡èŠ‚å¥å‘é€æŠ¥æ–‡ã€‚
- * å…¥å‚ winï¼šå‘é€çª—å£å‚æ•°ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * å…¥å‚ window_start_nsï¼šçª—å£èµ·ç‚¹ï¼ˆå•è°ƒæ—¶é’Ÿï¼‰ï¼›window_end_nsï¼šçª—å£ç»ˆç‚¹ã€‚
- * è¿”å›å€¼ï¼šPERF_OK è¡¨ç¤ºçª—å£å†…æ²¡æœ‰è‡´å‘½é”™è¯¯ï¼›PERF_ERR è¡¨ç¤ºç­‰å¾…ã€æ—¶é’Ÿæˆ–
- *         éèƒŒå‹ç±»å‘é€å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼šæŒ‰ç»å¯¹ç›®æ ‡æ—¶åˆ»è°ƒåº¦ï¼Œè½åæ—¶ä¸è¡¥å‘ï¼Œä»¥ä¾¿è§‚å¯Ÿå®é™…å¯è¾¾é€Ÿç‡ï¼›æ¥æ”¶é˜Ÿåˆ—
- *       æ»¡æ—¶æŒ‰èƒŒå‹é‡è¯•æœ€å¤š 1 sï¼Œé¿å…æ¥æ”¶ç«¯åœæ­¢åæ°¸ä¹…å¡ä½ã€‚
+ * ¹¦ÄÜ£ºÔÚ¸ø¶¨Ê±¼ä´°¿ÚÄÚ°´Ä¿±ê½Ú×à·¢ËÍ±¨ÎÄ¡£
+ * Èë²Î win£º·¢ËÍ´°¿Ú²ÎÊı£¬²»µÃÎª¿Õ¡£
+ * Èë²Î window_start_ns£º´°¿ÚÆğµã£¨µ¥µ÷Ê±ÖÓ£©£»window_end_ns£º´°¿ÚÖÕµã¡£
+ * ·µ»ØÖµ£ºPERF_OK ±íÊ¾´°¿ÚÄÚÃ»ÓĞÖÂÃü´íÎó£»PERF_ERR ±íÊ¾µÈ´ı¡¢Ê±ÖÓ»ò
+ *         ·Ç±³Ñ¹Àà·¢ËÍÊ§°Ü¡£
+ * ±¸×¢£º°´¾ø¶ÔÄ¿±êÊ±¿Ìµ÷¶È£¬ÂäºóÊ±²»²¹·¢£¬ÒÔ±ã¹Û²ìÊµ¼Ê¿É´ïËÙÂÊ£»½ÓÊÕ¶ÓÁĞ
+ *       ÂúÊ±°´±³Ñ¹ÖØÊÔ×î¶à 1 s£¬±ÜÃâ½ÓÊÕ¶ËÍ£Ö¹ºóÓÀ¾Ã¿¨×¡¡£
  */
 static int perf_tx_run_window(const perf_tx_window_t *win,
                               uint64_t window_start_ns,
@@ -113,7 +114,7 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
     }
     interval_ns = 1000000000ull / (uint64_t)win->args->rate_pps;
     if (interval_ns == 0ull) {
-        /* ç›®æ ‡é€Ÿç‡é«˜äº 1Gpps æ—¶æŒ‰ 1ns é—´éš”æ¨è¿›ç›®æ ‡æ—¶åˆ»ï¼Œå®é™…ç”±å‘é€è·¯å¾„é™é€Ÿã€‚ */
+        /* Ä¿±êËÙÂÊ¸ßÓÚ 1Gpps Ê±°´ 1ns ¼ä¸ôÍÆ½øÄ¿±êÊ±¿Ì£¬Êµ¼ÊÓÉ·¢ËÍÂ·¾¶ÏŞËÙ¡£ */
         interval_ns = 1ull;
     }
     for (index = 0u; index < win->topic_count; index++) {
@@ -138,19 +139,19 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
             result = PERF_ERR;
             break;
         }
-        /* ç›®æ ‡é€Ÿç‡é«˜äº 1Gpps æ—¶ next_target ä»å¯èƒ½å°äºçª—å£å³è¾¹ç•Œï¼Œå¿…é¡»æŒ‰å¢™é’Ÿæ”¶å£ã€‚ */
+        /* Ä¿±êËÙÂÊ¸ßÓÚ 1Gpps Ê± next_target ÈÔ¿ÉÄÜĞ¡ÓÚ´°¿ÚÓÒ±ß½ç£¬±ØĞë°´Ç½ÖÓÊÕ¿Ú¡£ */
         if (now_ns >= window_end_ns) {
             break;
         }
 
         win->header->seq = win->topics[picked].seq;
         win->header->tx_ns = now_ns;
-        (void)memcpy(win->payload, win->header, sizeof(*win->header));
-        /* èƒŒå‹å¤„ç†åˆ†ä¸¤ç§æ¨¡å¼ï¼š
-         *   stallï¼ˆé»˜è®¤ï¼‰ä¸€ç›´ç­‰åˆ°é˜Ÿåˆ—æ¥å—ä¸ºæ­¢ï¼Œä¸Šé™å– --timeout-msï¼Œè¶…é™
-         *     è§†ä¸ºè‡´å‘½é”™è¯¯â€”â€”ç»ä¸æŠŠã€Œè¢«èƒŒå‹å¡ä½ã€ä¼ªè£…æˆ seq gapã€‚
-         *   dropï¼ˆä»…åœ¨æ˜¾å¼æŒ‡å®šæ—¶ï¼‰é‡è¯•åˆ°ã€Œ1 ç§’ã€æˆ–çª—å£æœ«å°¾çš„è¾ƒæ—©è€…åæ”¾å¼ƒ
-         *     è¯¥åºå·ï¼Œå› æ­¤ä¼šäº§ç”ŸçœŸå®ç©ºæ´ï¼Œä¸èƒ½ç”¨äºååç»“è®ºã€‚ */
+        memcpy(win->payload, win->header, sizeof(*win->header));
+        /* ±³Ñ¹´¦Àí·ÖÁ½ÖÖÄ£Ê½£º
+         *   stall£¨Ä¬ÈÏ£©Ò»Ö±µÈµ½¶ÓÁĞ½ÓÊÜÎªÖ¹£¬ÉÏÏŞÈ¡ --timeout-ms£¬³¬ÏŞ
+         *     ÊÓÎªÖÂÃü´íÎó--¾ø²»°Ñ¡¸±»±³Ñ¹¿¨×¡¡¹Î±×°³É seq gap¡£
+         *   drop£¨½öÔÚÏÔÊ½Ö¸¶¨Ê±£©ÖØÊÔµ½¡¸1 Ãë¡¹»ò´°¿ÚÄ©Î²µÄ½ÏÔçÕßºó·ÅÆú
+         *     ¸ÃĞòºÅ£¬Òò´Ë»á²úÉúÕæÊµ¿Õ¶´£¬²»ÄÜÓÃÓÚÍÌÍÂ½áÂÛ¡£ */
         again_start_ns = now_ns;
         again_wait_ns = 0ull;
         again_seen = false;
@@ -180,21 +181,21 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
             }
             if (now_ns >= again_deadline_ns) {
                 if (win->args->again_mode == PERF_AGAIN_STALL) {
-                    /* stall æ¨¡å¼ä¸å…è®¸æ”¾å¼ƒï¼šè¶…æ—¶è¯´æ˜æ¥æ”¶ç«¯åœ¨ --timeout-ms å†…
-                     * å§‹ç»ˆæ²¡æœ‰è…¾å‡ºç©ºé—´ï¼ŒæŒ‰è‡´å‘½é”™è¯¯ä¸ŠæŠ¥ï¼Œé¿å…æŠŠèƒŒå‹ä¼ªè£…æˆ
-                     * åºå·ç©ºæ´ã€‚ */
-                    (void)fprintf(stderr,
+                    /* stall Ä£Ê½²»ÔÊĞí·ÅÆú£º³¬Ê±ËµÃ÷½ÓÊÕ¶ËÔÚ --timeout-ms ÄÚ
+                     * Ê¼ÖÕÃ»ÓĞÌÚ³ö¿Õ¼ä£¬°´ÖÂÃü´íÎóÉÏ±¨£¬±ÜÃâ°Ñ±³Ñ¹Î±×°³É
+                     * ĞòºÅ¿Õ¶´¡£ */
+                    fprintf(stderr,
                                   "perfTX: plx_pub stalled on %s for %" PRIu64
                                   " ms\n",
                                   win->topics[picked].name,
                                   (uint64_t)((now_ns - again_start_ns) /
                                              1000000ull));
-                    /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‘é€ç»“æœ */
+                    /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä·¢ËÍ½á¹û */
                     result = PERF_ERR;
                 }
                 break;
             }
-            (void)sched_yield();
+            (void)sched_yield(); /* ÈÃ³ö CPU Ê§°Ü²»Ó°ÏìºóĞøÖØÊÔ·¢°ü¡£ */
         }
         if (result == PERF_ERR) {
             break;
@@ -212,8 +213,8 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
                     (uint64_t)win->args->payload_size;
             }
         } else if (pub_status == PLX_ERR_BUSY) {
-            /* åªæœ‰ drop æ¨¡å¼ä¼šèµ°åˆ°è¿™é‡Œï¼›stall æ¨¡å¼çš„è¶…é™åœ¨ä¸Šé¢çš„å¾ªç¯é‡Œ
-             * å·²ç»æŒ‰è‡´å‘½é”™è¯¯å¤„ç†ã€‚ */
+            /* Ö»ÓĞ drop Ä£Ê½»á×ßµ½ÕâÀï£»stall Ä£Ê½µÄ³¬ÏŞÔÚÉÏÃæµÄÑ­»·Àï
+             * ÒÑ¾­°´ÖÂÃü´íÎó´¦Àí¡£ */
             if (win->count_stats == true) {
                 win->topics[picked].pub_errors++;
             }
@@ -221,9 +222,9 @@ static int perf_tx_run_window(const perf_tx_window_t *win,
             if (win->count_stats == true) {
                 win->topics[picked].pub_errors++;
             }
-            (void)fprintf(stderr, "perfTX: plx_pub failed on %s: %d\n",
+            fprintf(stderr, "perfTX: plx_pub failed on %s: %d\n",
                           win->topics[picked].name, pub_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜å‘é€ç»“æœ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±ä·¢ËÍ½á¹û */
             result = PERF_ERR;
             break;
         }
@@ -237,11 +238,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šperfTX å…¥å£ï¼ŒæŒ‰ç›®æ ‡é€Ÿç‡å‘é€æ•°æ®å¸§ï¼Œæœ€åå‘é€ç»“æŸå¸§ã€‚
- * å…¥å‚ argcï¼šå‘½ä»¤è¡Œå‚æ•°ä¸ªæ•°ï¼›argvï¼šå‘½ä»¤è¡Œå‚æ•°æ•°ç»„ã€‚
- * è¿”å›å€¼ï¼š0 è¡¨ç¤ºå‘é€è·¯å¾„å®Œæˆï¼›1 è¡¨ç¤ºå‚æ•°ã€ä¸Šä¸‹æ–‡æˆ–å‘é€å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼š--size æ˜¯åŒ…å« 32 å­—èŠ‚æŠ¥æ–‡å¤´çš„ payload æ€»é•¿åº¦ï¼›--rate æ˜¯æ¯ä¸ª topic
- *       å„è‡ªçš„ç›®æ ‡é€Ÿç‡ï¼Œå¤š topic æ—¶çš„æ€»é€Ÿç‡ä¸ºå…¶ä¸ topic æ•°ä¹‹ç§¯ã€‚
+ * ¹¦ÄÜ£ºperfTX Èë¿Ú£¬°´Ä¿±êËÙÂÊ·¢ËÍÊı¾İÖ¡£¬×îºó·¢ËÍ½áÊøÖ¡¡£
+ * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı£»argv£ºÃüÁîĞĞ²ÎÊıÊı×é¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾·¢ËÍÂ·¾¶Íê³É£»1 ±íÊ¾²ÎÊı¡¢ÉÏÏÂÎÄ»ò·¢ËÍÊ§°Ü¡£
+ * ±¸×¢£º--size ÊÇ°üº¬ 32 ×Ö½Ú±¨ÎÄÍ·µÄ payload ×Ü³¤¶È£»--rate ÊÇÃ¿¸ö topic
+ *       ¸÷×ÔµÄÄ¿±êËÙÂÊ£¬¶à topic Ê±µÄ×ÜËÙÂÊÎªÆäÓë topic ÊıÖ®»ı¡£
  */
 int main(int argc, char **argv)
 {
@@ -297,8 +298,8 @@ int main(int argc, char **argv)
         goto out;
     }
     if (parse_status == PERF_PRINT_TOPIC_SIZE_MIN) {
-        (void)printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
-        /* æ ‡å‡†è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
+        /* ±ê×¼Êä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         goto out;
     }
     if (parse_status != PERF_OK) {
@@ -307,23 +308,23 @@ int main(int argc, char **argv)
         goto out;
     }
 
-    (void)memset(topics, 0, sizeof(topics)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
-    (void)memset(payload, 0xA5, sizeof(payload)); /* æŠ¥æ–‡å¤´ä¹‹åå¡«å……å›ºå®šæ¨¡å¼ */
-    (void)memset(&header, 0, sizeof(header)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(topics, 0, sizeof(topics));
+    memset(payload, 0xA5, sizeof(payload)); /* ±¨ÎÄÍ·Ö®ºóÌî³ä¹Ì¶¨Ä£Ê½ */
+    memset(&header, 0, sizeof(header));
 
-    /* è®°å½•å®é™…åŒºåŸŸå¤§å°æ¨å¯¼å‡ºçš„æ§½æ•°ï¼Œä¾¿äºæŠ¥å‘Šé‡ŒåŒºåˆ†ã€Œåä¹‰ topic-sizeã€ä¸
-     * ã€ŒçœŸæ­£å¯ç”¨çš„ç¯å½¢æ·±åº¦ã€ã€‚å…±äº«å†…å­˜åç«¯æŒ‰é¡µå‘ä¸Šå–æ•´ï¼Œ12512 åä¹‰å€¼åªæœ‰
-     * 2 æ§½ï¼Œå¤šè®¢é˜…è€…åœºæ™¯å¿…é¡»æ”¾å¤§ã€‚ */
+    /* ¼ÇÂ¼Êµ¼ÊÇøÓò´óĞ¡ÍÆµ¼³öµÄ²ÛÊı£¬±ãÓÚ±¨¸æÀïÇø·Ö¡¸ÃûÒå topic-size¡¹Óë
+     * ¡¸ÕæÕı¿ÉÓÃµÄ»·ĞÎÉî¶È¡¹¡£¹²ÏíÄÚ´æºó¶Ë°´Ò³ÏòÉÏÈ¡Õû£¬12512 ÃûÒåÖµÖ»ÓĞ
+     * 2 ²Û£¬¶à¶©ÔÄÕß³¡¾°±ØĞë·Å´ó¡£ */
     page_size = (uint64_t)sysconf(_SC_PAGESIZE);
     topic_slots = perf_topic_slot_count(args.topic_size, (uint32_t)page_size);
     header.magic = PERF_MAGIC;
     header.version = PERF_VERSION;
     header.flags = PERF_FLAG_DATA;
     header.payload_size = args.payload_size;
-    /* v2 åè®®ï¼šreserved æ˜¯å‘å¸ƒè€…æ ‡è¯†ï¼Œå¤šå†™è€…åœºæ™¯ç”± --writer-id æŒ‡å®šã€‚ */
+    /* v2 Ğ­Òé£ºreserved ÊÇ·¢²¼Õß±êÊ¶£¬¶àĞ´Õß³¡¾°ÓÉ --writer-id Ö¸¶¨¡£ */
     header.reserved = args.writer_id;
 
-    /* æ‹“æ‰‘è„šæœ¬æŒ‰è½®è½¬ç»™å‡º --cpuï¼›æœªæŒ‡å®šæ—¶ä¿æŒè¿›ç¨‹åŸæœ‰äº²å’Œæ€§ã€‚ */
+    /* ÍØÆË½Å±¾°´ÂÖ×ª¸ø³ö --cpu£»Î´Ö¸¶¨Ê±±£³Ö½ø³ÌÔ­ÓĞÇ×ºÍĞÔ¡£ */
     if (args.pin_cpu != PERF_CPU_NONE) {
         bind_status = perf_cpu_bind(args.pin_cpu);
         if (bind_status != PERF_OK) {
@@ -332,17 +333,17 @@ int main(int argc, char **argv)
         }
     }
 
-    /* æœªæ˜¾å¼ç»™å‡º --spin-us æ—¶æŒ‰æœ¬æœºå®æµ‹å”¤é†’è¿‡å†²æ ‡å®šï¼Œé¿å…å›ºå®šå¸¸é‡åœ¨è™šæ‹ŸåŒ–
-     * å®¿ä¸»æœºä¸Šåå°è€Œå¤±æ•ˆã€‚ */
+    /* Î´ÏÔÊ½¸ø³ö --spin-us Ê±°´±¾»úÊµ²â»½ĞÑ¹ı³å±ê¶¨£¬±ÜÃâ¹Ì¶¨³£Á¿ÔÚĞéÄâ»¯
+     * ËŞÖ÷»úÉÏÆ«Ğ¡¶øÊ§Ğ§¡£ */
     if (args.spin_us_given == false) {
         args.spin_us = perf_spin_calibrate(PERF_SPIN_CALIB_SAMPLES);
     }
 
-    /* ä¸€ä¸ªè¿›ç¨‹ä¸€ä¸ªä¸Šä¸‹æ–‡ï¼Œæ‰€æœ‰ topic å…±äº«åŒä¸€æ¡æ§åˆ¶è¿æ¥ã€‚ */
+    /* Ò»¸ö½ø³ÌÒ»¸öÉÏÏÂÎÄ£¬ËùÓĞ topic ¹²ÏíÍ¬Ò»Ìõ¿ØÖÆÁ¬½Ó¡£ */
     plx = plx_open(NULL);
     if (plx == NULL) {
-        (void)fprintf(stderr, "perfTX: plx_open failed\n");
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        fprintf(stderr, "perfTX: plx_open failed\n");
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         failed = true;
         goto cleanup;
     }
@@ -351,10 +352,10 @@ int main(int argc, char **argv)
         init_status = plx_topic_init(plx, topics[index].name,
                                      (size_t)args.topic_size);
         if (init_status != PLX_OK) {
-            (void)fprintf(stderr,
+            fprintf(stderr,
                           "perfTX: plx_topic_init failed for %s: %d\n",
                           topics[index].name, init_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             goto cleanup;
         }
@@ -362,7 +363,7 @@ int main(int argc, char **argv)
     }
 
     spin_ns = (uint64_t)args.spin_us * 1000ull;
-    (void)memset(&window, 0, sizeof(window)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(&window, 0, sizeof(window));
     window.plx = plx;
     window.topics = topics;
     window.topic_count = args.topic_count;
@@ -373,9 +374,9 @@ int main(int argc, char **argv)
     window.flags = PERF_FLAG_DATA;
     window.count_stats = true;
 
-    /* å¯åŠ¨æ …æ ï¼šç­‰å…¨éƒ¨å†™è€…ä¸è®¢é˜…è€…ç™»è®°å®Œæ¯•åï¼Œç”±ä¸€ä¸ªç»Ÿä¸€æ—¶é—´æˆ³æ”¾è¡Œã€‚è¿™æ ·
-     * ç¬¬ä¸€å¸§ä¸ä¼šè½åœ¨è®¢é˜…è€…æ³¨å†Œå®Œæˆä¹‹å‰ï¼ˆå…±äº«å†…å­˜åç«¯åœ¨ active_subscribers
-     * ä¸º 0 æ—¶ä¼šæŠŠå‘å¸ƒé™é»˜ä¸¢å¼ƒï¼‰ï¼Œå¤šå†™è€…ä¹Ÿä¸ä¼šå„è‡ªé”™å¼€è®¡æ—¶çª—å£ã€‚ */
+    /* Æô¶¯Õ¤À¸£ºµÈÈ«²¿Ğ´ÕßÓë¶©ÔÄÕßµÇ¼ÇÍê±Ïºó£¬ÓÉÒ»¸öÍ³Ò»Ê±¼ä´Á·ÅĞĞ¡£ÕâÑù
+     * µÚÒ»Ö¡²»»áÂäÔÚ¶©ÔÄÕß×¢²áÍê³ÉÖ®Ç°£¨¹²ÏíÄÚ´æºó¶ËÔÚ active_subscribers
+     * Îª 0 Ê±»á°Ñ·¢²¼¾²Ä¬¶ªÆú£©£¬¶àĞ´ÕßÒ²²»»á¸÷×Ô´í¿ª¼ÆÊ±´°¿Ú¡£ */
     if (args.barrier_path != NULL) {
         barrier_status = perf_barrier_sync(args.barrier_path, args.barrier_tag,
                                            args.barrier_expect,
@@ -390,16 +391,16 @@ int main(int argc, char **argv)
     } else {
         barrier_ns = perf_clock_now_ns();
         if (barrier_ns == 0ull) {
-            (void)fprintf(stderr, "perfTX: clock_gettime failed\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "perfTX: clock_gettime failed\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             goto cleanup;
         }
     }
 
-    /* é¢„çƒ­ï¼šæ­£å¼è®¡æ—¶å‰å…ˆæŒ‰åŒä¸€èŠ‚å¥å‘ä¸€æ®µï¼Œè®©å¥—æ¥å­—è·¯å¾„ã€åˆ†æ”¯é¢„æµ‹ä¸ç¼“å­˜è¿›å…¥
-     * ç¨³æ€ï¼›é¢„çƒ­å¸§ä¸è®¡å…¥ä»»ä½•ç»Ÿè®¡ï¼Œå› æ­¤ä¸ä¼šæ±¡æŸ“ååä¸å»¶è¿Ÿæ•°å­—ã€‚é¢„çƒ­ä»æ …æ 
-     * æ”¾è¡Œæ—¶åˆ»å¼€å§‹ï¼Œä¿è¯æ‰€æœ‰è¿›ç¨‹çœ‹åˆ°åŒä¸€ä¸ªçª—å£è¾¹ç•Œã€‚ */
+    /* Ô¤ÈÈ£ºÕıÊ½¼ÆÊ±Ç°ÏÈ°´Í¬Ò»½Ú×à·¢Ò»¶Î£¬ÈÃÌ×½Ó×ÖÂ·¾¶¡¢·ÖÖ§Ô¤²âÓë»º´æ½øÈë
+     * ÎÈÌ¬£»Ô¤ÈÈÖ¡²»¼ÆÈëÈÎºÎÍ³¼Æ£¬Òò´Ë²»»áÎÛÈ¾ÍÌÍÂÓëÑÓ³ÙÊı×Ö¡£Ô¤ÈÈ´ÓÕ¤À¸
+     * ·ÅĞĞÊ±¿Ì¿ªÊ¼£¬±£Ö¤ËùÓĞ½ø³Ì¿´µ½Í¬Ò»¸ö´°¿Ú±ß½ç¡£ */
     if (args.warmup_ms > 0u) {
         warm_start_ns = barrier_ns;
         warm_end_ns = warm_start_ns + ((uint64_t)args.warmup_ms *
@@ -426,7 +427,7 @@ int main(int argc, char **argv)
         failed = true;
     }
 
-    /* ç­‰å¾…å‘é€çª—å£ç»“æŸï¼Œä½¿ actual_pps çš„åˆ†æ¯å®Œæ•´è¦†ç›– --durationã€‚ */
+    /* µÈ´ı·¢ËÍ´°¿Ú½áÊø£¬Ê¹ actual_pps µÄ·ÖÄ¸ÍêÕû¸²¸Ç --duration¡£ */
     if (failed == false) {
         wait_status = perf_sleep_until_ns(end_ns);
         if (wait_status != PERF_OK) {
@@ -441,20 +442,20 @@ int main(int argc, char **argv)
                   ((double)(cpu_end_wall_ns - cpu_start_wall_ns) / 1000.0);
     }
 
-    /* ç»“æŸå¸§è®© RX ç²¾ç¡®é€€å‡ºï¼Œä¸ä¾èµ–å›ºå®šè¶…æ—¶çŒœæµ‹ã€‚ */
+    /* ½áÊøÖ¡ÈÃ RX ¾«È·ÍË³ö£¬²»ÒÀÀµ¹Ì¶¨³¬Ê±²Â²â¡£ */
     header.flags = PERF_FLAG_END;
     header.payload_size = PERF_HEADER_SIZE;
     header.seq = 0u;
     for (index = 0u; index < opened; index++) {
         header.tx_ns = perf_clock_now_ns();
-        (void)memcpy(payload, &header, sizeof(header)); /* ç›®æ ‡ç¼“å†²åŒºéç©ºä¸”è¶³å¤Ÿ */
+        memcpy(payload, &header, sizeof(header)); /* Ä¿±ê»º³åÇø·Ç¿ÕÇÒ×ã¹» */
         for (end_retry = 0u; end_retry < 1000u; end_retry++) {
             pub_status = plx_pub(plx, topics[index].name, payload,
                                  PERF_HEADER_SIZE);
             if (pub_status != PLX_ERR_BUSY) {
                 break;
             }
-            /* ç»“æŸå¸§å¿…é¡»é€è¾¾ï¼›é˜Ÿåˆ—æ»¡æ—¶æŒ‰ 1 ms èŠ‚å¥é‡è¯•ï¼Œæœ€å¤šçº¦ 1 sã€‚ */
+            /* ½áÊøÖ¡±ØĞëËÍ´ï£»¶ÓÁĞÂúÊ±°´ 1 ms ½Ú×àÖØÊÔ£¬×î¶àÔ¼ 1 s¡£ */
             retry_deadline_ns = perf_clock_now_ns();
             if (retry_deadline_ns == 0ull) {
                 break;
@@ -465,9 +466,9 @@ int main(int argc, char **argv)
             }
         }
         if (pub_status != PLX_OK) {
-            (void)fprintf(stderr, "perfTX: end frame failed on %s: %d\n",
+            fprintf(stderr, "perfTX: end frame failed on %s: %d\n",
                           topics[index].name, pub_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             topics[index].pub_errors++;
             failed = true;
             continue;
@@ -500,18 +501,18 @@ int main(int argc, char **argv)
     }
     total_target_pps = (double)args.rate_pps * (double)args.topic_count;
 
-    /* æ¯ä¸ª topic ä¸€è¡Œæ˜ç»†ï¼Œä¾¿äºå¤š topic åœºæ™¯é€é¡¹å¯¹æ¯”ã€‚ */
+    /* Ã¿¸ö topic Ò»ĞĞÃ÷Ï¸£¬±ãÓÚ¶à topic ³¡¾°ÖğÏî¶Ô±È¡£ */
     for (index = 0u; index < opened; index++) {
-        (void)printf("perf_tx_topic topic=%s packets=%" PRIu64
+        printf("perf_tx_topic topic=%s packets=%" PRIu64
                      " bytes=%" PRIu64 " pub_errors=%" PRIu64
                      " end_sent=%d target_rate_pps=%u\n",
                      topics[index].name, topics[index].packets,
                      topics[index].bytes, topics[index].pub_errors,
                      topics[index].end_sent ? 1 : 0,
                      (unsigned int)args.rate_pps);
-        /* è¾“å‡ºå¤±è´¥ä¸å½±å“å·²ç»å®Œæˆçš„å‘é€ç»“æœ */
+        /* Êä³öÊ§°Ü²»Ó°ÏìÒÑ¾­Íê³ÉµÄ·¢ËÍ½á¹û */
     }
-    (void)printf("perf_tx packets=%" PRIu64 " bytes=%" PRIu64
+    printf("perf_tx packets=%" PRIu64 " bytes=%" PRIu64
                  " elapsed_ns=%" PRIu64 " actual_pps=%.3f"
                  " throughput_mbps=%.3f pub_errors=%" PRIu64
                  " end_sent=%d target_rate_pps=%u payload_size=%u"
@@ -536,11 +537,11 @@ int main(int argc, char **argv)
                  (args.again_mode == PERF_AGAIN_DROP) ? "drop" : "stall",
                  again_count_total,
                  (double)again_wait_total_ns / 1000000.0);
-    /* è¾“å‡ºå¤±è´¥ä¸å½±å“å·²ç»å®Œæˆçš„å‘é€ç»“æœ */
+    /* Êä³öÊ§°Ü²»Ó°ÏìÒÑ¾­Íê³ÉµÄ·¢ËÍ½á¹û */
 
 cleanup:
     if (plx != NULL) {
-        (void)plx_close(plx); /* å…³é—­å¤±è´¥æ— æ³•æ¢å¤ï¼Œå¿½ç•¥è¿”å›å€¼ */
+        (void)plx_close(plx); /* ¹Ø±ÕÊ§°ÜÎŞ·¨»Ö¸´£¬ºöÂÔ·µ»ØÖµ */
         plx = NULL;
     }
 

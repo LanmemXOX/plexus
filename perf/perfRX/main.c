@@ -1,19 +1,20 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-10
- * åŠŸèƒ½: perfRX æ¥æ”¶æµ‹è¯•æŠ¥æ–‡å¹¶ç»Ÿè®¡å•å‘å»¶è¿Ÿåˆ†å¸ƒä¸æ¥æ”¶ååã€‚
- * å†å²:
- *   2026-11-10 æ–°å¢å»¶è¿Ÿä¸ååå¯¹æ¯” perf demo çš„æ¥æ”¶ç«¯ã€‚
- *   2026-11-11 æ”¯æŒå•è¿›ç¨‹å¤š topicï¼šæ¯ä¸ª topic ç‹¬å ä¸€ä¸ª plx ä¸Šä¸‹æ–‡å¹¶å„è‡ª
- *              ç»´æŠ¤å»¶è¿Ÿç›´æ–¹å›¾ï¼Œè¾“å‡ºé€ topic æ˜ç»†ä¸æ±‡æ€»ç»Ÿè®¡ã€‚
- *   2026-11-16 æ”¯æŒ plx_topic_initï¼›å•è¿›ç¨‹ topic æ•° >64 æ—¶æ”¹ç”¨è¿›ç¨‹çº§å…±äº«
- *              å»¶è¿Ÿç›´æ–¹å›¾ï¼Œé¿å…å¤§è§„æ¨¡ topic çš„å¸¸é©»å†…å­˜è¶…é™ã€‚
- *   2026-11-24 æ–°å¢ --print-topic-size-minï¼Œè¾“å‡ºç”±åè®®å¸ƒå±€æ¨å¯¼çš„æœ€å°åŒºåŸŸã€‚
- *   2026-11-25 æµ‹é‡ç¨³å®šæ€§æ”¹é€ ï¼šç»“æŸæ—¶åˆ»åªå–ä¸€æ¬¡ä¾›æ‰€æœ‰ topic å…±ç”¨ï¼›é¢„çƒ­å¸§ä¸è®¡
- *              å…¥ç»Ÿè®¡ï¼›å•è¿›ç¨‹ topic è¶…è¿‡ 16 ä¸ªæ—¶å…±äº«ç›´æ–¹å›¾å¹¶åœ¨è®¡æ—¶å‰é¢„è§¦è¾¾ï¼›
- *              æ–°å¢ --rx-idle-modeï¼ˆé»˜è®¤ blockï¼‰ï¼›è¡¥å…… CPU æ—¶é—´è¾“å‡ºã€‚
- *   2026-11-25 æ‹“æ‰‘æ‰©å±•ï¼šæŒ‰ writer_id åˆ†æ¡¶ç»´æŠ¤åºåˆ—ï¼Œæ”¶é½ writers ä¸ªç»“æŸå¸§æ‰é€€å‡ºï¼›
- *              æ–°å¢ --cpu ç»‘å®šã€å¯åŠ¨æ …æ ä¸ topic_slots è¾“å‡ºã€‚
- *   2026-12-03 v0.1.5 æ”¹ä¸ºå•ä¸Šä¸‹æ–‡å¤šè®¢é˜…ï¼›æœ€æ–°å€¼æ¨¡å‹ä¸‹ä»»ä¸€ END å³ç»“æŸã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-10
+ * ¹¦ÄÜ: perfRX ½ÓÊÕ²âÊÔ±¨ÎÄ²¢Í³¼Æµ¥ÏòÑÓ³Ù·Ö²¼Óë½ÓÊÕÍÌÍÂ¡£
+ * ÀúÊ·:
+ *   2026-11-10 ĞÂÔöÑÓ³ÙÓëÍÌÍÂ¶Ô±È perf demo µÄ½ÓÊÕ¶Ë¡£
+ *   2026-11-11 Ö§³Öµ¥½ø³Ì¶à topic£ºÃ¿¸ö topic ¶ÀÕ¼Ò»¸ö plx ÉÏÏÂÎÄ²¢¸÷×Ô
+ *              Î¬»¤ÑÓ³ÙÖ±·½Í¼£¬Êä³öÖğ topic Ã÷Ï¸Óë»ã×ÜÍ³¼Æ¡£
+ *   2026-11-16 Ö§³Ö plx_topic_init£»µ¥½ø³Ì topic Êı >64 Ê±¸ÄÓÃ½ø³Ì¼¶¹²Ïí
+ *              ÑÓ³ÙÖ±·½Í¼£¬±ÜÃâ´ó¹æÄ£ topic µÄ³£×¤ÄÚ´æ³¬ÏŞ¡£
+ *   2026-11-24 ĞÂÔö --print-topic-size-min£¬Êä³öÓÉĞ­Òé²¼¾ÖÍÆµ¼µÄ×îĞ¡ÇøÓò¡£
+ *   2026-11-25 ²âÁ¿ÎÈ¶¨ĞÔ¸ÄÔì£º½áÊøÊ±¿ÌÖ»È¡Ò»´Î¹©ËùÓĞ topic ¹²ÓÃ£»Ô¤ÈÈÖ¡²»¼Æ
+ *              ÈëÍ³¼Æ£»µ¥½ø³Ì topic ³¬¹ı 16 ¸öÊ±¹²ÏíÖ±·½Í¼²¢ÔÚ¼ÆÊ±Ç°Ô¤´¥´ï£»
+ *              ĞÂÔö --rx-idle-mode£¨Ä¬ÈÏ block£©£»²¹³ä CPU Ê±¼äÊä³ö¡£
+ *   2026-11-25 ÍØÆËÀ©Õ¹£º°´ writer_id ·ÖÍ°Î¬»¤ĞòÁĞ£¬ÊÕÆë writers ¸ö½áÊøÖ¡²ÅÍË³ö£»
+ *              ĞÂÔö --cpu °ó¶¨¡¢Æô¶¯Õ¤À¸Óë topic_slots Êä³ö¡£
+ *   2026-12-03 v0.1.5 ¸ÄÎªµ¥ÉÏÏÂÎÄ¶à¶©ÔÄ£»×îĞÂÖµÄ£ĞÍÏÂÈÎÒ» END ¼´½áÊø¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md ÇåÀí¶àÓà (void) ²¢ÏÔÊ½¼ì²é·µ»ØÖµ¡£
  */
 
 #include "perf_common.h"
@@ -30,10 +31,10 @@
 #define PERF_IDLE_BLOCK_MS 1
 #define PERF_SPIN_PASSES 2000u
 #define PERF_LATENCY_BUCKETS 100001u
-/* å•è¿›ç¨‹ topic æ•°è¶…è¿‡è¯¥å€¼æ—¶ï¼Œæ‰€æœ‰ topic å…±äº«ä¸€ä¸ªè¿›ç¨‹çº§å»¶è¿Ÿç›´æ–¹å›¾ï¼Œé™åˆ¶å¸¸é©»å†…å­˜ã€‚ */
+/* µ¥½ø³Ì topic Êı³¬¹ı¸ÃÖµÊ±£¬ËùÓĞ topic ¹²ÏíÒ»¸ö½ø³Ì¼¶ÑÓ³ÙÖ±·½Í¼£¬ÏŞÖÆ³£×¤ÄÚ´æ¡£ */
 #define PERF_TOPIC_HISTOGRAM_MAX 16u
 
-/* å•ä¸ª topic çš„æ¥æ”¶çŠ¶æ€ï¼šè®¢é˜… IDã€å»¶è¿Ÿç›´æ–¹å›¾ä¸åºåˆ—ç»Ÿè®¡ã€‚ */
+/* µ¥¸ö topic µÄ½ÓÊÕ×´Ì¬£º¶©ÔÄ ID¡¢ÑÓ³ÙÖ±·½Í¼ÓëĞòÁĞÍ³¼Æ¡£ */
 typedef struct perf_rx_topic_s {
     plx_sub_id_t sub_id;
     const char *name;
@@ -48,26 +49,26 @@ typedef struct perf_rx_topic_s {
     uint64_t max_latency_ns;
     uint64_t seq_gaps;
     uint64_t out_of_order;
-    /* å…±äº« ring æŒ‰é¢„ç•™é¡ºåºå†™æ§½ï¼Œæ­£å¸¸è·¯å¾„ä¸¥æ ¼ä¿åºï¼›åŒä¸€ writer çš„ seq å›é€€æŒ‰é‡å¤
-     * æŠ•é€’è®¡æ•°ã€‚duplicates ä¸ out_of_order åŒæ­¥ç´¯åŠ ï¼Œå‰è€…ç”¨äºæŠ¥å‘Šå£å¾„ï¼Œåè€…
-     * ä¿ç•™ç»™æ—§è„šæœ¬è¯»å–ã€‚ */
+    /* ¹²Ïí ring °´Ô¤ÁôË³ĞòĞ´²Û£¬Õı³£Â·¾¶ÑÏ¸ñ±£Ğò£»Í¬Ò» writer µÄ seq »ØÍË°´ÖØ¸´
+     * Í¶µİ¼ÆÊı¡£duplicates Óë out_of_order Í¬²½ÀÛ¼Ó£¬Ç°ÕßÓÃÓÚ±¨¸æ¿Ú¾¶£¬ºóÕß
+     * ±£Áô¸ø¾É½Å±¾¶ÁÈ¡¡£ */
     uint64_t duplicates;
     uint64_t malformed;
     uint64_t time_errors;
     uint64_t over_limit;
-    /* v2 åè®®æŒ‰ writer_id åˆ†åˆ«è·Ÿè¸ªåºåˆ—ï¼Œé¿å…å¤šä¸ªå‘å¸ƒè€…äº¤é”™æ—¶è¯¯æŠ¥ gapã€‚ */
+    /* v2 Ğ­Òé°´ writer_id ·Ö±ğ¸ú×ÙĞòÁĞ£¬±ÜÃâ¶à¸ö·¢²¼Õß½»´íÊ±Îó±¨ gap¡£ */
     uint64_t last_seq[PERF_WRITERS_MAX];
     bool have_last_seq[PERF_WRITERS_MAX];
     bool writer_done[PERF_WRITERS_MAX];
-    uint32_t writers;          /* è¯¥ topic æœŸæœ›çš„å‘å¸ƒè€…æ•°é‡ */
-    uint32_t done_writers;     /* å·²æ”¶åˆ°ç»“æŸå¸§çš„å‘å¸ƒè€…æ•°é‡ */
-    uint64_t end_frames;       /* æ”¶åˆ°çš„ç»“æŸå¸§æ€»æ•°ï¼Œç”¨äºè¾“å‡ºæ ¸å¯¹ */
+    uint32_t writers;          /* ¸Ã topic ÆÚÍûµÄ·¢²¼ÕßÊıÁ¿ */
+    uint32_t done_writers;     /* ÒÑÊÕµ½½áÊøÖ¡µÄ·¢²¼ÕßÊıÁ¿ */
+    uint64_t end_frames;       /* ÊÕµ½µÄ½áÊøÖ¡×ÜÊı£¬ÓÃÓÚÊä³öºË¶Ô */
     bool done;
     bool valid;
     bool subscribed;
 } perf_rx_topic_t;
 
-/* å›è°ƒï¼šæ ¡éªŒæŠ¥æ–‡å¤´ï¼Œç´¯è®¡æ‰€å± topic çš„å»¶è¿Ÿç›´æ–¹å›¾å’Œåºåˆ—ç»Ÿè®¡ã€‚ */
+/* »Øµ÷£ºĞ£Ñé±¨ÎÄÍ·£¬ÀÛ¼ÆËùÊô topic µÄÑÓ³ÙÖ±·½Í¼ºÍĞòÁĞÍ³¼Æ¡£ */
 static void perf_rx_callback(plx_msg_t *msg, void *user_data)
 {
     perf_header_t header;
@@ -88,21 +89,21 @@ static void perf_rx_callback(plx_msg_t *msg, void *user_data)
         goto out;
     }
 
-    (void)memset(&header, 0, sizeof(header)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(&header, 0, sizeof(header));
     if ((msg->data == NULL) || (msg->len < PERF_HEADER_SIZE)) {
         state->malformed++;
         state->valid = false;
         goto out;
     }
     frame = (const uint8_t *)msg->data;
-    (void)memcpy(&header, frame, sizeof(header)); /* æºç¼“å†²åŒºå·²æ ¡éªŒï¼Œé•¿åº¦å›ºå®š */
+    memcpy(&header, frame, sizeof(header)); /* Ô´»º³åÇøÒÑĞ£Ñé£¬³¤¶È¹Ì¶¨ */
     if ((header.magic != PERF_MAGIC) || (header.version != PERF_VERSION) ||
         (header.payload_size != msg->len)) {
         state->malformed++;
         state->valid = false;
         goto out;
     }
-    /* v2 åè®®ï¼šreserved æ˜¯å‘å¸ƒè€…æ ‡è¯†ï¼›è¶Šç•Œè¯´æ˜å‘é€ç«¯æˆ–æ‹“æ‰‘é…ç½®æœ‰è¯¯ã€‚ */
+    /* v2 Ğ­Òé£ºreserved ÊÇ·¢²¼Õß±êÊ¶£»Ô½½çËµÃ÷·¢ËÍ¶Ë»òÍØÆËÅäÖÃÓĞÎó¡£ */
     writer = header.reserved;
     if ((writer >= PERF_WRITERS_MAX) || (writer >= state->writers)) {
         state->malformed++;
@@ -111,7 +112,7 @@ static void perf_rx_callback(plx_msg_t *msg, void *user_data)
     }
 
     if (header.flags == PERF_FLAG_WARMUP) {
-        /* é¢„çƒ­å¸§åªç”¨äºæŠŠè·¯å¾„å¸¦å…¥ç¨³æ€ï¼Œä¸è®¡å…¥ä»»ä½•ç»Ÿè®¡ã€‚ */
+        /* Ô¤ÈÈÖ¡Ö»ÓÃÓÚ°ÑÂ·¾¶´øÈëÎÈÌ¬£¬²»¼ÆÈëÈÎºÎÍ³¼Æ¡£ */
         goto out;
     }
     if (header.flags == PERF_FLAG_END) {
@@ -125,7 +126,7 @@ static void perf_rx_callback(plx_msg_t *msg, void *user_data)
             state->writer_done[writer] = true;
             state->done_writers++;
         }
-        /* æœ€æ–°å€¼æ¨¡å‹ä¸‹å¤šå†™è€…çš„ END å¸§å¯èƒ½äº’ç›¸è¦†ç›–ï¼›æ”¶åˆ°ä»»ä¸€ END å³ç»“æŸæœ¬è½®ã€‚ */
+        /* ×îĞÂÖµÄ£ĞÍÏÂ¶àĞ´ÕßµÄ END Ö¡¿ÉÄÜ»¥Ïà¸²¸Ç£»ÊÕµ½ÈÎÒ» END ¼´½áÊø±¾ÂÖ¡£ */
         state->done = true;
         goto out;
     }
@@ -142,7 +143,7 @@ static void perf_rx_callback(plx_msg_t *msg, void *user_data)
     }
     if (state->have_last_seq[writer] == true) {
         if (header.seq <= state->last_seq[writer]) {
-            /* å•å†™è€…å¯¹å•ç«¯ç‚¹ä¿åºï¼Œseq ä¸å‰è¿›åªèƒ½æ˜¯é‡å¤æŠ•é€’ã€‚ */
+            /* µ¥Ğ´Õß¶Ôµ¥¶Ëµã±£Ğò£¬seq ²»Ç°½øÖ»ÄÜÊÇÖØ¸´Í¶µİ¡£ */
             state->out_of_order++;
             state->duplicates++;
             if (header.seq < state->last_seq[writer]) {
@@ -191,7 +192,7 @@ out:
     return;
 }
 
-/* ä» 1 å¾®ç§’ç›´æ–¹å›¾ä¼°ç®—åˆ†ä½å»¶è¿Ÿï¼›total ä¸ºæœ‰æ•ˆå»¶è¿Ÿæ ·æœ¬æ•°ã€‚ */
+/* ´Ó 1 Î¢ÃëÖ±·½Í¼¹ÀËã·ÖÎ»ÑÓ³Ù£»total ÎªÓĞĞ§ÑÓ³ÙÑù±¾Êı¡£ */
 static uint64_t perf_percentile_ns(const uint64_t *buckets, uint64_t total,
                                   uint32_t percent)
 {
@@ -222,11 +223,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šåœ¨è®¡æ—¶çª—å£å¼€å§‹å‰æŠŠå»¶è¿Ÿç›´æ–¹å›¾çš„ç‰©ç†é¡µå…¨éƒ¨è§¦è¾¾ã€‚
- * å…¥å‚ bucketsï¼šç›´æ–¹å›¾åŸºå€ï¼›buckets_countï¼šæ¡¶æ•°é‡ã€‚
- * è¿”å›å€¼ï¼šæ— ã€‚
- * å¤‡æ³¨ï¼šcalloc åªæä¾›é›¶é¡µæ˜ å°„ï¼Œé¦–æ¬¡å†™å…¥æ‰ä¼šäº§ç”Ÿç¼ºé¡µä¸­æ–­ã€‚è‹¥ä¸é¢„çƒ­ï¼Œè®¡æ—¶
- *       çª—å£å†…çš„ç¼ºé¡µä¼šæŠŠå¼€é”€è®¡è¿›å»¶è¿Ÿåˆ†å¸ƒï¼›é€é¡µå†™å…¥é›¶å€¼å¯æå‰å®Œæˆæ˜ å°„ã€‚
+ * ¹¦ÄÜ£ºÔÚ¼ÆÊ±´°¿Ú¿ªÊ¼Ç°°ÑÑÓ³ÙÖ±·½Í¼µÄÎïÀíÒ³È«²¿´¥´ï¡£
+ * Èë²Î buckets£ºÖ±·½Í¼»ùÖ·£»buckets_count£ºÍ°ÊıÁ¿¡£
+ * ·µ»ØÖµ£ºÎŞ¡£
+ * ±¸×¢£ºcalloc Ö»Ìá¹©ÁãÒ³Ó³Éä£¬Ê×´ÎĞ´Èë²Å»á²úÉúÈ±Ò³ÖĞ¶Ï¡£Èô²»Ô¤ÈÈ£¬¼ÆÊ±
+ *       ´°¿ÚÄÚµÄÈ±Ò³»á°Ñ¿ªÏú¼Æ½øÑÓ³Ù·Ö²¼£»ÖğÒ³Ğ´ÈëÁãÖµ¿ÉÌáÇ°Íê³ÉÓ³Éä¡£
  */
 static void perf_rx_touch_histogram(uint64_t *buckets, uint32_t buckets_count)
 {
@@ -239,7 +240,7 @@ static void perf_rx_touch_histogram(uint64_t *buckets, uint32_t buckets_count)
     }
     bytes = (size_t)buckets_count * sizeof(uint64_t);
     for (offset = 0u; offset < bytes; offset += page_size) {
-        /* å†™å…¥é›¶å€¼ä¸æ”¹å˜å·²æœ‰è®¡æ•°ï¼›è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+        /* Ğ´ÈëÁãÖµ²»¸Ä±äÒÑÓĞ¼ÆÊı£»·µ»ØÖµ½öÎªÄ¿±êÖ¸Õë£¬ÎŞĞè¼ì²é */
         ((volatile unsigned char *)buckets)[offset] = 0u;
     }
 
@@ -248,12 +249,12 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæ‰“å°å•ä¸ª topic çš„æ¥æ”¶ç»Ÿè®¡è¡Œã€‚
- * å…¥å‚ stateï¼štopic æ¥æ”¶çŠ¶æ€ï¼Œä¸å¾—ä¸ºç©ºã€‚
- * å…¥å‚ end_nsï¼šæ‰€æœ‰ topic å…±ç”¨çš„ç»“æŸæ—¶åˆ»ï¼Œé¿å…é€ä¸ªå–æ—¶é’ŸæŠŠå‰åº topic çš„
- *             ç™¾åˆ†ä½æ‰«æè€—æ—¶è®¡å…¥åç»­ topic çš„ elapsedã€‚
- * è¿”å›å€¼ï¼šæ— ã€‚
- * å¤‡æ³¨ï¼šå­—æ®µåä¸å• topic ç‰ˆæœ¬çš„ perf_rx è¡Œä¿æŒä¸€è‡´ï¼Œä¾¿äºè„šæœ¬å¤ç”¨ã€‚
+ * ¹¦ÄÜ£º´òÓ¡µ¥¸ö topic µÄ½ÓÊÕÍ³¼ÆĞĞ¡£
+ * Èë²Î state£ºtopic ½ÓÊÕ×´Ì¬£¬²»µÃÎª¿Õ¡£
+ * Èë²Î end_ns£ºËùÓĞ topic ¹²ÓÃµÄ½áÊøÊ±¿Ì£¬±ÜÃâÖğ¸öÈ¡Ê±ÖÓ°ÑÇ°Ğò topic µÄ
+ *             °Ù·ÖÎ»É¨ÃèºÄÊ±¼ÆÈëºóĞø topic µÄ elapsed¡£
+ * ·µ»ØÖµ£ºÎŞ¡£
+ * ±¸×¢£º×Ö¶ÎÃûÓëµ¥ topic °æ±¾µÄ perf_rx ĞĞ±£³ÖÒ»ÖÂ£¬±ãÓÚ½Å±¾¸´ÓÃ¡£
  */
 static void perf_rx_print_topic(const perf_rx_topic_t *state, uint64_t end_ns)
 {
@@ -288,7 +289,7 @@ static void perf_rx_print_topic(const perf_rx_topic_t *state, uint64_t end_ns)
                                     state->latency_samples, 99u);
     }
 
-    (void)printf("perf_rx_topic topic=%s packets=%" PRIu64 " bytes=%" PRIu64
+    printf("perf_rx_topic topic=%s packets=%" PRIu64 " bytes=%" PRIu64
                  " actual_pps=%.3f throughput_mbps=%.3f"
                  " min_latency_us=%.3f avg_latency_us=%.3f"
                  " p50_latency_us=%.3f p95_latency_us=%.3f"
@@ -313,18 +314,18 @@ static void perf_rx_print_topic(const perf_rx_topic_t *state, uint64_t end_ns)
                  (unsigned int)state->writers,
                  (unsigned int)state->done_writers,
                  state->done ? 1 : 0, state->valid ? 1 : 0);
-    /* è¾“å‡ºå¤±è´¥ä¸æ”¹å˜æ¥æ”¶ç»Ÿè®¡ç»“æœ */
+    /* Êä³öÊ§°Ü²»¸Ä±ä½ÓÊÕÍ³¼Æ½á¹û */
 
 out:
     return;
 }
 
 /*
- * åŠŸèƒ½ï¼šperfRX å…¥å£ï¼Œç­‰å¾…æ•°æ®å¸§å’Œç»“æŸå¸§å¹¶è¾“å‡ºå»¶è¿Ÿã€ååä¸åºåˆ—ç»Ÿè®¡ã€‚
- * å…¥å‚ argcï¼šå‘½ä»¤è¡Œå‚æ•°ä¸ªæ•°ï¼›argvï¼šå‘½ä»¤è¡Œå‚æ•°æ•°ç»„ã€‚
- * è¿”å›å€¼ï¼š0 è¡¨ç¤ºæ”¶åˆ°ç»“æŸå¸§ä¸”æ•°æ®æœ‰æ•ˆï¼›1 è¡¨ç¤ºå‚æ•°ã€ç­‰å¾…æˆ–æ¥æ”¶å¤±è´¥ã€‚
- * å¤‡æ³¨ï¼š--rate ä»…ç”¨äºé…ç½®å±•ç¤ºï¼›--topics çš„æ‰€æœ‰ topic å…±äº«ä¸€ä¸ª plx ä¸Šä¸‹æ–‡ï¼Œ
- *       é€šè¿‡å¤šæ¬¡ plx_subscribe æ³¨å†Œï¼Œplx_poll ä¸€æ¬¡åˆ†æ´¾å…¨éƒ¨è®¢é˜…ã€‚
+ * ¹¦ÄÜ£ºperfRX Èë¿Ú£¬µÈ´ıÊı¾İÖ¡ºÍ½áÊøÖ¡²¢Êä³öÑÓ³Ù¡¢ÍÌÍÂÓëĞòÁĞÍ³¼Æ¡£
+ * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı£»argv£ºÃüÁîĞĞ²ÎÊıÊı×é¡£
+ * ·µ»ØÖµ£º0 ±íÊ¾ÊÕµ½½áÊøÖ¡ÇÒÊı¾İÓĞĞ§£»1 ±íÊ¾²ÎÊı¡¢µÈ´ı»ò½ÓÊÕÊ§°Ü¡£
+ * ±¸×¢£º--rate ½öÓÃÓÚÅäÖÃÕ¹Ê¾£»--topics µÄËùÓĞ topic ¹²ÏíÒ»¸ö plx ÉÏÏÂÎÄ£¬
+ *       Í¨¹ı¶à´Î plx_subscribe ×¢²á£¬plx_poll Ò»´Î·ÖÅÉÈ«²¿¶©ÔÄ¡£
  */
 int main(int argc, char **argv)
 {
@@ -373,6 +374,7 @@ int main(int argc, char **argv)
     int unsubscribe_status = PLX_OK;
     int bind_status = PERF_OK;
     int barrier_status = PERF_OK;
+    int stats_status = 0;
     int result = 0;
     bool failed = false;
     bool all_valid = true;
@@ -388,8 +390,8 @@ int main(int argc, char **argv)
         goto out;
     }
     if (parse_status == PERF_PRINT_TOPIC_SIZE_MIN) {
-        (void)printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
-        /* æ ‡å‡†è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        printf("%u\n", (unsigned int)PERF_TOPIC_SIZE_MIN);
+        /* ±ê×¼Êä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         goto out;
     }
     if (parse_status != PERF_OK) {
@@ -399,11 +401,11 @@ int main(int argc, char **argv)
     }
 
     shared_histograms = (args.topic_count > PERF_TOPIC_HISTOGRAM_MAX);
-    /* è®°å½•å®é™…åŒºåŸŸå¤§å°æ¨å¯¼å‡ºçš„æ§½æ•°ï¼Œä¾¿äº CSV ä¸æŠ¥å‘ŠåŒºåˆ†åä¹‰ topic-size ä¸
-     * çœŸå®ç¯å½¢æ·±åº¦ï¼›å…±äº«å†…å­˜åç«¯æŒ‰é¡µå‘ä¸Šå–æ•´ï¼Œ12512 åä¹‰å€¼åªæœ‰ 2 æ§½ã€‚ */
+    /* ¼ÇÂ¼Êµ¼ÊÇøÓò´óĞ¡ÍÆµ¼³öµÄ²ÛÊı£¬±ãÓÚ CSV Óë±¨¸æÇø·ÖÃûÒå topic-size Óë
+     * ÕæÊµ»·ĞÎÉî¶È£»¹²ÏíÄÚ´æºó¶Ë°´Ò³ÏòÉÏÈ¡Õû£¬12512 ÃûÒåÖµÖ»ÓĞ 2 ²Û¡£ */
     page_size = (uint64_t)sysconf(_SC_PAGESIZE);
     topic_slots = perf_topic_slot_count(args.topic_size, (uint32_t)page_size);
-    /* æ‹“æ‰‘è„šæœ¬æŒ‰è½®è½¬ç»™å‡º --cpuï¼›æœªæŒ‡å®šæ—¶ä¿æŒè¿›ç¨‹åŸæœ‰äº²å’Œæ€§ã€‚ */
+    /* ÍØÆË½Å±¾°´ÂÖ×ª¸ø³ö --cpu£»Î´Ö¸¶¨Ê±±£³Ö½ø³ÌÔ­ÓĞÇ×ºÍĞÔ¡£ */
     if (args.pin_cpu != PERF_CPU_NONE) {
         bind_status = perf_cpu_bind(args.pin_cpu);
         if (bind_status != PERF_OK) {
@@ -411,18 +413,18 @@ int main(int argc, char **argv)
             goto out;
         }
     }
-    (void)memset(topics, 0, sizeof(topics)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡æŒ‡é’ˆï¼Œæ— éœ€æ£€æŸ¥ */
+    memset(topics, 0, sizeof(topics));
     plx = plx_open(NULL);
     if (plx == NULL) {
-        (void)fprintf(stderr, "perfRX: plx_open failed\n");
+        fprintf(stderr, "perfRX: plx_open failed\n");
         result = 1;
         goto mem_fail;
     }
     aggregate = (uint64_t *)calloc((size_t)PERF_LATENCY_BUCKETS,
                                    sizeof(uint64_t));
     if (aggregate == NULL) {
-        (void)fprintf(stderr, "perfRX: calloc aggregate histogram failed\n");
-        /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+        fprintf(stderr, "perfRX: calloc aggregate histogram failed\n");
+        /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
         result = 1;
         goto mem_fail;
     }
@@ -430,16 +432,16 @@ int main(int argc, char **argv)
     for (index = 0u; index < args.topic_count; index++) {
         topics[index].name = args.topics[index];
         topics[index].min_latency_ns = UINT64_MAX;
-        /* æ¯ä¸ª topic éƒ½æœŸæœ›æ”¶åˆ° writers ä¸ªå‘å¸ƒè€…çš„ç»“æŸå¸§ã€‚ */
+        /* Ã¿¸ö topic ¶¼ÆÚÍûÊÕµ½ writers ¸ö·¢²¼ÕßµÄ½áÊøÖ¡¡£ */
         topics[index].writers = args.writers;
         prepared = index + 1u;
         init_status = plx_topic_init(plx, topics[index].name,
                                      (size_t)args.topic_size);
         if (init_status != PLX_OK) {
-            (void)fprintf(stderr,
+            fprintf(stderr,
                           "perfRX: plx_topic_init failed for %s: %d\n",
                           topics[index].name, init_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             goto subscribe_fail;
         }
@@ -450,9 +452,9 @@ int main(int argc, char **argv)
             buckets = (uint64_t *)calloc((size_t)PERF_LATENCY_BUCKETS,
                                          sizeof(uint64_t));
             if (buckets == NULL) {
-                (void)fprintf(stderr,
+                fprintf(stderr,
                               "perfRX: calloc latency histogram failed\n");
-                /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+                /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
                 failed = true;
                 goto subscribe_fail;
             }
@@ -464,9 +466,9 @@ int main(int argc, char **argv)
         subscribe_status = plx_subscribe(plx, topics[index].name,
                                          perf_rx_callback, &topics[index]);
         if (subscribe_status <= 0) {
-            (void)fprintf(stderr, "perfRX: plx_subscribe failed for %s: %d\n",
+            fprintf(stderr, "perfRX: plx_subscribe failed for %s: %d\n",
                           topics[index].name, subscribe_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             goto subscribe_fail;
         }
@@ -474,7 +476,7 @@ int main(int argc, char **argv)
         topics[index].subscribed = true;
     }
 
-    /* è®¡æ—¶çª—å£å¼€å§‹å‰ä¸»åŠ¨è§¦è¾¾ç›´æ–¹å›¾æ‰€æœ‰é¡µï¼Œé¿å…æµ‹é‡æœŸé—´çš„ç¼ºé¡µå¼€é”€ã€‚ */
+    /* ¼ÆÊ±´°¿Ú¿ªÊ¼Ç°Ö÷¶¯´¥´ïÖ±·½Í¼ËùÓĞÒ³£¬±ÜÃâ²âÁ¿ÆÚ¼äµÄÈ±Ò³¿ªÏú¡£ */
     for (index = 0u; index < args.topic_count; index++) {
         if (topics[index].shared_histogram == false) {
             perf_rx_touch_histogram(topics[index].latency_buckets,
@@ -485,10 +487,10 @@ int main(int argc, char **argv)
         perf_rx_touch_histogram(aggregate, PERF_LATENCY_BUCKETS);
     }
 
-    /* å…ˆæ‰“å°å°±ç»ªè¡Œï¼Œè®©è„šæœ¬ç¡®è®¤æœ¬è®¢é˜…è€…å·²å®Œæˆæ³¨å†Œï¼ˆè®¢é˜…åœ¨å…±äº«å†…å­˜é‡Œå·²ç”Ÿæ•ˆï¼‰ï¼Œ
-     * å†åšå¯åŠ¨æ …æ ã€‚é¡ºåºä¸èƒ½åï¼šè‹¥å…ˆæ …æ åæ³¨å†Œï¼Œæ—©åˆ°çš„å†™è€…ä¼šåœ¨
-     * active_subscribers ä»ä¸º 0 æ—¶è¢«é™é»˜ä¸¢å¼ƒã€‚ */
-    (void)printf("PERF_RX_READY topic=%s topics=%u timeout_ms=%u rate_pps=%u"
+    /* ÏÈ´òÓ¡¾ÍĞ÷ĞĞ£¬ÈÃ½Å±¾È·ÈÏ±¾¶©ÔÄÕßÒÑÍê³É×¢²á£¨¶©ÔÄÔÚ¹²ÏíÄÚ´æÀïÒÑÉúĞ§£©£¬
+     * ÔÙ×öÆô¶¯Õ¤À¸¡£Ë³Ğò²»ÄÜ·´£ºÈôÏÈÕ¤À¸ºó×¢²á£¬Ôçµ½µÄĞ´Õß»áÔÚ
+     * active_subscribers ÈÔÎª 0 Ê±±»¾²Ä¬¶ªÆú¡£ */
+    printf("PERF_RX_READY topic=%s topics=%u timeout_ms=%u rate_pps=%u"
                  " payload_size=%u topic_size=%u topic_slots=%u writers=%u"
                  " subscriber_id=%u pin_cpu=%d\n",
                  topics[0].name, (unsigned int)args.topic_count,
@@ -497,11 +499,11 @@ int main(int argc, char **argv)
                  (unsigned int)args.topic_size, (unsigned int)topic_slots,
                  (unsigned int)args.writers,
                  (unsigned int)args.subscriber_id, args.pin_cpu);
-    /* è¾“å‡ºå¤±è´¥ä¸æ”¹å˜æ¥æ”¶æµç¨‹ */
-    (void)fflush(stdout); /* è¾“å‡ºå¤±è´¥ä¸å½±å“æ¥æ”¶æµç¨‹ */
+    /* Êä³öÊ§°Ü²»¸Ä±ä½ÓÊÕÁ÷³Ì */
+    fflush(stdout);
 
-    /* å¯åŠ¨æ …æ ï¼šå…¨éƒ¨å†™è€…ä¸è®¢é˜…è€…ç™»è®°å®Œæ¯•åï¼Œç”±ä¸€ä¸ªé¢†å…ˆè€…å†™å…¥ç»Ÿä¸€æ—¶é—´æˆ³ï¼Œ
-     * æ‰€æœ‰è¿›ç¨‹æ®æ­¤å¯¹é½è®¡æ—¶çª—å£èµ·ç‚¹ï¼Œé¿å…ç”¨å›ºå®š sleep çŒœæµ‹ã€‚ */
+    /* Æô¶¯Õ¤À¸£ºÈ«²¿Ğ´ÕßÓë¶©ÔÄÕßµÇ¼ÇÍê±Ïºó£¬ÓÉÒ»¸öÁìÏÈÕßĞ´ÈëÍ³Ò»Ê±¼ä´Á£¬
+     * ËùÓĞ½ø³Ì¾İ´Ë¶ÔÆë¼ÆÊ±´°¿ÚÆğµã£¬±ÜÃâÓÃ¹Ì¶¨ sleep ²Â²â¡£ */
     if (args.barrier_path != NULL) {
         barrier_status = perf_barrier_sync(args.barrier_path, args.barrier_tag,
                                            args.barrier_expect,
@@ -517,8 +519,8 @@ int main(int argc, char **argv)
     } else {
         start_ns = perf_clock_now_ns();
         if (start_ns == 0ull) {
-            (void)fprintf(stderr, "perfRX: clock_gettime failed\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "perfRX: clock_gettime failed\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             goto clock_fail;
         }
@@ -526,14 +528,14 @@ int main(int argc, char **argv)
     cpu_start_us = perf_process_cpu_us();
     deadline_ns = start_ns + ((uint64_t)args.timeout_ms * 1000000ull);
 
-    /* è½®è¯¢æ‰€æœ‰ä¸Šä¸‹æ–‡ï¼šæ•°æ®æµåŠ¨æ—¶æ— é˜»å¡è‡ªæ—‹ï¼Œé•¿æ—¶é—´ç©ºè½¬æ‰çŸ­æš‚é˜»å¡çœ CPUã€‚ */
+    /* ÂÖÑ¯ËùÓĞÉÏÏÂÎÄ£ºÊı¾İÁ÷¶¯Ê±ÎŞ×èÈû×ÔĞı£¬³¤Ê±¼ä¿Õ×ª²Å¶ÌÔİ×èÈûÊ¡ CPU¡£ */
     while (failed == false) {
         done_count = 0u;
         handled = 0u;
         poll_status = plx_poll(plx, 0);
         if (poll_status < 0) {
-            (void)fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             break;
         }
@@ -555,8 +557,8 @@ int main(int argc, char **argv)
             break;
         }
         if (now_ns >= deadline_ns) {
-            (void)fprintf(stderr, "perfRX: timeout waiting for end frame\n");
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "perfRX: timeout waiting for end frame\n");
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             break;
         }
@@ -570,12 +572,12 @@ int main(int argc, char **argv)
             continue;
         }
 
-        /* è¿ç»­ç©ºè½¬è¾¾åˆ°é˜ˆå€¼åçŸ­æš‚é˜»å¡ä»¥è®©å‡º CPUã€‚åº“çš„è½®è¯¢æ¥å£æŒ‰ä¸Šä¸‹æ–‡å·¥ä½œä¸”
-         * ç²¾åº¦ä¸ºæ¯«ç§’ï¼Œå¤šä¸Šä¸‹æ–‡æ—¶é˜»å¡åœ¨å•ä¸ªä¸Šä¸‹æ–‡ä¸Šä¼šè®©å…¶å®ƒä¸Šä¸‹æ–‡çš„æ•°æ®æœ€å¤š
-         * å¤šç­‰ä¸€ä¸ªé˜»å¡çª—å£ï¼Œå› æ­¤é»˜è®¤åœ¨å•ä¸Šä¸‹æ–‡åœºæ™¯å¯ç”¨é˜»å¡ï¼›--rx-idle-mode
-         * spin å…³é—­é˜»å¡ä»¥æ‹¿åˆ°æœ€ä½å»¶è¿Ÿï¼Œä»£ä»·æ˜¯ RX å¸¸é©»åƒæ»¡ä¸€æ ¸ã€‚å¤šä¸Šä¸‹æ–‡åœ¨
-         * block æ¨¡å¼ä¸‹ä¹ŸæŒ‰åŒä¸€è§„åˆ™é˜»å¡ï¼šå…ˆæŠŠæ¯ä¸ªä¸Šä¸‹æ–‡éƒ½éé˜»å¡å–ä¸€éï¼Œå†åœ¨
-         * ä¸€ä¸ªä¸Šä¸‹æ–‡ä¸ŠçŸ­é˜»å¡ï¼Œé¿å…é•¿æ—¶é—´æ— äººæ¶ˆè´¹å¯¼è‡´çš„ç©ºè½¬ã€‚ */
+        /* Á¬Ğø¿Õ×ª´ïµ½ãĞÖµºó¶ÌÔİ×èÈûÒÔÈÃ³ö CPU¡£¿âµÄÂÖÑ¯½Ó¿Ú°´ÉÏÏÂÎÄ¹¤×÷ÇÒ
+         * ¾«¶ÈÎªºÁÃë£¬¶àÉÏÏÂÎÄÊ±×èÈûÔÚµ¥¸öÉÏÏÂÎÄÉÏ»áÈÃÆäËüÉÏÏÂÎÄµÄÊı¾İ×î¶à
+         * ¶àµÈÒ»¸ö×èÈû´°¿Ú£¬Òò´ËÄ¬ÈÏÔÚµ¥ÉÏÏÂÎÄ³¡¾°ÆôÓÃ×èÈû£»--rx-idle-mode
+         * spin ¹Ø±Õ×èÈûÒÔÄÃµ½×îµÍÑÓ³Ù£¬´ú¼ÛÊÇ RX ³£×¤³ÔÂúÒ»ºË¡£¶àÉÏÏÂÎÄÔÚ
+         * block Ä£Ê½ÏÂÒ²°´Í¬Ò»¹æÔò×èÈû£ºÏÈ°ÑÃ¿¸öÉÏÏÂÎÄ¶¼·Ç×èÈûÈ¡Ò»±é£¬ÔÙÔÚ
+         * Ò»¸öÉÏÏÂÎÄÉÏ¶Ì×èÈû£¬±ÜÃâ³¤Ê±¼äÎŞÈËÏû·Ñµ¼ÖÂµÄ¿Õ×ª¡£ */
         if ((args.rx_idle_mode == PERF_RX_IDLE_SPIN) ||
             (args.topic_count == 0u)) {
             continue;
@@ -590,8 +592,8 @@ int main(int argc, char **argv)
         }
         poll_status = plx_poll(plx, block_target);
         if (poll_status < 0) {
-            (void)fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
-            /* é”™è¯¯è¾“å‡ºå¤±è´¥ä¸æ”¹å˜é€€å‡ºçŠ¶æ€ */
+            fprintf(stderr, "perfRX: plx_poll failed: %d\n", poll_status);
+            /* ´íÎóÊä³öÊ§°Ü²»¸Ä±äÍË³ö×´Ì¬ */
             failed = true;
             break;
         }
@@ -653,10 +655,11 @@ int main(int argc, char **argv)
     }
 
     for (index = 0u; index < args.topic_count; index++) {
-        (void)memset(&stats, 0, sizeof(stats)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+        memset(&stats, 0, sizeof(stats));
         stats.size = sizeof(stats);
-        if (plx_topic_stats(plx, topics[index].name, &stats) == PLX_OK) {
-            (void)printf("TOPIC_STATS topic=%s publishes=%" PRIu64
+        stats_status = plx_topic_stats(plx, topics[index].name, &stats);
+        if (stats_status == PLX_OK) {
+            printf("TOPIC_STATS topic=%s publishes=%" PRIu64
                          " notifications=%" PRIu64 " wakes=%" PRIu64
                          " waiters=%u\n",
                          topics[index].name, stats.publishes,
@@ -665,7 +668,7 @@ int main(int argc, char **argv)
         }
     }
 
-    (void)printf("perf_rx packets=%" PRIu64 " bytes=%" PRIu64
+    printf("perf_rx packets=%" PRIu64 " bytes=%" PRIu64
                  " elapsed_ns=%" PRIu64 " actual_pps=%.3f"
                  " throughput_mbps=%.3f min_latency_us=%.3f"
                  " avg_latency_us=%.3f p50_latency_us=%.3f"
@@ -699,7 +702,7 @@ int main(int argc, char **argv)
                  shared_histograms ? 1 : 0, cpu_pct,
                  (unsigned int)args.writers,
                  (unsigned int)args.subscriber_id, args.pin_cpu);
-    /* è¾“å‡ºå¤±è´¥ä¸æ”¹å˜æ¥æ”¶ç»Ÿè®¡ç»“æœ */
+    /* Êä³öÊ§°Ü²»¸Ä±ä½ÓÊÕÍ³¼Æ½á¹û */
 
     if (failed == true) {
         goto clock_fail;
@@ -723,7 +726,7 @@ cleanup_subscription:
     }
 subscribe_fail:
     if (plx != NULL) {
-        (void)plx_close(plx); /* å…³é—­å¤±è´¥æ— æ³•æ¢å¤ï¼Œå¿½ç•¥è¿”å›å€¼ */
+        (void)plx_close(plx); /* ¹Ø±ÕÊ§°ÜÎŞ·¨»Ö¸´£¬ºöÂÔ·µ»ØÖµ */
         plx = NULL;
     }
     for (index = 0u; index < prepared; index++) {

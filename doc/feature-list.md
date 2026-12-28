@@ -1,9 +1,9 @@
 # Plexus Feature List
 
 创建日期：2026-12-01
-适用基线：v0.2.0
+适用基线：v0.3.1（协议 v13）
 目标版本：v1.0.0
-状态：路线草案（v0.2.0 已发布）
+状态：路线草案（v0.3.1 已完成实现与验证，待提交发布）
 参考来源：先前方案探索文档 01~05（2026-10，未纳入本仓库）
 
 ## 1. 文档目的与推进原则
@@ -142,7 +142,7 @@
 阶段原则：保持当前公共 API、demo、arena 主体和 daemon 可用；新能力优先以追加 API、
 可选路径或内部优化实现。参考方向中的零拷贝、state_region、eventfd/pidfd、
 per-publisher ring 不要求一次性落地。v0.1.5 的逐项核对已完成并随 v0.2.0 收口归档，
-v0.2.0 的发布与验收记录见 [v0.2.0 release](v0.2.0-release.md)。
+各版本验证记录见 [verification.md](verification.md)。
 
 v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 
@@ -165,7 +165,7 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 | SHM-205 | 进程级控制连接 | 必须 | 一个进程一条控制连接，可注册任意数量 topic，topic 数与连接数无关 |
 | SHM-206 | topic 注册 / 释放协议 | 必须 | register / release / 连接关闭批量释放；释放后引用计数正确 |
 | SHM-207 | 物理区域回收 | 必须 | 逻辑销毁和 demo 验证通过后，在同一 v0.1.5 内实现最小 free list / 物理复用 |
-| SHM-208 | 新旧实现隔离 | 必须 | 新同名接口实现最新值模型；旧背压实现保留但不参与构建，后续改造为 set/get |
+| SHM-208 | 新旧实现隔离 | 必须 | 新同名接口实现最新值模型；旧背压实现（`src/lib/legacy/backend_shm_backpressure.c`）已于 v0.3.1 清理移除，如需参考可从 git 历史提交 `da58157` 查阅 |
 | SHM-209 | P0 回归测试与文档 | 必须 | P0 功能均有测试；demo 先验证，perf 后适配；文档同步 |
 | SHM-210 | `PLX_ERR_AGAIN` 改名 | 必须 | 改为表达“资源暂时不可用”的名字；旧名保留 deprecated alias；发布路径不使用 |
 
@@ -196,7 +196,7 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 | SHM-301 | 订阅者存活检测与订阅槽回收 | 已被 v0.3.0 取代 | 共享订阅槽已移除，异常退出由 daemon 断连清等待位并回收 claim |
 | SHM-302 | 区域复用代际与碎片整理 | 部分落地 | 代际标识已实现并用于拒绝陈旧映射；碎片整理作为 v0.3.x 优化 |
 | SHM-303 | 按 topic 或分片锁 | 已被 v0.3.0 取代 | 协议 v12 的发布与订阅注册都不加锁，共享内存中没有需要互斥分配的槽位 |
-| SHM-304 | 多发布者提交窗口 | 已落地 | 协议 v12 区分预留与已提交位置，读者只读已提交点，暂停写者换位置重试 |
+| SHM-304 | 多发布者提交窗口 | 已落地 | 协议 v13 升级为固定 4 槽 SeqLock 池 + `ctrl` CAS 归属，暂停写者不阻断其余槽位；`direct` 默认直唤，保留 daemon 合并模式 |
 | SHM-305 | 可选零拷贝 loan API | 延后 | v0.3.x / v0.4.0 评估，在 `plx_pub` 之外追加 |
 | SHM-306 | 订阅配额与资源上限 | 延后 | v0.3.x / v0.4.0 评估，可配置每进程/每 topic 资源上限 |
 | SHM-307 | 控制面加固 | 延后 | v0.3.x / v0.4.0 评估，`SO_PEERCRED`、协议负向测试、陈旧资源清理 |
@@ -204,7 +204,7 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 | SHM-309 | API/ABI 兼容性检查 | 必须 | 公共头文件、结构大小和错误码有回归检查 |
 | SHM-310 | 当前路径性能基线 | 必须 | 记录复制发布路径的吞吐、延迟和内存基线 |
 
-v0.3.0 优先范围见 [v0.3.0 TODO](v0.3.0-todo.md)。SHM-305/SHM-306（loan/配额）和
+SHM-305/SHM-306（loan/配额）和
 SHM-307（控制面加固）作为 v0.3.x / v0.4.0 候选，不阻塞 v0.3.0 的正确性与可观测性收口。
 
 v0.3.0 还承接原 v0.2.0 后移项：
@@ -224,7 +224,7 @@ topic ring 只保留容量/数据元数据与通知表。
 
 - **meta shm**：topic 通知表（`doorbell` / 等待位图 /
   `dirty` / notify 统计）、topic 目录；
-- **data shm**：topic ring、payload slot、`reserve_pos` / `committed_pos` / capacity / generation。
+- **data shm**：topic ring、payload slot、`ctrl` / `pub_seq` / capacity / generation。
 
 publisher 写 data 后 release 更新 meta 门铃；subscriber 等待 meta 门铃后读 data；
 daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
@@ -264,7 +264,7 @@ v0.3.0（协议 v12）已落地更彻底的简化：共享内存完全不再保�
 读游标由进程本地维护，订阅数不再受限，异常退出也不遗留槽位；此时 SHM-410 不再需要，
 SHM-414 的 meta 只保留 topic 通知表（`doorbell` / 等待位图 / `dirty`）。
 
-meta/data 分离后，publisher 必须按“data payload + committed_pos → meta doorbell/dirty”
+meta/data 分离后，publisher 必须按“data payload + active_idx/pub_seq → meta doorbell/dirty”
 的顺序 release 发布；subscriber 先 acquire 读取 meta 门铃，再读 data。topic
 销毁时同时失效 meta 通知项和 data ring，slot 通过 topic_id + generation 检测旧绑定。
 
@@ -347,7 +347,7 @@ v1.0.0 至少满足：
 
 ### 10.2 CI
 
-当前 v0.2.0 的 CI 验收项见 [CI 验收清单](ci-checklist.md)。正式 CI 应在此基础
+当前 v0.3.1 的 CI 验收项见 [CI 验收清单](ci-checklist.md)。正式 CI 应在此基础
 扩展为功能、32 位、崩溃和性能门槛：
 
 - 不继承先前方案中“单检查恒真、SKIP 计 PASS”的缺陷；

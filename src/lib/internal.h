@@ -1,15 +1,16 @@
 /*
- * 文件：internal.h
- * 创建日期：2026-11-06
- * 功能：公共 API 层与共享内存后端之间的最小内部契约。
- * 历史：
- *   2026-11-12 将 socket 类型和端点缓存完整移入具体后端。
- *   2026-11-26 裁剪为只保留共享内存后端，删除编译期后端选择与数据报帧解析。
- *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
- *   2026-12-03 上下文改为订阅列表，每个订阅独立持有回调和后端绑定。
+ * �ļ���internal.h
+ * �������ڣ�2026-11-06
+ * ���ܣ����� API ���빲���ڴ���֮�����С�ڲ���Լ��
+ * ��ʷ��
+ *   2026-11-12 �� socket ���ͺͶ˵㻺��������������ˡ�
+ *   2026-11-26 �ü�Ϊֻ���������ڴ��ˣ�ɾ�������ں��ѡ�������ݱ�֡������
+ *   2026-11-26 ������������˵��������ͷ�ļ�����βע�͡�
+ *   2026-12-03 �����ĸ�Ϊ�����б���ÿ�����Ķ������лص��ͺ�˰󶨡�
+ *   2026-12-28 ���°� doc/coding-standards.md ͳһͷ�ļ�����������롣
  */
-#ifndef PLEXUS_INTERNAL_H
-#define PLEXUS_INTERNAL_H
+#ifndef PLEXUS_INTERNAL_H_
+#define PLEXUS_INTERNAL_H_
 
 #include "plexus/plexus.h"
 
@@ -38,41 +39,41 @@ struct plx_ctx_s {
     plx_subscription_t *subscriptions;
     plx_sub_id_t next_sub_id;
     size_t subscription_count;
-    size_t poll_start;        /* 下一轮 poll 扫描起点，保证多订阅轮转公平 */
-    _Atomic int poll_guard;   /* 拒绝重入与并发 poll */
+    size_t poll_start;        /* ��һ�� poll ɨ����㣬��֤�ඩ����ת��ƽ */
+    _Atomic int poll_guard;   /* �ܾ������벢�� poll */
 };
 
 /*
- * 功能：计算稳定的 FNV-1a 64 位 topic 哈希。
- * 入参 topic：已经校验的非空字符串。
- * 返回值：用于本机资源命名的 64 位哈希。
- * 备注：哈希只用于生成本机资源名，接收侧仍做精确字符串匹配。
+ * ���ܣ������ȶ��� FNV-1a 64 λ topic ��ϣ��
+ * ��� topic���Ѿ�У��ķǿ��ַ�����
+ * ����ֵ�����ڱ�����Դ������ 64 λ��ϣ��
+ * ��ע����ϣֻ�������ɱ�����Դ�������ղ�������ȷ�ַ���ƥ�䡣
  */
 uint64_t plx_internal_topic_hash(const char *topic);
 
 /*
- * 功能：校验 topic 非空且长度不超过 PLX_MAX_TOPIC。
- * 入参 topic：待校验字符串，允许为空指针。
- * 出参 topic_len：可选的实际长度。
- * 返回值：合法返回 true，否则返回 false。
- * 备注：使用有界 strnlen，不读取 PLX_MAX_TOPIC+1 字节以外内容。
+ * ���ܣ�У�� topic �ǿ��ҳ��Ȳ����� PLX_MAX_TOPIC��
+ * ��� topic����У���ַ���������Ϊ��ָ�롣
+ * ���� topic_len����ѡ��ʵ�ʳ��ȡ�
+ * ����ֵ���Ϸ����� true�����򷵻� false��
+ * ��ע��ʹ���н� strnlen������ȡ PLX_MAX_TOPIC+1 �ֽ��������ݡ�
  */
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
 
-/* 测试停顿钩子阶段；仅在 PLX_TEST_HOOKS 构建中有效。 */
-#define PLX_TEST_STAGE_RESERVED 1        /* 已预留位置，尚未占槽 */
-#define PLX_TEST_STAGE_CLAIMED 2         /* 已独占槽位，尚未写 payload */
-#define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* 槽位已提交，尚未推进 committed_pos */
-#define PLX_TEST_STAGE_COMMITTED 4       /* 已推进 committed_pos，尚未置 dirty/门铃 */
-#define PLX_TEST_STAGE_PRE_WAIT 5        /* 已二次扫描，尚未进入 futex 等待 */
+/* ����ͣ�ٹ��ӽ׶Σ����� PLX_TEST_HOOKS ��������Ч�� */
+#define PLX_TEST_STAGE_RESERVED 1        /* ��ռ��׼��д��SeqLock ���ݱ����� */
+#define PLX_TEST_STAGE_CLAIMED 2         /* �Ѷ�ռ��λ����δд payload */
+#define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* ��λ SeqLock �ѱ�ż����δ�л� active_idx */
+#define PLX_TEST_STAGE_COMMITTED 4       /* ���л� active_idx����δ��������/���� */
+#define PLX_TEST_STAGE_PRE_WAIT 5        /* �Ѷ���ɨ�裬��δ���� futex �ȴ� */
 
 #ifdef PLX_TEST_HOOKS
-/* 由测试程序赋值；stage 取上面的宏，position 为写者预留的逻辑位置。 */
+/* �ɲ��Գ���ֵ��stage ȡ����ĺ꣬position Ϊд��Ԥ�����߼�λ�á� */
 extern void (*plx_test_hook)(int stage, uint64_t position);
 #endif
 
-/* 以下为后端实现钩子，语义与公共头文件一致：
- * 前三个管理生命周期，后五个对应公共 API。 */
+/* ����Ϊ���ʵ�ֹ��ӣ������빫��ͷ�ļ�һ�£�
+ * ǰ���������������ڣ��������Ӧ���� API�� */
 int plx_backend_init(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_check(plx_ctx_t *plx);
@@ -85,4 +86,4 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
                             plx_topic_stats_t *stats);
 
-#endif /* PLEXUS_INTERNAL_H */
+#endif /* PLEXUS_INTERNAL_H_ */

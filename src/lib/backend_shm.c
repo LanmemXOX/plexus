@@ -1,19 +1,16 @@
 /*
- * åˆ›å»ºæ—¥æœŸ: 2026-11-11
- * åŠŸèƒ½: ç”± plexusd åˆ†é…å…¨å±€ arena çš„å…±äº«å†…å­˜å‘å¸ƒè®¢é˜…åç«¯ï¼ˆæœ¬åˆ†æ”¯å”¯ä¸€å®ç°ï¼‰ã€‚
- * å†å²:
- *   2026-11-12 ç§»é™¤ io_uring å’Œ AF_UNIX æ•°æ®é¢ï¼Œæ”¹ä¸ºå…±äº« ring ä¸ futexã€‚
- *   2026-11-13 æ”¹ä¸º daemon æŒ‰é¡µåˆ†é…å›ºå®š topic åŒºåŸŸï¼Œæ§åˆ¶é¢ä»…ç”³è¯·ç©ºé—´ã€‚
- *   2026-11-24 ä»…å”¤é†’ç¡çœ è®¢é˜…è€…ï¼Œæ¶ˆæ¯æ§½ç›´æ¥ä¿å­˜ payload å¹¶éš”ç¦»çƒ­ç‚¹è¡Œã€‚
- *   2026-11-26 è£å‰ªä¸ºåªä¿ç•™å…±äº«å†…å­˜åç«¯ï¼Œåˆ é™¤ epoll å¯¹ç…§å®ç°ä¸ç¼–è¯‘æœŸé€‰æ‹©ï¼Œ
- *              æ–‡ä»¶ç”± backend_uring.c æ›´åä¸º backend_shm.cã€‚
- *   2026-11-26 åˆå¹¶åŒæ„çš„èµ„æºåä¸ flock è¾…åŠ©å‡½æ•°ï¼Œæ‹†åˆ† ring æ ¡éªŒå¹¶ç®€åŒ–è®¡æ•°ã€‚
- *   2026-11-26 poll ç­‰å¾…çŠ¶æ€ç»Ÿä¸€åœ¨å‡ºå£æ¸…é™¤ï¼Œé¿å…å¼‚å¸¸è·¯å¾„é—ç•™å”¤é†’æ ‡å¿—ã€‚
- *   2026-12-03 è®¢é˜…æ”¹ä¸ºæ¯è®¢é˜…ç‹¬ç«‹ç»‘å®šï¼Œplx_poll éå†å¤šè®¢é˜…ã€‚
- *   2026-12-03 å‘å¸ƒçƒ­è·¯å¾„ç§»é™¤ flockï¼Œåªå†™ slot / write_pos / wake_seq / dirtyã€‚
- *   2026-12-22 ç§»é™¤å…±äº«è®¢é˜…æ§½ä¸åˆ†ç‰‡æ³¨å†Œé”ï¼Œè¯»æ¸¸æ ‡æ”¹ä¸ºè¿›ç¨‹æœ¬åœ°ã€‚
- *   2026-12-22 v11 ç­‰å¾…è€…æ”¹ä¸ºè¿æ¥ä½å›¾ï¼›å‘å¸ƒåŒºåˆ†é¢„ç•™/å·²æäº¤ä½ç½®ï¼Œæ§½ä½ä½¿ç”¨å¸¦ owner çš„
- *              ç‹¬å  claimï¼Œpayload æŒ‰ 64 ä½åŸå­å­—è¯»å†™ã€‚
+ * ´´½¨ÈÕÆÚ: 2026-11-11
+ * ¹¦ÄÜ: ÓÉ plexusd ·ÖÅäÈ«¾Ö arena µÄ¹²ÏíÄÚ´æ·¢²¼¶©ÔÄºó¶Ë£¨±¾·ÖÖ§Î¨Ò»ÊµÏÖ£©¡£
+ * ÀúÊ·:
+ *   2026-11-12 ÒÆ³ı io_uring ºÍ AF_UNIX Êı¾İÃæ£¬¸ÄÎª¹²Ïí ring Óë futex¡£
+ *   2026-11-13 ¸ÄÎª daemon °´Ò³·ÖÅä¹Ì¶¨ topic ÇøÓò£¬¿ØÖÆÃæ½öÉêÇë¿Õ¼ä¡£
+ *   2026-11-24 ½ö»½ĞÑË¯Ãß¶©ÔÄÕß£¬ÏûÏ¢²ÛÖ±½Ó±£´æ payload ²¢¸ôÀëÈÈµãĞĞ¡£
+ *   2026-11-26 ²Ã¼ôÎªÖ»±£Áô¹²ÏíÄÚ´æºó¶Ë£¬ÎÄ¼ş¸üÃûÎª backend_shm.c¡£
+ *   2026-12-03 ¶©ÔÄ¸ÄÎªÃ¿¶©ÔÄ¶ÀÁ¢°ó¶¨£¬·¢²¼ÈÈÂ·¾¶ÒÆ³ı flock¡£
+ *   2026-12-22 v10~v12 no-slot ¼Ü¹¹¡¢Á¬½ÓÎ»Í¼¡¢¶ÀÁ¢ doorbell µÈ´ı×Ö¡£
+ *   2026-12-25 v13 4 ²Û SeqLock ³Ø + ctrl µ¥Ô­×Ó×Ö + memcpy ¿ì¿½±´ +
+ *              Ä¬ÈÏ direct ÃÅÁåÖ±»½£¨±£Áô daemon ºÏ²¢Í¨ÖªÄ£Ê½¿ÉÑ¡£©¡£
+ *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md ²¹Æë¶ÔÍâº¯Êı×¢ÊÍ¡¢ÊÍ·ÅÖÃ¿ÕÓëÏÔÊ½·µ»ØÖµ¼ì²é¡£
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -37,14 +34,22 @@
 #include <unistd.h>
 
 #define PLX_SHM_NAME_SIZE 64u
-/* æ§½ä½è¢«å ç”¨æ—¶æ¢ä½ç½®é‡è¯•çš„æ¬¡æ•°ï¼›è¶…è¿‡åè¿”å› PLX_ERR_BUSYï¼Œä¸é˜»å¡å…¶ä»–å†™è€…ã€‚ */
-#define PLX_SHM_PUB_ATTEMPTS 8u
-/* å•ä¸ªæ§½ä½ä¸Š CAS äº‰ç”¨çš„é‡è¯•ä¸Šé™ï¼›è¶…è¿‡å³è§†ä¸ºæ§½ä½è¢«å ç”¨ã€‚ */
-#define PLX_SHM_CLAIM_RETRIES 4u
+/* Ñ¡²Û CAS ÕùÓÃÖØÊÔÉÏÏŞ£»³¬¹ıºó·µ»Ø PLX_ERR_BUSY£¬²»×èÈûÆäËûĞ´Õß¡£ */
+#define PLX_SHM_CLAIM_RETRIES 64u
+/* ¶ÁÕßÖØÊÔÉÏÏŞ£»·ÀÖ¹¼«¶Ë²¢·¢ÏÂ×ÔĞıÎŞ½ç¡£ */
+#define PLX_SHM_READ_RETRIES 8u
+
+#if defined(__x86_64__) || defined(__i386__)
+#define PLX_CPU_PAUSE() __asm__ volatile("pause" ::: "memory")
+#elif defined(__aarch64__) || defined(__arm__)
+#define PLX_CPU_PAUSE() __asm__ volatile("yield" ::: "memory")
+#else
+#define PLX_CPU_PAUSE() ((void)0)
+#endif
 
 /*
- * æµ‹è¯•åœé¡¿é’©å­ï¼šä»…åœ¨å®šä¹‰ PLX_TEST_HOOKS æ—¶å¯ç”¨ï¼Œç”¨äºç¡®å®šæ€§åœ°æ„é€ 
- * â€œé¢„ç•™åæš‚åœ / å æ§½åæš‚åœ / æäº¤æ§½ä½åæš‚åœâ€çš„å¤šå†™è€…æ—¶åºã€‚
+ * ²âÊÔÍ£¶Ù¹³×Ó£º½öÔÚ¶¨Òå PLX_TEST_HOOKS Ê±ÆôÓÃ£¬ÓÃÓÚÈ·¶¨ĞÔµØ¹¹Ôì
+ * ¡°Õ¼²ÛºóÔİÍ£ / ²ÛÎ»±äÅ¼ºóÔİÍ£ / ÇĞ»» active_idx ºóÔİÍ£ / ×èÈûÇ°ÔİÍ£¡±Ê±Ğò¡£
  */
 #ifdef PLX_TEST_HOOKS
 void (*plx_test_hook)(int stage, uint64_t position) = NULL;
@@ -73,19 +78,21 @@ struct plx_shm_topic_s {
 
 struct plx_backend_sub_s {
     plx_shm_topic_t *topic;
-    uint64_t cursor; /* è¿›ç¨‹æœ¬åœ°è¯»æ¸¸æ ‡ï¼šå·²æ¶ˆè´¹åˆ°çš„é€»è¾‘å†™ä½ç½® */
+    uint64_t cursor; /* ½ø³Ì±¾µØ¶ÁÓÎ±ê£ºÒÑÏû·Ñµ½µÄ pub_seq */
 };
 
 typedef struct plx_shm_state_s {
     int arena_fd;
     int control_fd;
-    uint32_t connection_id;   /* daemon åˆ†é…çš„æ§åˆ¶è¿æ¥ ID */
-    bool connection_known;    /* æ˜¯å¦å·²ä»æ§åˆ¶å“åº”å–å¾—è¿æ¥ ID */
-    bool invalid;             /* æ§åˆ¶é¢å¤±è´¥åä¸Šä¸‹æ–‡å¤±æ•ˆï¼Œå¿…é¡»é‡æ–° plx_open */
+    uint32_t connection_id;      /* daemon ·ÖÅäµÄ¿ØÖÆÁ¬½Ó ID (0..255) */
+    bool connection_known;       /* ÊÇ·ñÒÑ´Ó¿ØÖÆÏìÓ¦È¡µÃÁ¬½Ó ID */
+    bool invalid;                /* ¿ØÖÆÃæÊ§°ÜºóÉÏÏÂÎÄÊ§Ğ§£¬±ØĞëÖØĞÂ plx_open */
+    bool waitv_supported;        /* futex_waitv ¿ÉÓÃĞÔ³Ö¾Ã»º´æ */
+    plx_shm_topic_t *last_topic; /* 1-entry topic ²éÕÒ»º´æ */
     plx_shm_topic_t *topics;
 } plx_shm_state_t;
 
-/* ç»Ÿè®¡ä½å›¾ä¸­çš„ç­‰å¾…è€…æ•°é‡ã€‚ */
+/* Í³¼ÆÎ»Í¼ÖĞµÄµÈ´ıÕßÊıÁ¿¡£ */
 static uint32_t plx_shm_waiter_total(const plx_shm_ring_t *ring)
 {
     uint32_t total = 0u;
@@ -102,33 +109,35 @@ static uint32_t plx_shm_waiter_total(const plx_shm_ring_t *ring)
     return total;
 }
 
-/* ç½®ä½æœ¬è¿æ¥åœ¨è¯¥ topic ä¸Šçš„ç­‰å¾…ä½ï¼›æ¯ä¸ªå»é‡ ring ç‹¬ç«‹ç½®ä½ã€‚ */
+/* ÖÃÎ»±¾Á¬½ÓÔÚ¸Ã topic ÉÏµÄµÈ´ıÎ»£»Ã¿¸öÈ¥ÖØ ring ¶ÀÁ¢ÖÃÎ»¡£ */
 static void plx_shm_waiter_enter(plx_shm_state_t *state, plx_shm_ring_t *ring)
 {
     uint64_t mask = UINT64_C(1) << (state->connection_id % 64u);
 
+    /* ·µ»ØµÄ¾ÉÎ»Í¼½öÓÃÓÚÕï¶Ï£¬ÖÃÎ»±¾Éí¼´Íê³ÉµÈ´ıµÇ¼Ç¡£ */
     (void)atomic_fetch_or_explicit(
         &ring->waiter_bitmap[state->connection_id / 64u], mask,
         memory_order_acq_rel);
 }
 
-/* æ’¤é”€æœ¬è¿æ¥åœ¨è¯¥ topic ä¸Šçš„ç­‰å¾…ä½ï¼›æ¯ä¸ªå»é‡ ring ç‹¬ç«‹æ¸…ä½ã€‚ */
+/* ³·Ïú±¾Á¬½ÓÔÚ¸Ã topic ÉÏµÄµÈ´ıÎ»£»Ã¿¸öÈ¥ÖØ ring ¶ÀÁ¢ÇåÎ»£¬²»Çå armed¡£ */
 static void plx_shm_waiter_leave(plx_shm_state_t *state, plx_shm_ring_t *ring)
 {
     uint64_t mask = UINT64_C(1) << (state->connection_id % 64u);
 
+    /* ·µ»ØµÄ¾ÉÎ»Í¼½öÓÃÓÚÕï¶Ï£¬ÇåÎ»±¾Éí¼´³·ÏúµÈ´ıµÇ¼Ç¡£ */
     (void)atomic_fetch_and_explicit(
         &ring->waiter_bitmap[state->connection_id / 64u], ~mask,
         memory_order_acq_rel);
 }
 
-/* æ§åˆ¶é¢å¤±è´¥åä¸Šä¸‹æ–‡å¤±æ•ˆï¼šå·²æœ‰æ˜ å°„ä¸å¾—å†ä½¿ç”¨æ—§è¿æ¥ ID å†™ä½å›¾æˆ– claimã€‚ */
+/* ¿ØÖÆÃæÊ§°ÜºóÉÏÏÂÎÄÊ§Ğ§£ºÒÑÓĞÓ³Éä²»µÃÔÙÊ¹ÓÃ¾ÉÁ¬½Ó ID Ğ´Î»Í¼»òÕ¼²Û¡£ */
 static bool plx_shm_state_ok(const plx_shm_state_t *state)
 {
     return state != NULL && !state->invalid;
 }
 
-/* æŒ‰ç»™å®šæ ¼å¼ç”Ÿæˆå½“å‰ç”¨æˆ·çš„ daemon èµ„æºåã€‚ */
+/* °´¸ø¶¨¸ñÊ½Éú³Éµ±Ç°ÓÃ»§µÄ daemon ×ÊÔ´Ãû¡£ */
 static int plx_shm_format_name(char *buf, size_t size, const char *format)
 {
     int written = 0;
@@ -141,7 +150,7 @@ static int plx_shm_format_name(char *buf, size_t size, const char *format)
     return result;
 }
 
-/* æŸ¥è¯¢æœ¬æœºé¡µå¤§å°å¹¶æ£€æŸ¥ç³»ç»Ÿè¿”å›å€¼ã€‚ */
+/* ²éÑ¯±¾»úÒ³´óĞ¡²¢¼ì²éÏµÍ³·µ»ØÖµ¡£ */
 static int plx_shm_page_size(size_t *page_size)
 {
     long value = 0;
@@ -158,41 +167,56 @@ out:
     return result;
 }
 
-/* æ ¡éªŒ daemon è¿”å›çš„ ring å¸ƒå±€ã€å›ºå®šå®¹é‡å’ŒåŸå­èƒ½åŠ›ã€‚ */
+/* Ğ£Ñé daemon ·µ»ØµÄ ring ²¼¾Ö¡¢¹Ì¶¨ 4 ²ÛÈİÁ¿¡¢Í¨ÖªÄ£Ê½ºÍÔ­×ÓÄÜÁ¦¡£ */
 static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
                             uint64_t capacity, const char *topic)
 {
+    uint64_t topic_hash = 0u;
+    const void *nul = NULL;
+    int cmp = 0;
+    uint32_t ring_state = 0u;
     bool atomics_lock_free = false;
     int result = PLX_OK;
 
-    atomics_lock_free = atomic_is_lock_free(&ring->reserve_pos) &&
-                        atomic_is_lock_free(&ring->committed_pos) &&
-                        atomic_is_lock_free(&ring->wake_seq) &&
+    atomics_lock_free = atomic_is_lock_free(&ring->ctrl) &&
+                        atomic_is_lock_free(&ring->pub_seq) &&
                         atomic_is_lock_free(&ring->doorbell) &&
-                        atomic_is_lock_free(&ring->waiter_bitmap[0]) &&
+                        atomic_is_lock_free(&ring->armed) &&
                         atomic_is_lock_free(&ring->dirty) &&
+                        atomic_is_lock_free(&ring->wake_seq) &&
                         atomic_is_lock_free(&ring->notify_count) &&
                         atomic_is_lock_free(&ring->wake_calls) &&
+                        atomic_is_lock_free(&ring->waiter_bitmap[0]) &&
                         atomic_is_lock_free(&ring->generation);
     if (!atomics_lock_free) {
         result = PLX_ERR_PROTO;
         goto out;
     }
-    /* å¤´éƒ¨å­—æ®µå¿…é¡»ä¸æœ¬è¿›ç¨‹ç¼–è¯‘æœŸçš„åè®®ç‰ˆæœ¬ä¸€è‡´ã€‚ */
+    /* Í·²¿×Ö¶Î±ØĞëÓë±¾½ø³Ì±àÒëÆÚµÄĞ­Òé°æ±¾Ò»ÖÂ¡£ */
     if (ring->magic != PLX_SHM_PROTOCOL_MAGIC ||
         ring->version != PLX_SHM_PROTOCOL_VERSION ||
         ring->header_size != sizeof(*ring) ||
         ring->payload_capacity != PLX_SHM_PAYLOAD_CAPACITY ||
-        ring->mapping_size != region_size || ring->capacity != capacity ||
-        capacity < PLX_SHM_MIN_SLOTS || capacity > UINT32_MAX) {
+        ring->mapping_size != region_size ||
+        ring->capacity != PLX_SHM_SLOT_COUNT ||
+        capacity != PLX_SHM_SLOT_COUNT) {
         result = PLX_ERR_PROTO;
         goto out;
     }
-    /* topic æ ‡è¯†å¿…é¡»åŒ¹é…ï¼Œä¸” ring å·²ç”± daemon å‘å¸ƒä¸ºå°±ç»ªã€‚ */
-    if (ring->topic_hash != plx_internal_topic_hash(topic) ||
-        memchr(ring->topic, '\0', sizeof(ring->topic)) == NULL ||
-        strcmp(ring->topic, topic) != 0 ||
-        atomic_load_explicit(&ring->state, memory_order_acquire) != PLX_SHM_RING_READY) {
+    if (ring->notify_mode != PLX_SHM_NOTIFY_DIRECT &&
+        ring->notify_mode != PLX_SHM_NOTIFY_DAEMON) {
+        result = PLX_ERR_PROTO;
+        goto out;
+    }
+    /* topic ±êÊ¶±ØĞëÆ¥Åä£¬ÇÒ ring ÒÑÓÉ daemon ·¢²¼Îª¾ÍĞ÷¡£ */
+    topic_hash = plx_internal_topic_hash(topic);
+    nul = memchr(ring->topic, '\0', sizeof(ring->topic));
+    if (nul != NULL) {
+        cmp = strcmp(ring->topic, topic);
+    }
+    ring_state = atomic_load_explicit(&ring->state, memory_order_acquire);
+    if (ring->topic_hash != topic_hash || nul == NULL || cmp != 0 ||
+        ring_state != PLX_SHM_RING_READY) {
         result = PLX_ERR_PROTO;
     }
 
@@ -200,7 +224,7 @@ out:
     return result;
 }
 
-/* åˆ¤æ–­å®¢æˆ·ç«¯ç¼“å­˜çš„ topic æ˜ å°„æ˜¯å¦ä»æŒ‡å‘ daemon å½“å‰ä»£é™…ã€‚ */
+/* ÅĞ¶Ï¿Í»§¶Ë»º´æµÄ topic Ó³ÉäÊÇ·ñÈÔÖ¸Ïò daemon µ±Ç°´ú¼Ê¡£ */
 static bool plx_shm_topic_ready(const plx_shm_topic_t *entry)
 {
     return entry != NULL && entry->ring != NULL &&
@@ -210,15 +234,23 @@ static bool plx_shm_topic_ready(const plx_shm_topic_t *entry)
                entry->generation;
 }
 
-/* åœ¨å·²åˆå§‹åŒ– topic é“¾è¡¨ä¸­æŸ¥æ‰¾ç²¾ç¡®å­—ç¬¦ä¸²ã€‚ */
+/* ÔÚÒÑ³õÊ¼»¯ topic Á´±íÖĞ²éÕÒ¾«È·×Ö·û´®£¬ÓÅÏÈÃüÖĞ 1-entry »º´æ¡£ */
 static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state,
                                            const char *topic)
 {
     plx_shm_topic_t *entry = NULL;
+    int cmp = 0;
 
+    if (state->last_topic != NULL &&
+        strcmp(state->last_topic->topic, topic) == 0) {
+        entry = state->last_topic;
+        goto out;
+    }
     entry = state->topics;
     while (entry != NULL) {
-        if (strcmp(entry->topic, topic) == 0) {
+        cmp = strcmp(entry->topic, topic);
+        if (cmp == 0) {
+            state->last_topic = entry;
             goto out;
         }
         entry = entry->next;
@@ -228,7 +260,7 @@ out:
     return entry;
 }
 
-/* å»ºç«‹è¿›ç¨‹çº§æ§åˆ¶è¿æ¥ï¼›å·²æœ‰è¿æ¥æ—¶ç›´æ¥å¤ç”¨ã€‚ */
+/* ½¨Á¢½ø³Ì¼¶¿ØÖÆÁ¬½Ó£»ÒÑÓĞÁ¬½ÓÊ±Ö±½Ó¸´ÓÃ¡£ */
 static int plx_shm_control_connect(plx_shm_state_t *state)
 {
     struct sockaddr_un address;
@@ -241,9 +273,9 @@ static int plx_shm_control_connect(plx_shm_state_t *state)
     if (state->control_fd >= 0) {
         goto out;
     }
-    (void)memset(&address, 0, sizeof(address)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(&timeout, 0, sizeof(timeout)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(path, 0, sizeof(path)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&address, 0, sizeof(address));
+    memset(&timeout, 0, sizeof(timeout));
+    memset(path, 0, sizeof(path));
     result = plx_shm_format_name(path, sizeof(path), PLXD_SOCKET_PATH_FORMAT);
     if (result != PLX_OK) {
         goto out;
@@ -265,7 +297,7 @@ static int plx_shm_control_connect(plx_shm_state_t *state)
         goto close_fail;
     }
     address.sun_family = AF_UNIX;
-    (void)memcpy(address.sun_path, path, strlen(path) + 1u); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memcpy(address.sun_path, path, strlen(path) + 1u);
     do {
         rv = connect(fd, (struct sockaddr *)&address, sizeof(address));
     } while (rv < 0 && errno == EINTR);
@@ -279,12 +311,12 @@ static int plx_shm_control_connect(plx_shm_state_t *state)
 
 close_fail:
     rv = close(fd);
-    (void)rv; /* ä¿ç•™åŸå§‹è¿æ¥é”™è¯¯ã€‚ */
+    (void)rv; /* ±£ÁôÔ­Ê¼Á¬½Ó´íÎó¡£ */
 out:
     return result;
 }
 
-/* å…³é—­æ§åˆ¶è¿æ¥ï¼›daemon æ®æ­¤é‡Šæ”¾æœ¬è¿›ç¨‹æ³¨å†Œçš„å…¨éƒ¨ topicã€‚ */
+/* ¹Ø±Õ¿ØÖÆÁ¬½Ó£»daemon ¾İ´ËÊÍ·Å±¾½ø³Ì×¢²áµÄÈ«²¿ topic¡£ */
 static void plx_shm_control_close(plx_shm_state_t *state)
 {
     int rv = 0;
@@ -295,11 +327,11 @@ static void plx_shm_control_close(plx_shm_state_t *state)
         } while (rv < 0 && errno == EINTR);
         state->control_fd = -1;
     }
-    /* è¿æ¥ ID éšè¿æ¥å¤±æ•ˆï¼šæ—§æ˜ å°„ä¸å¾—å†ä½¿ç”¨æ—§ ID å†™ç­‰å¾…ä½å›¾æˆ–æ§½ claimã€‚ */
+    /* Á¬½Ó ID ËæÁ¬½ÓÊ§Ğ§£º¾ÉÓ³Éä²»µÃÔÙÊ¹ÓÃ¾É ID Ğ´µÈ´ıÎ»Í¼»ò²Û owner¡£ */
     state->connection_known = false;
 }
 
-/* é€šè¿‡è¿›ç¨‹çº§ SOCK_SEQPACKET æ§åˆ¶è¿æ¥ç”³è¯·å›ºå®š topic åŒºåŸŸã€‚ */
+/* Í¨¹ı½ø³Ì¼¶ SOCK_SEQPACKET ¿ØÖÆÁ¬½ÓÉêÇë¹Ì¶¨ topic ÇøÓò¡£ */
 static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
                                  size_t max_size,
                                  plxd_init_response_t *response)
@@ -308,14 +340,14 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
     ssize_t io_size = 0;
     int result = PLX_OK;
 
-    (void)memset(&request, 0, sizeof(request)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(response, 0, sizeof(*response)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&request, 0, sizeof(request));
+    memset(response, 0, sizeof(*response));
     request.magic = PLX_SHM_PROTOCOL_MAGIC;
     request.version = PLX_SHM_PROTOCOL_VERSION;
     request.request_size = sizeof(request);
     request.operation = PLXD_OP_INIT_TOPIC;
     request.max_size = max_size;
-    (void)memcpy(request.topic, topic, strlen(topic) + 1u); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memcpy(request.topic, topic, strlen(topic) + 1u);
     result = plx_shm_control_connect(state);
     if (result != PLX_OK) {
         goto out;
@@ -338,21 +370,21 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
         result = PLX_ERR_PROTO;
         goto close_fail;
     }
-    /* è¿æ¥ ID éšæ§åˆ¶è¿æ¥å˜åŒ–ï¼Œæ¯æ¬¡æˆåŠŸå“åº”éƒ½åˆ·æ–°ï¼Œä¾›ç­‰å¾…ä½å›¾å’Œæ§½ owner ä½¿ç”¨ã€‚ */
+    /* Á¬½Ó ID Ëæ¿ØÖÆÁ¬½Ó±ä»¯£¬Ã¿´Î³É¹¦ÏìÓ¦¶¼Ë¢ĞÂ£¬¹©µÈ´ıÎ»Í¼ºÍ²Û owner Ê¹ÓÃ¡£ */
     state->connection_id = (uint32_t)response->connection_id;
     state->connection_known = true;
     result = response->status;
     goto out;
 
 close_fail:
-    /* æ§åˆ¶é¢å¤±è´¥ä¸€å¾‹è®©ä¸Šä¸‹æ–‡å¤±æ•ˆï¼Œè°ƒç”¨æ–¹å¿…é¡»é‡æ–° plx_openï¼Œé¿å…æ—§ ID ç»§ç»­å†™å…±äº«å†…å­˜ã€‚ */
+    /* ¿ØÖÆÃæÊ§°ÜÒ»ÂÉÈÃÉÏÏÂÎÄÊ§Ğ§£¬µ÷ÓÃ·½±ØĞëÖØĞÂ plx_open£¬±ÜÃâ¾É ID ¼ÌĞøĞ´¹²ÏíÄÚ´æ¡£ */
     state->invalid = true;
     plx_shm_control_close(state);
 out:
     return result;
 }
 
-/* ç”³è¯·å¹¶æ˜ å°„ä¸€ä¸ªå›ºå®š topic åŒºåŸŸï¼ŒåŠ å…¥ä¸Šä¸‹æ–‡ç¼“å­˜ã€‚ */
+/* ÉêÇë²¢Ó³ÉäÒ»¸ö¹Ì¶¨ topic ÇøÓò£¬¼ÓÈëÉÏÏÂÎÄ»º´æ¡£ */
 static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
     plx_shm_state_t *state = plx->backend_state;
@@ -363,14 +395,15 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     char arena_name[PLX_SHM_NAME_SIZE];
     size_t page_size = 0u;
     size_t mapping_size = 0u;
+    size_t min_region = sizeof(plx_shm_ring_t) +
+                        ((size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t));
     off_t mapping_offset = 0;
-    uint64_t expected_capacity = 0u;
     int rv = 0;
     int result = PLX_OK;
 
-    (void)memset(&response, 0, sizeof(response)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(&info, 0, sizeof(info)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(arena_name, 0, sizeof(arena_name)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&response, 0, sizeof(response));
+    memset(&info, 0, sizeof(info));
+    memset(arena_name, 0, sizeof(arena_name));
     result = plx_shm_request_topic(state, topic, max_size, &response);
     if (result != PLX_OK) {
         goto out;
@@ -380,20 +413,16 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
         goto out;
     }
     if (response.region_size < max_size ||
-        response.region_size < sizeof(plx_shm_ring_t) ||
-        response.region_size % page_size != 0u || response.offset % page_size != 0u ||
-        response.offset > (uint64_t)INT64_MAX) {
+        response.region_size < min_region ||
+        response.region_size % page_size != 0u ||
+        response.offset % page_size != 0u ||
+        response.offset > (uint64_t)INT64_MAX ||
+        response.capacity != PLX_SHM_SLOT_COUNT) {
         result = PLX_ERR_PROTO;
         goto out;
     }
     mapping_offset = (off_t)response.offset;
     if (mapping_offset < 0 || (uint64_t)mapping_offset != response.offset) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    expected_capacity = (response.region_size - sizeof(plx_shm_ring_t)) /
-                        sizeof(plx_shm_slot_t);
-    if (expected_capacity != response.capacity || response.capacity < PLX_SHM_MIN_SLOTS) {
         result = PLX_ERR_PROTO;
         goto out;
     }
@@ -416,7 +445,8 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
         }
     }
     rv = fstat(state->arena_fd, &info);
-    if (rv < 0 || info.st_size < 0 || response.offset > UINT64_MAX - response.region_size ||
+    if (rv < 0 || info.st_size < 0 ||
+        response.offset > UINT64_MAX - response.region_size ||
         (uint64_t)info.st_size < response.offset + response.region_size) {
         result = PLX_ERR_IO;
         goto out;
@@ -437,7 +467,7 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
         result = PLX_ERR_NOMEM;
         goto map_fail;
     }
-    (void)memcpy(entry->topic, topic, strlen(topic) + 1u); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memcpy(entry->topic, topic, strlen(topic) + 1u);
     entry->requested_size = max_size;
     entry->offset = response.offset;
     entry->region_size = response.region_size;
@@ -447,134 +477,200 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     entry->ring = ring;
     entry->next = state->topics;
     state->topics = entry;
+    state->last_topic = entry;
     goto out;
 
 map_fail:
     rv = munmap(ring, mapping_size);
-    (void)rv; /* æ˜ å°„å¤±è´¥è·¯å¾„ä¸è¦†ç›–é¦–ä¸ªé”™è¯¯ã€‚ */
+    (void)rv; /* Ó³ÉäÊ§°ÜÂ·¾¶²»¸²¸ÇÊ×¸ö´íÎó¡£ */
 out:
     return result;
 }
 
-/* é¢„ç•™ä¸€ä¸ªå•è°ƒå†™ä½ç½®ï¼Œä¸ä¾èµ–è®¢é˜…è€…æ¸¸æ ‡ã€‚ */
-/*
- * åŠŸèƒ½ï¼šä¸ºæœ€æ–°å€¼å†™å…¥é¢„ç•™ä¸€ä¸ªå•è°ƒä½ç½®ã€‚
- * å…¥å‚ ringï¼šç›®æ ‡ topic ringã€‚
- * å‡ºå‚ positionï¼šè¿”å›é¢„ç•™çš„é€»è¾‘ä½ç½®ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œä½ç½®åºå·è€—å°½è¿”å› PLX_ERR_IOã€‚
- * å¤‡æ³¨ï¼šå‘å¸ƒè·¯å¾„ä¸ä¾èµ–è®¢é˜…è€…æ¸¸æ ‡ï¼Œä¹Ÿä¸åšå®¹é‡èƒŒå‹ï¼›é¢„ç•™åªä»£è¡¨å ä½ï¼Œæœªæäº¤å‰è¯»è€…ä¸å¯è§ã€‚
- */
-static int plx_shm_reserve(plx_shm_ring_t *ring, uint64_t *position)
+/* °Ñ payload Ğ´ÈëÖ¸¶¨²Û£»Ä¬ÈÏÓÃ memcpy£¬ÑÏ¸ñÄ£Ê½ÏÂ×ß 64 Î»Ô­×Ó×Ö¡£ */
+static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t len)
 {
-    int result = PLX_OK;
-
-    *position = atomic_fetch_add_explicit(&ring->reserve_pos, 1u,
-                                          memory_order_acq_rel);
-    if (*position >= PLX_SHM_CLAIM_POS_MASK) {
-        /* 48 ä½ä½ç½®åºå·è€—å°½ï¼›å®é™…ä¸å¯è¾¾ï¼Œä¿ç•™ä¸ºæ˜¾å¼å¤±è´¥è€Œä¸æ˜¯é™é»˜å›ç»•ã€‚ */
-        result = PLX_ERR_IO;
-    }
-    return result;
-}
-
-/*
- * åŠŸèƒ½ï¼šç‹¬å ä¸€ä¸ªæ¶ˆæ¯æ§½å¹¶å†™å…¥ payloadï¼Œå¤±è´¥æ—¶è¿”å› false ç”±è°ƒç”¨æ–¹æ¢ä½ç½®é‡è¯•ã€‚
- * å…¥å‚ ringï¼šç›®æ ‡ topic ringã€‚
- * å…¥å‚ ownerï¼šæœ¬è¿æ¥ IDï¼Œå†™å…¥ claim çš„ owner å­—æ®µï¼Œå´©æºƒåç”± daemon å›æ”¶ã€‚
- * å…¥å‚ positionï¼šå·²é¢„ç•™çš„é€»è¾‘ä½ç½®ã€‚
- * å…¥å‚ data / lenï¼špayloadã€‚
- * å‡ºå‚ committedï¼šæˆåŠŸæ—¶è¿”å› trueã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼›å‚æ•°è¶Šç•Œè¿”å› PLX_ERR_INVALã€‚
- * å¤‡æ³¨ï¼šå æ§½æ¡ä»¶æ˜¯â€œæ§½ä½å½“å‰æ²¡æœ‰å†™è€…ï¼Œä¸”æ§½å†…ä½ç½®ä¸¥æ ¼æ—©äºæœ¬æ¬¡ä½ç½®â€ã€‚
- *       å› æ­¤ä»è¢«æš‚åœ/å´©æºƒå†™è€…ç‹¬å çš„æ§½ã€ä»¥åŠå·²è¢«æ›´æ–°ä¸€åœˆå†™å…¥çš„æ§½éƒ½ä¼šè¢«æ‹’ç»ï¼Œ
- *       æš‚åœå†™è€…æ¢å¤åä¸ä¼šè¦†ç›–æ–°æ•°æ®ï¼›è¢«æ”¾å¼ƒçš„é¢„ç•™ä½ç½®ä¹Ÿä¸ä¼šè®©åç»­åœˆæ¬¡å¡æ­»ã€‚
- */
-static int plx_shm_claim_and_fill(plx_shm_ring_t *ring, uint32_t owner,
-                                  uint64_t position, const void *data,
-                                  size_t len, bool *committed)
-{
-    plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
-    plx_shm_slot_t *slot = &slots[position % ring->capacity];
-    uint64_t desired = PLX_SHM_CLAIM_WRITING |
-                       ((uint64_t)owner << PLX_SHM_CLAIM_OWNER_SHIFT) |
-                       (position + 1u);
-    uint64_t claim = 0u;
-    uint64_t stored = 0u;
+#ifdef PLX_STRICT_ATOMIC_COPY
     uint64_t word = 0u;
     size_t words = 0u;
     size_t index = 0u;
-    unsigned attempt = 0u;
-    bool claimed = false;
-    int result = PLX_OK;
+    size_t chunk = 0u;
 
-    *committed = false;
-    if (len > PLX_MAX_PAYLOAD) {
-        result = PLX_ERR_INVAL;
-        goto out;
-    }
-    claim = atomic_load_explicit(&slot->claim, memory_order_acquire);
-    for (attempt = 0u; attempt < PLX_SHM_CLAIM_RETRIES; attempt++) {
-        uint64_t committed = 0u;
-
-        if ((claim & PLX_SHM_CLAIM_WRITING) != 0u) {
-            goto out; /* æ§½ä½ä»è¢«å…¶ä»–å†™è€…ç‹¬å ã€‚ */
-        }
-        stored = claim & PLX_SHM_CLAIM_POS_MASK;
-        if (stored != 0u && stored > position) {
-            goto out; /* æ§½å†…ä½ç½®ä¸æ—©äºæœ¬æ¬¡ä½ç½®ï¼šå±äºæ›´æ–°ä¸€åœˆï¼Œä¸å¾—å›å†™æ—§æ•°æ®ã€‚ */
-        }
-        /* åªå…è®¸è¦†ç›–â€œç©ºæ§½â€æˆ–â€œæ§½å†…å·²å®Œæˆä½ç½®ä¸¥æ ¼æ—©äº committed_posâ€çš„æ§½ï¼Œ
-         * ä»è€Œä¿æŠ¤æœ€åä¸€ä¸ªå·²æäº¤æ ·æœ¬ï¼ˆcommitted_pos - 1ï¼‰ä¸è¢«ç»•å›è¦†ç›–ã€‚ */
-        committed = atomic_load_explicit(&ring->committed_pos, memory_order_acquire);
-        if (stored != 0u && stored >= committed) {
-            goto out;
-        }
-        if (atomic_compare_exchange_weak_explicit(&slot->claim, &claim, desired,
-                memory_order_acq_rel, memory_order_acquire)) {
-            claimed = true;
-            break;
-        }
-    }
-    if (!claimed) {
-        goto out; /* CAS äº‰ç”¨è¶…è¿‡é‡è¯•ä¸Šé™ã€‚ */
-    }
-    PLX_TEST_HOOK(PLX_TEST_STAGE_CLAIMED, position);
-    /* payload ç”¨ relaxed åŸå­å­—å†™å…¥ï¼Œå†™å‰è¡¥ release fence ä¸è¯»ä¾§ acquire fence é…å¯¹ã€‚ */
-    atomic_thread_fence(memory_order_release);
     words = (len + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
     for (index = 0u; index < words; index++) {
-        (void)memset(&word, 0, sizeof(word)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-        (void)memcpy(&word, (const uint8_t *)data + index * sizeof(uint64_t),
-                     len - index * sizeof(uint64_t) >= sizeof(uint64_t) ?
-                     sizeof(uint64_t) : len - index * sizeof(uint64_t));
+        word = 0u;
+        chunk = len - index * sizeof(uint64_t);
+        if (chunk > sizeof(uint64_t)) {
+            chunk = sizeof(uint64_t);
+        }
+        memcpy(&word, (const uint8_t *)data + index * sizeof(uint64_t),
+                     chunk); /* ·µ»ØÖµ½öÎªÄ¿±êµØÖ·¡£ */
         atomic_store_explicit(&slot->payload[index], word, memory_order_relaxed);
     }
-    atomic_store_explicit(&slot->payload_len, (uint32_t)len, memory_order_release);
-    /* æ¸… WRITING å³æäº¤ï¼›owner ä½ä¿ç•™ï¼Œä»…ç”¨äºå´©æºƒå›æ”¶æ—¶è¯†åˆ«å½’å±ã€‚ */
-    atomic_store_explicit(&slot->claim, desired & ~PLX_SHM_CLAIM_WRITING,
-                          memory_order_release);
-    PLX_TEST_HOOK(PLX_TEST_STAGE_SLOT_COMMITTED, position);
-    *committed = true;
-
-out:
-    return result;
+#else
+    if (len > 0u) {
+        memcpy((void *)slot->payload, data, len);
+    }
+#endif
 }
 
-/* æŠŠå·²æäº¤ä½ç½®å•è°ƒæ¨è¿›åˆ° nextï¼Œç»ä¸å›é€€ã€‚ */
-static void plx_shm_commit_advance(plx_shm_ring_t *ring, uint64_t next)
+/* ´ÓÖ¸¶¨²Û¿½±´ payload µ½±¾µØ»º³å£»Ä¬ÈÏÓÃ memcpy£¬ÑÏ¸ñÄ£Ê½ÏÂ×ß 64 Î»Ô­×Ó×Ö¡£ */
+static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
+                                   size_t len)
 {
-    uint64_t current = atomic_load_explicit(&ring->committed_pos,
-                                            memory_order_acquire);
+#ifdef PLX_STRICT_ATOMIC_COPY
+    uint64_t word = 0u;
+    size_t words = 0u;
+    size_t index = 0u;
+    size_t chunk = 0u;
 
-    while (next > current) {
-        if (atomic_compare_exchange_weak_explicit(&ring->committed_pos, &current,
-                next, memory_order_acq_rel, memory_order_acquire)) {
+    words = (len + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
+    for (index = 0u; index < words; index++) {
+        word = atomic_load_explicit(&slot->payload[index], memory_order_relaxed);
+        chunk = len - index * sizeof(uint64_t);
+        if (chunk > sizeof(uint64_t)) {
+            chunk = sizeof(uint64_t);
+        }
+        memcpy(dst + index * sizeof(uint64_t), &word, chunk);
+    }
+#else
+    if (len > 0u) {
+        memcpy(dst, (const void *)slot->payload, len);
+    }
+#endif
+}
+
+/*
+ * ¹¦ÄÜ£ºÍ¨¹ı ctrl µ¥Ô­×Ó×Ö¶ÀÕ¼Ò»¸ö·Ç active ¿ÕÏĞ²Û¡£
+ * ±¸×¢£ºslot_owner[i] ´æ connection_id + 1u£¬0 ±íÊ¾¿ÕÏĞ¡£
+ */
+static bool plx_shm_acquire_slot(plx_shm_ring_t *ring, uint32_t owner_token,
+                                 uint32_t *slot_idx_out)
+{
+    uint64_t ctrl = 0u;
+    uint64_t next_ctrl = 0u;
+    uint32_t active = 0u;
+    uint32_t start = 0u;
+    uint32_t step = 0u;
+    uint32_t idx = 0u;
+    uint32_t retry = 0u;
+    bool acquired = false;
+    bool swapped = false;
+
+    ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
+    for (retry = 0u; retry < PLX_SHM_CLAIM_RETRIES; retry++) {
+        active = PLX_TB_ACTIVE(ctrl);
+        start = (owner_token + retry) % (PLX_SHM_SLOT_COUNT - 1u);
+        for (step = 0u; step < (PLX_SHM_SLOT_COUNT - 1u); step++) {
+            idx = (active + 1u + ((start + step) % (PLX_SHM_SLOT_COUNT - 1u))) %
+                  PLX_SHM_SLOT_COUNT;
+            if (PLX_TB_OWNER(ctrl, idx) != 0u) {
+                continue;
+            }
+            next_ctrl = PLX_TB_BUMP_GEN(PLX_TB_SET_OWNER(ctrl, idx, owner_token));
+            swapped = atomic_compare_exchange_weak_explicit(&ring->ctrl, &ctrl, next_ctrl,
+                    memory_order_acq_rel, memory_order_acquire);
+            if (swapped) {
+                *slot_idx_out = idx;
+                acquired = true;
+                goto out;
+            }
+            /* ctrl ÒÑ±ä»¯£¬Á¢¿Ì°´×îĞÂÖµÖØÊÔ£¬±ÜÃâÓÃ¹ıÆÚ active/owner¡£ */
             break;
         }
+        if (step == (PLX_SHM_SLOT_COUNT - 1u)) {
+            /* 3 ¸ö·Ç active ²ÛÈ«±»ÆäËûĞ´Õß¶ÀÕ¼£¬Ö±½ÓÓĞ½çÊ§°Ü·µ»Ø BUSY¡£ */
+            goto out;
+        }
+        if (retry >= 4u) {
+            PLX_CPU_PAUSE();
+        }
     }
+
+out:
+    return acquired;
 }
 
-/* ä»è®¢é˜…å¯¹åº”çš„ ring è¯»å–å½“å‰æœ€æ–°å·²æäº¤ payloadï¼Œå¤åˆ¶åˆ°æœ¬åœ°ååŒæ­¥å›è°ƒã€‚ */
+/*
+ * ¹¦ÄÜ£ºÍ¨¹ı ctrl µ¥Ô­×Ó×ÖÊÍ·Å²Û¹éÊô£¬²¢ÔÚ°æ±¾¸üĞÂÊ±ÇĞ»» active_idx¡£
+ * ±¸×¢£º¼´Ê¹±¾Ğ´Õß°æ±¾ÂäºóÓÚµ±Ç° active£¬Ò²±ØĞëÊÍ·Å owner£¬¾ø²»»ØÍË active_idx¡£
+ */
+static bool plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
+                                 uint32_t owner_token, uint64_t my_version)
+{
+    plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
+    uint64_t ctrl = 0u;
+    uint64_t next_ctrl = 0u;
+    uint32_t active = 0u;
+    uint64_t active_ver = 0u;
+    bool became_active = false;
+    bool swapped = false;
+
+    ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
+    for (;;) {
+        active = PLX_TB_ACTIVE(ctrl);
+        active_ver = atomic_load_explicit(&slots[active].version,
+                                          memory_order_acquire);
+        next_ctrl = PLX_TB_SET_OWNER(ctrl, slot_idx, 0u);
+        became_active = false;
+        if (PLX_TB_OWNER(ctrl, slot_idx) != owner_token) {
+            /* ÒÑ±»Òì³£»ØÊÕÂß¼­½Ó¹Ü£¬²»ÔÙ¸Ä¶¯ ctrl¡£ */
+            goto out;
+        }
+        if (my_version > active_ver) {
+            next_ctrl = PLX_TB_SET_ACTIVE(next_ctrl, slot_idx);
+            became_active = true;
+        }
+        next_ctrl = PLX_TB_BUMP_GEN(next_ctrl);
+        swapped = atomic_compare_exchange_weak_explicit(&ring->ctrl, &ctrl, next_ctrl,
+                memory_order_acq_rel, memory_order_acquire);
+        if (swapped) {
+            goto out;
+        }
+    }
+
+out:
+    return became_active;
+}
+
+/* ·¢²¼ºóÃÅÁåÍ¨Öª£ºdirect Ä£Ê½Ö±»½£¬daemon Ä£Ê½½öÖÃ dirty ½»ÓÉºóÌ¨ºÏ²¢»½ĞÑ¡£ */
+static void plx_shm_notify_after_publish(plx_shm_ring_t *ring)
+{
+    long rv = 0;
+
+    if (ring->notify_mode == PLX_SHM_NOTIFY_DAEMON) {
+        /* ½öµİÔöÃÅÁå¼ÆÊı¹©µÈ´ı·½¼ì²âĞÂÏûÏ¢£¬ÎŞĞè¾ÉÖµ¡£ */
+        (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_release);
+        atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
+        goto out;
+    }
+    /*
+     * direct Ä£Ê½ÎÕÊÖ£¨Óë¶ÁÕßÈëË¯Â·¾¶ÑÏ¸ñ seq_cst È«ĞòÅä¶Ô£©£º
+     *   Ğ´Õß£ºfetch_add(doorbell, seq_cst) -> ¶Á armed(seq_cst) -> ÈôÎª 1 Ôò exchange(0) ²¢ FUTEX_WAKE
+     *   ¶ÁÕß£ºwaiter_enter -> store(armed, 1, seq_cst) -> ¶Á doorbell(seq_cst) -> ¶ş´ÎÉ¨Ãè -> futex
+     * ¼´Ê¹Ä³´Î»½ĞÑ·¢ÉúÊ±¶ÁÕßÕıÔÚÈëË¯Í¾ÖĞ£¬¶ÁÕßÍË³öµÈ´ıÒ²²»Çå armed£¬²»»áÍÌµô²¢·¢»½ĞÑ¡£
+     */
+    /* ÃÅÁåµİÔöÖ»ĞèË³ĞòÒ»ÖÂĞÔ¸±×÷ÓÃ£¬ÎŞĞè¾ÉÖµ¡£ */
+    (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
+    if (atomic_load_explicit(&ring->armed, memory_order_seq_cst) != 0u) {
+        if (atomic_exchange_explicit(&ring->armed, 0u, memory_order_acq_rel) != 0u) {
+            /* Í³¼Æ¼ÆÊı½ö×÷ÀÛ¼Ó£¬²»Ê¹ÓÃ¾ÉÖµ¡£ */
+            (void)atomic_fetch_add_explicit(&ring->notify_count, 1u,
+                                            memory_order_relaxed);
+            /* Í³¼Æ¼ÆÊı½ö×÷ÀÛ¼Ó£¬²»Ê¹ÓÃ¾ÉÖµ¡£ */
+            (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u,
+                                            memory_order_relaxed);
+            rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
+                         FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+            (void)rv; /* ¾ºÌ¬ÏÂÎŞµÈ´ıÕßÊ±·µ»Ø 0£¬²»×÷Îª´íÎó¡£ */
+        }
+    }
+
+out:
+    return;
+}
+
+/* ´Ó¶©ÔÄ¶ÔÓ¦µÄ active ²ÛÖ´ĞĞÎŞËø SeqLock ¶ÁÈ¡£¬¸´ÖÆµ½±¾µØºóÍ¬²½»Øµ÷¡£ */
 static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 {
     plx_backend_sub_t *binding = subscription->backend;
@@ -583,81 +679,80 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     plx_shm_slot_t *slot = NULL;
     plx_msg_t message;
     uint8_t payload_copy[PLX_MAX_PAYLOAD];
-    uint64_t position = 0;
-    uint64_t committed = 0;
-    uint64_t target = 0;
-    uint64_t claim = 0;
-    uint64_t claim_after = 0;
-    uint64_t word = 0;
+    uint64_t ctrl = 0u;
+    uint64_t seq1 = 0u;
+    uint64_t seq2 = 0u;
+    uint64_t ver = 0u;
+    uint64_t pub = 0u;
+    uint32_t active = 0u;
     uint32_t payload_len = 0u;
-    size_t words = 0u;
-    size_t index = 0u;
+    uint32_t retry = 0u;
+    bool got = false;
+    bool ready = false;
     int result = PLX_OK;
 
     *received = false;
-    (void)memset(&message, 0, sizeof(message)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&message, 0, sizeof(message));
     if (binding == NULL || binding->topic == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    if (!plx_shm_topic_ready(binding->topic)) {
+    ready = plx_shm_topic_ready(binding->topic);
+    if (!ready) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
     ring = binding->topic->ring;
     slots = (plx_shm_slot_t *)(ring + 1);
-    /* æ¸¸æ ‡æ˜¯æœ¬è®¢é˜…ç§æœ‰çš„æœ¬åœ°çŠ¶æ€ï¼Œå…±äº«å†…å­˜ä¸å†ä¿å­˜ä»»ä½•è¯»ä½ç½®ã€‚ */
-    position = binding->cursor;
-    /* åªä»å·²æäº¤ç‚¹è¯»ï¼šé¢„ç•™ä½†æœªæäº¤çš„ä½ç½®ä¸å¯è§ï¼Œæœ€æ–°ä½ç½®ä¹Ÿä¸ä¼šå€’é€€ã€‚ */
-    committed = atomic_load_explicit(&ring->committed_pos, memory_order_acquire);
-    if (position >= committed) {
+    pub = atomic_load_explicit(&ring->pub_seq, memory_order_acquire);
+    if (pub <= binding->cursor) {
         goto out;
     }
-    target = committed - 1u;
-    slot = &slots[target % ring->capacity];
-    claim = atomic_load_explicit(&slot->claim, memory_order_acquire);
-    if ((claim & PLX_SHM_CLAIM_WRITING) != 0u ||
-        (claim & PLX_SHM_CLAIM_POS_MASK) != target + 1u) {
-        /* è¯¥ä½ç½®å°šæœªæäº¤ï¼Œæˆ–æ§½ä½å·²è¢«æ›´æ–°ä¸€åœˆçš„å†™è€…å ç”¨ã€‚ */
+    for (retry = 0u; retry < PLX_SHM_READ_RETRIES; retry++) {
+        ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
+        active = PLX_TB_ACTIVE(ctrl);
+        slot = &slots[active];
+        seq1 = atomic_load_explicit(&slot->seq, memory_order_acquire);
+        if ((seq1 & 1u) != 0u) {
+            PLX_CPU_PAUSE();
+            continue;
+        }
+        ver = atomic_load_explicit(&slot->version, memory_order_acquire);
+        if (ver <= binding->cursor) {
+            /* active ÉĞÎ´ÇĞ»»Íê³É£¨Ğ´ÕßÍ£ÔÚ²ÛÌá½»Óë active ÇĞ»»Ö®¼ä£©¡£ */
+            goto out;
+        }
+        payload_len = atomic_load_explicit(&slot->payload_len, memory_order_acquire);
+        if (payload_len > PLX_MAX_PAYLOAD) {
+            result = PLX_ERR_PROTO;
+            goto out;
+        }
+        plx_shm_copy_from_slot(payload_copy, slot, payload_len);
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&slot->seq, memory_order_acquire);
+        if (seq1 == seq2) {
+            got = true;
+            break;
+        }
+        PLX_CPU_PAUSE();
+    }
+    if (!got) {
         goto out;
     }
-    payload_len = atomic_load_explicit(&slot->payload_len, memory_order_acquire);
-    if (payload_len > PLX_MAX_PAYLOAD) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    /* æŒ‰ 64 ä½åŸå­å­—è¯»å–ï¼Œé¿å…ä¸å¹¶å‘å†™è€…çš„å†™å…¥å½¢æˆæ•°æ®ç«äº‰ã€‚ */
-    words = (payload_len + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
-    for (index = 0u; index < words; index++) {
-        word = atomic_load_explicit(&slot->payload[index], memory_order_relaxed);
-        (void)memcpy(payload_copy + index * sizeof(uint64_t), &word,
-                     sizeof(word)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    }
-    atomic_thread_fence(memory_order_acquire);
-    claim_after = atomic_load_explicit(&slot->claim, memory_order_acquire);
-    if (claim_after != claim) {
-        /* è¯»å–æœŸé—´æ§½ä½è¢«è¦†ç›–æˆ–è¿›å…¥å†™å…¥ä¸­çŠ¶æ€ï¼Œä¸¢å¼ƒæœ¬æ¬¡è¯»å–ã€‚ */
-        goto out;
-    }
+    binding->cursor = ver;
     message.topic = subscription->topic;
     message.data = payload_copy;
     message.len = payload_len;
     subscription->callback(&message, subscription->user_data);
-    binding->cursor = committed;
     *received = true;
-    result = PLX_OK;
 
 out:
     return result;
 }
 
 /*
- * åŠŸèƒ½ï¼šè½®è½¬æ‰«æä¸Šä¸‹æ–‡å†…å…¨éƒ¨è®¢é˜…ï¼ŒæŠŠæœ€æ–°å€¼åŒæ­¥äº¤ç»™å›è°ƒã€‚
- * å…¥å‚ plxï¼šå·²ç™»è®°è®¢é˜…çš„ä¸Šä¸‹æ–‡ã€‚
- * å‡ºå‚ handledï¼šç´¯è®¡å·²äº¤ä»˜æ¡æ•°ï¼Œè¾¾åˆ° PLX_POLL_BATCH ååœæ­¢æ‰«æã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œè®¢é˜…è¯»å–å¤±è´¥è¿”å›è´Ÿæ•°ã€‚
- * å¤‡æ³¨ï¼šæ¯è½®ä» poll_start ç»§ç»­ï¼Œé¿å…å‰åºè®¢é˜…æŒç»­æœ‰æ•°æ®æ—¶åæ’è®¢é˜…é¥¥é¥¿ï¼›
- *       å·²æ»¡æ‰¹æˆ–æœ¬è½®æ²¡æœ‰æ‰«æä»»ä½•è®¢é˜…æ—¶ä¸æ¨è¿›è½®è½¬èµ·ç‚¹ã€‚
+ * ¹¦ÄÜ£ºÂÖ×ªÉ¨ÃèÉÏÏÂÎÄÄÚÈ«²¿¶©ÔÄ£¬°Ñ×îĞÂÖµÍ¬²½½»¸ø»Øµ÷¡£
+ * ±¸×¢£ºÃ¿ÂÖ´Ó poll_start ¼ÌĞø£¬±ÜÃâÇ°Ğò¶©ÔÄ³ÖĞøÓĞÊı¾İÊ±ºóÅÅ¶©ÔÄ¼¢¶ö¡£
  */
 static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled)
 {
@@ -700,7 +795,7 @@ out:
     return result;
 }
 
-/* è®¡ç®—æœ‰é™ç­‰å¾…çš„å•è°ƒæ—¶é’Ÿæˆªæ­¢ç‚¹ã€‚ */
+/* ¼ÆËãÓĞÏŞµÈ´ıµÄµ¥µ÷Ê±ÖÓ½ØÖ¹µã¡£ */
 static int plx_shm_deadline(int timeout_ms, struct timespec *deadline)
 {
     int rv = 0;
@@ -722,7 +817,7 @@ out:
     return result;
 }
 
-/* è®¡ç®—è·æˆªæ­¢ç‚¹çš„å‰©ä½™æ—¶é—´ã€‚ */
+/* ¼ÆËã¾àÀë½ØÖ¹µãµÄÊ£ÓàÊ±¼ä£»ÒÑ³¬Ê±ÔòÖÃ expired=true¡£ */
 static int plx_shm_remaining(const struct timespec *deadline,
                              struct timespec *remaining, bool *expired)
 {
@@ -730,7 +825,7 @@ static int plx_shm_remaining(const struct timespec *deadline,
     int rv = 0;
     int result = PLX_OK;
 
-    (void)memset(&now, 0, sizeof(now)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&now, 0, sizeof(now));
     rv = clock_gettime(CLOCK_MONOTONIC, &now);
     if (rv < 0) {
         result = PLX_ERR_IO;
@@ -752,10 +847,9 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šåˆå§‹åŒ–å…±äº«åç«¯çš„ç©º topic ç¼“å­˜ã€‚
- * å…¥å‚ plxï¼šå…¬å…±ä¸Šä¸‹æ–‡ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œå†…å­˜ä¸è¶³ PLX_ERR_NOMEMã€‚
- * å¤‡æ³¨ï¼šæ­¤é˜¶æ®µä¸è¿æ¥ daemonï¼Œé¦–æ¬¡ topic_init æ‰ç”³è¯·åŒºåŸŸã€‚
+ * ¹¦ÄÜ£º³õÊ¼»¯¹²ÏíÄÚ´æºó¶ËµÄË½ÓĞ×´Ì¬Óë¿Õ topic »º´æ¡£
+ * Èë²Î plx£º´ı³õÊ¼»¯µÄÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»PLX_ERR_NOMEM ±íÊ¾·ÖÅäÊ§°Ü¡£
  */
 int plx_backend_init(plx_ctx_t *plx)
 {
@@ -769,6 +863,7 @@ int plx_backend_init(plx_ctx_t *plx)
     }
     state->arena_fd = -1;
     state->control_fd = -1;
+    state->waitv_supported = true;
     plx->backend_state = state;
 
 out:
@@ -776,10 +871,9 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šé‡Šæ”¾è®¢é˜…ã€æ‰€æœ‰ topic æ˜ å°„å’Œå…¨å±€ arena fdã€‚
- * å…¥å‚ plxï¼šå…¬å…±ä¸Šä¸‹æ–‡ã€‚
- * è¿”å›å€¼ï¼šæ— ã€‚
- * å¤‡æ³¨ï¼štopic å›ºå®šåŒºåŸŸç”± daemon ç»Ÿä¸€å›æ”¶ï¼Œå®¢æˆ·ç«¯ä¸å¾— shm_unlinkã€‚
+ * ¹¦ÄÜ£ºÊÍ·ÅËùÓĞ topic Ó³Éä¡¢¿ØÖÆÁ¬½Ó¡¢È«¾Ö arena fd ¼°ºó¶Ë×´Ì¬¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬ÄÚ²¿ÔÊĞí backend_state Îª¿Õ¡£
+ * ·µ»ØÖµ£ºÎŞ¡£
  */
 void plx_backend_destroy(plx_ctx_t *plx)
 {
@@ -795,18 +889,21 @@ void plx_backend_destroy(plx_ctx_t *plx)
     while (entry != NULL) {
         next = entry->next;
         rv = munmap(entry->ring, (size_t)entry->region_size);
-        (void)rv; /* ç»§ç»­é‡Šæ”¾å‰©ä½™ topicã€‚ */
+        (void)rv; /* ¼ÌĞøÊÍ·ÅÊ£Óà topic¡£ */
         free(entry);
+        entry = NULL;
         entry = next;
     }
     state->topics = NULL;
+    state->last_topic = NULL;
     plx_shm_control_close(state);
     if (state->arena_fd >= 0) {
         rv = close(state->arena_fd);
-        (void)rv; /* close æ— é”™è¯¯è¿”å›é€šé“ã€‚ */
+        (void)rv; /* close ÎŞ´íÎó·µ»ØÍ¨µÀ¡£ */
         state->arena_fd = -1;
     }
     free(state);
+    state = NULL;
     plx->backend_state = NULL;
 
 out:
@@ -814,10 +911,9 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šæ£€æŸ¥å…±äº«åç«¯ç§æœ‰çŠ¶æ€ã€‚
- * å…¥å‚ plxï¼šå…¬å…±ä¸Šä¸‹æ–‡ã€‚
- * è¿”å›å€¼ï¼šçŠ¶æ€æœ‰æ•ˆè¿”å› PLX_OKï¼Œå¦åˆ™ PLX_ERR_IOã€‚
- * å¤‡æ³¨ï¼šå…¨å±€ arena çš„æ­£å¸¸ç”Ÿå‘½å‘¨æœŸç”± daemon ä¿è¯ã€‚
+ * ¹¦ÄÜ£º¼ì²é¹²ÏíÄÚ´æºó¶ËË½ÓĞ×´Ì¬ÊÇ·ñÒÑ¾ÍĞ÷¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾Õı³££»PLX_ERR_IO ±íÊ¾ºó¶Ë×´Ì¬È±Ê§¡£
  */
 int plx_backend_check(plx_ctx_t *plx)
 {
@@ -830,17 +926,17 @@ int plx_backend_check(plx_ctx_t *plx)
 }
 
 /*
- * åŠŸèƒ½ï¼šå‘ daemon ç”³è¯·å¹¶ç¼“å­˜ä¸€ä¸ªå›ºå®š topic å†™å…¥åŒºåŸŸã€‚
- * å…¥å‚ plxï¼šå…¬å…±ä¸Šä¸‹æ–‡ã€‚
- * å…¥å‚ topicï¼šå®Œæ•´ä¸»é¢˜å­—ç¬¦ä¸²ã€‚
- * å…¥å‚ max_sizeï¼štopic æ•´ä¸ª ring åŒºåŸŸçš„æ€»å­—èŠ‚ä¸Šé™ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œå®¹é‡ä¸ä¸€è‡´æˆ– daemon/æ˜ å°„å¤±è´¥è¿”å›è´Ÿæ•°ã€‚
- * å¤‡æ³¨ï¼šé‡å¤åˆå§‹åŒ–ä¸å¾—æ”¹å˜å¤§å°ï¼ŒåŒºåŸŸåªæŒ‰é¡µåˆ†é…ä¸€æ¬¡ï¼Œæ°¸ä¸åŠ¨æ€æ‰©å®¹ã€‚
+ * ¹¦ÄÜ£ºÏò daemon ÉêÇë²¢»º´æÒ»¸ö¹Ì¶¨ topic Ğ´ÈëÇøÓò¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î topic£ºÒÑĞ£ÑéµÄ topic ×Ö·û´®¡£
+ * Èë²Î max_size£ºtopic ÇøÓò×Ü×Ö½ÚÉÏÏŞ¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»ÆäÓàÎª PLX_ERR_* ´íÎóÂë¡£
  */
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 {
     plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
+    bool ready = false;
     int result = PLX_OK;
 
     if (state == NULL || state->invalid) {
@@ -849,9 +945,10 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
     }
     entry = plx_shm_find_topic(state, topic);
     if (entry != NULL) {
+        ready = plx_shm_topic_ready(entry);
         if (entry->requested_size != max_size) {
             result = PLX_ERR_INVAL;
-        } else if (!plx_shm_topic_ready(entry)) {
+        } else if (!ready) {
             result = PLX_ERR_NOTFOUND;
         }
         goto out;
@@ -863,13 +960,12 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šå‘ daemon åˆ†é…çš„ topic ring å‘å¸ƒåŸå§‹å­—èŠ‚ã€‚
- * å…¥å‚ plxï¼šå·²æ‰§è¡Œå¯¹åº” topic_init çš„ä¸Šä¸‹æ–‡ã€‚
- * å…¥å‚ topicï¼šå·²ç»ç¼“å­˜çš„ç²¾ç¡®ä¸»é¢˜ã€‚
- * å…¥å‚ dataï¼špayload åœ°å€ã€‚
- * å…¥å‚ lenï¼špayload é•¿åº¦ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œæœªåˆå§‹åŒ– NOTFOUNDï¼Œå…¶ä»–å¤±è´¥ä¸ºè´Ÿæ•°ã€‚
- * å¤‡æ³¨ï¼šå‘å¸ƒè·¯å¾„ä¸ shm_open/mmapã€ä¸ flockã€ä¸ futexï¼Œä¸šåŠ¡æ•°æ®ä¸ç»è¿‡ daemon æˆ– socketã€‚
+ * ¹¦ÄÜ£ºÏò daemon ·ÖÅäµÄ 4 ²Û SeqLock ring ·¢²¼×îĞÂÑù±¾¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î topic£ºÒÑ³õÊ¼»¯µÄ topic ×Ö·û´®¡£
+ * Èë²Î data£ºpayload µØÖ·£¬len Îª 0 Ê±ÔÊĞíÎª¿Õ¡£
+ * Èë²Î len£ºpayload ×Ö½Ú³¤¶È£¬²»³¬¹ı PLX_MAX_PAYLOAD¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»PLX_ERR_BUSY ±íÊ¾²ÛÎ»Ã¦£»ÆäÓàÎª PLX_ERR_* ´íÎóÂë¡£
  */
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len)
@@ -877,13 +973,20 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *entry = NULL;
     plx_shm_ring_t *ring = NULL;
-    uint64_t position = 0u;
-    unsigned attempt = 0u;
-    bool committed = false;
+    plx_shm_slot_t *slots = NULL;
+    plx_shm_slot_t *slot = NULL;
+    uint32_t owner_token = 0u;
+    uint32_t slot_idx = 0u;
+    uint64_t seq = 0u;
+    uint64_t my_version = 0u;
+    bool ready = false;
+    bool state_ok = false;
+    bool acquired = false;
     int result = PLX_OK;
 
     entry = plx_shm_find_topic(state, topic);
-    if (!plx_shm_topic_ready(entry)) {
+    ready = plx_shm_topic_ready(entry);
+    if (!ready) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
@@ -891,48 +994,61 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
         result = PLX_ERR_INVAL;
         goto out;
     }
-    if (!plx_shm_state_ok(state) || !state->connection_known) {
+    state_ok = plx_shm_state_ok(state);
+    if (!state_ok || !state->connection_known) {
         result = PLX_ERR_PROTO;
         goto out;
     }
     ring = entry->ring;
-    for (attempt = 0u; attempt < PLX_SHM_PUB_ATTEMPTS; attempt++) {
-        result = plx_shm_reserve(ring, &position);
-        if (result != PLX_OK) {
-            goto out;
-        }
-        PLX_TEST_HOOK(PLX_TEST_STAGE_RESERVED, position);
-        result = plx_shm_claim_and_fill(ring, state->connection_id, position,
-                                        data, len, &committed);
-        if (result != PLX_OK) {
-            goto out;
-        }
-        if (committed) {
-            break;
-        }
-        /* æ§½ä½ä»è¢«æš‚åœ/å´©æºƒå†™è€…å ç”¨ï¼Œæˆ–å·²è¢«æ›´æ–°ä¸€åœˆå ç”¨ï¼šæ¢æ–°ä½ç½®é‡è¯•ã€‚ */
-    }
-    if (!committed) {
+    slots = (plx_shm_slot_t *)(ring + 1);
+    owner_token = state->connection_id + 1u;
+
+    /* Step 1: ¶ÀÕ¼Ò»¸ö·Ç active µÄ¿ÕÏĞ²Û£¨×î¶à 3 ¸öºòÑ¡£©¡£ */
+    acquired = plx_shm_acquire_slot(ring, owner_token, &slot_idx);
+    if (!acquired) {
         result = PLX_ERR_BUSY;
         goto out;
     }
-    plx_shm_commit_advance(ring, position + 1u);
-    PLX_TEST_HOOK(PLX_TEST_STAGE_COMMITTED, position);
-    /* é—¨é“ƒå•è°ƒé€’å¢ï¼Œdaemon åªåœ¨æœ¬ topic dirty æ—¶å”¤é†’ï¼›å‘å¸ƒçƒ­è·¯å¾„æ— ç³»ç»Ÿè°ƒç”¨ã€‚
-     * wake_seq åªä½œ publishes ç»Ÿè®¡ï¼ŒçœŸæ­£çš„ futex ç­‰å¾…å­—æ˜¯ doorbellã€‚ */
+    PLX_TEST_HOOK(PLX_TEST_STAGE_RESERVED, (uint64_t)slot_idx);
+    slot = &slots[slot_idx];
+
+    /* Step 2: µİÔö seq ÎªÆæÊı£¬Ğ´ payload/version/len£¬ÔÙµİÔö seq ÎªÅ¼Êı¡£ */
+    seq = atomic_load_explicit(&slot->seq, memory_order_relaxed);
+    if ((seq & 1u) != 0u) {
+        /* Òì³£»ØÊÕºóµÄÆæÊı seq ²Û£ºÏÈ²¹³ÉÅ¼ÊıÔÙ½øÈëĞÂÒ»ÂÖĞ´Èë¡£ */
+        seq++;
+        atomic_store_explicit(&slot->seq, seq, memory_order_relaxed);
+    }
+    atomic_store_explicit(&slot->seq, seq + 1u, memory_order_release);
+    PLX_TEST_HOOK(PLX_TEST_STAGE_CLAIMED, (uint64_t)slot_idx);
+    atomic_thread_fence(memory_order_release);
+    my_version = atomic_fetch_add_explicit(&ring->pub_seq, 1u,
+                                           memory_order_acq_rel) + 1u;
+    plx_shm_copy_to_slot(slot, data, len);
+    atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
+    atomic_store_explicit(&slot->payload_len, (uint32_t)len, memory_order_relaxed);
+    atomic_store_explicit(&slot->seq, seq + 2u, memory_order_release);
+    PLX_TEST_HOOK(PLX_TEST_STAGE_SLOT_COMMITTED, my_version);
+
+    /* Step 3: ÊÍ·Å±¾²Û¹éÊô£¬Èô±¾Ñù±¾×îĞÂÔòÇĞ»» active_idx¡£ */
+    /* ²¢·¢ÏÂ¼´Ê¹±¾Ñù±¾ÒÑ±»¸üĞÂÑù±¾³¬Ô½£¬·¢²¼±¾ÉíÈÔËã³É¹¦¡£ */
+    (void)plx_shm_publish_slot(ring, slot_idx, owner_token, my_version);
+    PLX_TEST_HOOK(PLX_TEST_STAGE_COMMITTED, my_version);
+
+    /* Step 4: °´Í¨ÖªÄ£Ê½¼ÆÊı²¢´¥·¢ÃÅÁå»½ĞÑ¡£ */
+    /* wake_seq ½ö¹©¶ÁÕßÅĞ¶ÏÊÇ·ñÓĞĞÂ·¢²¼ÓëÍ³¼Æ£¬ÎŞĞè¾ÉÖµ¡£ */
     (void)atomic_fetch_add_explicit(&ring->wake_seq, 1u, memory_order_release);
-    (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_release);
-    atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
+    plx_shm_notify_after_publish(ring);
 
 out:
     return result;
 }
 
 /*
- * åŠŸèƒ½ï¼šä¸ºè®¢é˜…ç»‘å®š topic å¹¶åˆå§‹åŒ–è¿›ç¨‹æœ¬åœ°è¯»æ¸¸æ ‡ã€‚
- * å…¥å‚ plxï¼šå…¬å…±å±‚å·²å†™å…¥ topic ä¸å›è°ƒçš„ä¸Šä¸‹æ–‡ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œæœªåˆå§‹åŒ– NOTFOUNDï¼Œå†…å­˜ä¸è¶³ PLX_ERR_NOMEMã€‚
- * å¤‡æ³¨ï¼šä¸å†ç”³è¯·å…±äº«è®¢é˜…æ§½ï¼Œä¹Ÿä¸å†åŠ é”ï¼›æ¸¸æ ‡ä»å½“å‰å·²æäº¤ä½ç½®å¼€å§‹ï¼Œä¸æ¥æ”¶å†å²æ¶ˆæ¯ã€‚
+ * ¹¦ÄÜ£ºÎª¶©ÔÄ°ó¶¨ topic ²¢³õÊ¼»¯½ø³Ì±¾µØ¶ÁÓÎ±ê¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î subscription£º¹«¹²¶©ÔÄ½Úµã£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»ÆäÓàÎª PLX_ERR_* ´íÎóÂë¡£
  */
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
@@ -940,6 +1056,8 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     plx_shm_topic_t *topic_entry = NULL;
     plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
+    bool ready = false;
+    bool state_ok = false;
     int result = PLX_OK;
 
     if (state == NULL || subscription == NULL) {
@@ -947,11 +1065,13 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         goto out;
     }
     topic_entry = plx_shm_find_topic(state, subscription->topic);
-    if (!plx_shm_topic_ready(topic_entry)) {
+    ready = plx_shm_topic_ready(topic_entry);
+    if (!ready) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    if (!plx_shm_state_ok(state) || !state->connection_known) {
+    state_ok = plx_shm_state_ok(state);
+    if (!state_ok || !state->connection_known) {
         result = PLX_ERR_PROTO;
         goto out;
     }
@@ -962,22 +1082,22 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     }
     ring = topic_entry->ring;
     binding->topic = topic_entry;
-    /* æ–°è®¢é˜…ä¸é‡è®¢éƒ½ä»å½“å‰å·²æäº¤ä½ç½®èµ·æ­¥ï¼Œä¿è¯ä¸è¯»å†å²ï¼Œä¹Ÿä¸è¯»æœªæäº¤ä½ç½®ã€‚ */
-    binding->cursor = atomic_load_explicit(&ring->committed_pos,
-                                           memory_order_acquire);
+    /* ĞÂ¶©ÔÄÓëÖØ¶©¶¼´Óµ±Ç° pub_seq Æğ²½£¬²»½ÓÊÕÀúÊ·ÏûÏ¢¡£ */
+    binding->cursor = atomic_load_explicit(&ring->pub_seq, memory_order_acquire);
     subscription->backend = binding;
     binding = NULL;
 
 out:
     free(binding);
+    binding = NULL;
     return result;
 }
 
 /*
- * åŠŸèƒ½ï¼šé‡Šæ”¾è®¢é˜…çš„æœ¬åœ°ç»‘å®šï¼Œä¿ç•™ daemon åˆ†é…çš„ topic åŒºåŸŸä¾›åç»­ä½¿ç”¨ã€‚
- * å…¥å‚ plxï¼šæŒæœ‰æœ‰æ•ˆè®¢é˜…çš„ä¸Šä¸‹æ–‡ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼ŒçŠ¶æ€éæ³•è¿”å›è´Ÿæ•°ã€‚
- * å¤‡æ³¨ï¼šå…±äº«å†…å­˜ä¸­æ²¡æœ‰éœ€è¦å›æ”¶çš„è®¢é˜…çŠ¶æ€ï¼›å¼‚å¸¸é€€å‡ºä¹Ÿä¸é—ç•™æ§½ä½ã€‚
+ * ¹¦ÄÜ£ºÊÍ·Å¶©ÔÄµÄ±¾µØ°ó¶¨£¬±£Áô daemon ·ÖÅäµÄ topic ÇøÓò¹©ºóĞøÊ¹ÓÃ¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î subscription£º´ıÍË¶©µÄ¹«¹²¶©ÔÄ½Úµã£¬²»µÃÎª¿Õ¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»PLX_ERR_INVAL/PLX_ERR_NOTFOUND ±íÊ¾×´Ì¬Òì³£¡£
  */
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
@@ -1003,12 +1123,11 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šè¯»å– topic çš„å‘å¸ƒã€é€šçŸ¥å’Œå”¤é†’ç»Ÿè®¡ã€‚
- * å…¥å‚ plxï¼šå·²æ‰“å¼€ä¸Šä¸‹æ–‡ã€‚
- * å…¥å‚ topicï¼šå·²åˆå§‹åŒ–çš„ topicã€‚
- * å‡ºå‚ statsï¼šè°ƒç”¨æ–¹æä¾›ä¸” size åŒ¹é…çš„ç»Ÿè®¡ç»“æ„ã€‚
- * è¿”å›å€¼ï¼šæˆåŠŸ PLX_OKï¼Œå‚æ•°éæ³• PLX_ERR_INVALï¼Œtopic æœªåˆå§‹åŒ– PLX_ERR_NOTFOUNDã€‚
- * å¤‡æ³¨ï¼šè®¡æ•°å‡ä¸ºå…±äº«å†…å­˜åŸå­å˜é‡ï¼Œè¯»å–ä¸é˜»å¡å‘å¸ƒæˆ–é€šçŸ¥è·¯å¾„ã€‚
+ * ¹¦ÄÜ£º¶ÁÈ¡ topic µÄ·¢²¼¡¢Í¨ÖªºÍ»½ĞÑÍ³¼Æ¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î topic£ºÒÑ³õÊ¼»¯µÄ topic ×Ö·û´®¡£
+ * ³ö²Î stats£ºÊä³öÍ³¼Æ½á¹¹£¬size ±ØĞëµÈÓÚ sizeof(plx_topic_stats_t)¡£
+ * ·µ»ØÖµ£ºPLX_OK ±íÊ¾³É¹¦£»ÆäÓàÎª PLX_ERR_* ´íÎóÂë¡£
  */
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
                             plx_topic_stats_t *stats)
@@ -1016,6 +1135,8 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
     plx_shm_state_t *state = NULL;
     plx_shm_topic_t *entry = NULL;
     plx_shm_ring_t *ring = NULL;
+    bool state_ok = false;
+    bool ready = false;
     int result = PLX_OK;
 
     if (plx == NULL || topic == NULL || stats == NULL ||
@@ -1028,12 +1149,14 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
         result = PLX_ERR_INVAL;
         goto out;
     }
-    if (!plx_shm_state_ok(state)) {
+    state_ok = plx_shm_state_ok(state);
+    if (!state_ok) {
         result = PLX_ERR_PROTO;
         goto out;
     }
     entry = plx_shm_find_topic(state, topic);
-    if (!plx_shm_topic_ready(entry)) {
+    ready = plx_shm_topic_ready(entry);
+    if (!ready) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
@@ -1051,15 +1174,10 @@ out:
 }
 
 /*
- * åŠŸèƒ½ï¼šç­‰å¾… futex æˆ–è¯»å–å…±äº« ringï¼Œå¹¶åœ¨è°ƒç”¨çº¿ç¨‹åŒæ­¥æ‰§è¡Œå›è°ƒã€‚
- * å…¥å‚ plxï¼šæŒæœ‰æœ¬åœ°è®¢é˜…çš„ä¸Šä¸‹æ–‡ã€‚
- * å…¥å‚ timeout_msï¼šæ­£æ•°æœ‰é™ç­‰å¾…ï¼Œ0 éé˜»å¡ï¼Œ-1 æŒç»­ç­‰å¾…ã€‚
- * è¿”å›å€¼ï¼šå¤„ç†è‡³å°‘ä¸€æ¡è¿”å› 1ï¼Œè¶…æ—¶ 0ï¼Œåè®®æˆ–ç³»ç»Ÿé”™è¯¯ä¸ºè´Ÿæ•°ã€‚
- * å¤‡æ³¨ï¼šæ¯æ¬¡æœ€å¤šå¤„ç† PLX_POLL_BATCH æ¡ï¼ŒEINTR ä½¿ç”¨åŸæˆªæ­¢ç‚¹é‡è¯•ï¼›
- *       ä¸€æ—¦äº¤ä»˜è¿‡æ•°æ®ç«‹å³è¿”å›ï¼Œä¸å†è¡¥æ‰«æˆ–è¿›å…¥é˜»å¡ç­‰å¾…ï¼›æ‰«æèµ·ç‚¹æŒ‰è®¢é˜…è½®è½¬ã€‚
- *       ç­‰å¾…ç™»è®°ä½¿ç”¨è¿æ¥ä½å›¾å¹¶åœ¨æœ¬åœ°ä¸Šå¼•ç”¨è®¡æ•°ï¼Œæ‰€æœ‰é€€å‡ºè·¯å¾„éƒ½ä¼šæ¸…ä½ï¼›
- *       åŒä¸€ä¸Šä¸‹æ–‡çš„å¹¶å‘ poll ä¸å—æ”¯æŒï¼ˆå›è°ƒä¸æ¸¸æ ‡éƒ½ä¸åšå¹¶å‘ä¿æŠ¤ï¼‰ï¼Œ
- *       ä½†ä½å›¾æŒ‰å¼•ç”¨è®¡æ•°æ¸…ä½ï¼Œä¸ä¼šå› ä¸ºå¹¶å‘ poll æå‰æ’¤é”€å…¶ä»–ç­‰å¾…è€…çš„å”¤é†’ã€‚
+ * ¹¦ÄÜ£ºµÈ´ıÃÅÁå futex »ò¶ÁÈ¡¹²Ïí ring£¬²¢ÔÚµ÷ÓÃÏß³ÌÍ¬²½Ö´ĞĞ»Øµ÷¡£
+ * Èë²Î plx£ºÉÏÏÂÎÄ£¬²»µÃÎª¿Õ¡£
+ * Èë²Î timeout_ms£ºÕıÊı³¬Ê±ºÁÃë£¬0 ·Ç×èÈû£¬-1 ³ÖĞøµÈ´ı¡£
+ * ·µ»ØÖµ£º´¦ÀíÖÁÉÙÒ»Ìõ·µ»Ø 1£¬³¬Ê± 0£¬Ğ­Òé»òÏµÍ³´íÎóÎª¸ºÊı¡£
  */
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
@@ -1077,33 +1195,36 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     uint32_t handled = 0u;
     size_t wait_count = 0u;
     size_t ring_index = 0u;
-    bool waitv_supported = true;
     bool duplicate = false;
     bool expired = false;
     bool waiting = false;
     bool guarded = false;
     int guard_expected = 0;
     long rv = 0;
+    bool state_ok = false;
+    bool guard_acquired = false;
     int result = PLX_OK;
 
     if (state == NULL || plx->subscriptions == NULL) {
         result = PLX_ERR_INVAL;
         goto out;
     }
-    if (!plx_shm_state_ok(state)) {
+    state_ok = plx_shm_state_ok(state);
+    if (!state_ok) {
         result = PLX_ERR_PROTO;
         goto out;
     }
-    /* é‡å…¥ä¸å¹¶å‘ poll ä¸€å¾‹æ‹’ç»ï¼šå›è°ƒæ¸¸æ ‡ä¸ç­‰å¾…ä½å›¾éƒ½ä¸åšå¹¶å‘ä¿æŠ¤ã€‚ */
-    if (!atomic_compare_exchange_strong_explicit(&plx->poll_guard,
-            &guard_expected, 1, memory_order_acq_rel, memory_order_acquire)) {
+    /* ÖØÈëÓë²¢·¢ poll Ò»ÂÉ¾Ü¾ø£º»Øµ÷ÓÎ±êÓëµÈ´ıÎ»Í¼¶¼²»×ö²¢·¢±£»¤¡£ */
+    guard_acquired = atomic_compare_exchange_strong_explicit(&plx->poll_guard,
+            &guard_expected, 1, memory_order_acq_rel, memory_order_acquire);
+    if (!guard_acquired) {
         result = PLX_ERR_BUSY;
         goto out;
     }
     guarded = true;
-    (void)memset(&deadline, 0, sizeof(deadline)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(&remaining, 0, sizeof(remaining)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
-    (void)memset(&slice, 0, sizeof(slice)); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
+    memset(&deadline, 0, sizeof(deadline));
+    memset(&remaining, 0, sizeof(remaining));
+    memset(&slice, 0, sizeof(slice));
     slice.tv_nsec = 10L * 1000L * 1000L;
     if (timeout_ms > 0) {
         result = plx_shm_deadline(timeout_ms, &deadline);
@@ -1117,7 +1238,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
         if (handled > 0u) {
-            /* å·²äº¤ä»˜æ•°æ®ï¼šç«‹å³è¿”å›ï¼Œä¸å†è¡¥æ‰«ï¼Œä¹Ÿä¸å†è¿›å…¥é˜»å¡ç­‰å¾…ã€‚ */
             result = 1;
             goto out;
         }
@@ -1126,7 +1246,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             goto out;
         }
 
-        /* æ”¶é›†æœ¬æ¬¡ç­‰å¾…æ¶‰åŠçš„å”¯ä¸€ topic ringï¼Œä¾›ç­‰å¾…ä½å›¾å’Œ futex_waitv ä½¿ç”¨ã€‚ */
+        /* ÊÕ¼¯±¾´ÎµÈ´ıÉæ¼°µÄÎ¨Ò» topic ring£¬¹©µÈ´ıÎ»Í¼ºÍ futex_waitv Ê¹ÓÃ¡£ */
         wait_count = 0u;
         for (subscription = plx->subscriptions;
              subscription != NULL;
@@ -1149,27 +1269,26 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             }
         }
         if (wait_count == 0u) {
-            result = handled > 0u ? 1 : 0;
+            result = 0;
             goto out;
         }
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             plx_shm_waiter_enter(state, wait_rings[ring_index]);
+            atomic_store_explicit(&wait_rings[ring_index]->armed, 1u,
+                                  memory_order_seq_cst);
         }
         waiting = true;
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             wait_values[ring_index] = atomic_load_explicit(
-                &wait_rings[ring_index]->doorbell, memory_order_acquire);
+                &wait_rings[ring_index]->doorbell, memory_order_seq_cst);
         }
         result = plx_shm_scan(plx, &handled);
         if (result != PLX_OK) {
             goto out;
         }
         if (handled > 0u) {
-            for (ring_index = 0u; ring_index < wait_count; ring_index++) {
-                plx_shm_waiter_leave(state, wait_rings[ring_index]);
-            }
-            waiting = false;
-            continue;
+            result = 1;
+            goto out;
         }
         wait_timeout = NULL;
         if (timeout_ms > 0) {
@@ -1179,7 +1298,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                 goto out;
             }
             if (expired) {
-                result = handled > 0u ? 1 : 0;
+                result = 0;
                 goto out;
             }
             wait_timeout = &remaining;
@@ -1189,7 +1308,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             rv = syscall(SYS_futex,
                          (uint32_t *)(void *)&wait_rings[0]->doorbell,
                          FUTEX_WAIT, wait_values[0], wait_timeout, NULL, 0);
-        } else if (waitv_supported) {
+        } else if (state->waitv_supported) {
             for (ring_index = 0u; ring_index < wait_count; ring_index++) {
                 waitv[ring_index].val = wait_values[ring_index];
                 waitv[ring_index].uaddr = (uint64_t)(uintptr_t)
@@ -1197,14 +1316,13 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                 waitv[ring_index].flags = FUTEX_32;
                 waitv[ring_index].__reserved = 0u;
             }
-            /* futex_waitv çš„ timeout æ˜¯ç»å¯¹æˆªæ­¢æ—¶é—´ï¼Œç¬¬ 5 ä¸ªç³»ç»Ÿè°ƒç”¨å‚æ•°æ˜¯ clockidï¼›
-             * å¿…é¡»ä¼  CLOCK_MONOTONIC æ‰èƒ½ä¸ plx_shm_deadline çš„æ—¶é’Ÿä¸€è‡´ã€‚ */
+            /* futex_waitv µÄ timeout ÊÇ¾ø¶Ô½ØÖ¹Ê±¼ä£¬µÚ 5 ¸öÏµÍ³µ÷ÓÃ²ÎÊıÊÇ clockid¡£ */
             rv = syscall(SYS_futex_waitv, waitv, (unsigned int)wait_count,
                          0u, timeout_ms > 0 ? &deadline : NULL,
                          CLOCK_MONOTONIC);
             if (rv < 0 && (errno == ENOSYS || errno == EINVAL)) {
-                /* æ—§å†…æ ¸æˆ–é 32 ä½ futex åœºæ™¯ï¼Œä¸‹ä¸€è½®é€€åŒ–ä¸ºé¦– ring çŸ­è¶…æ—¶ç­‰å¾…ã€‚ */
-                waitv_supported = false;
+                /* ¾ÉÄÚºË»ò·Ç 32 Î» futex ³¡¾°£¬³Ö¾ÃÍË»¯ÎªÊ× ring ¶Ì³¬Ê±µÈ´ı¡£ */
+                state->waitv_supported = false;
                 rv = 0;
             }
         } else {
@@ -1221,7 +1339,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
             plx_shm_waiter_leave(state, wait_rings[ring_index]);
         }
         waiting = false;
-        /* futex_waitv æˆåŠŸæ—¶è¿”å›è¢«å”¤é†’å…ƒç´ ä¸‹æ ‡ï¼ˆ0..n-1ï¼‰ï¼Œåªæœ‰è°ƒç”¨å¤±è´¥æ‰çœ‹ errnoã€‚ */
+        /* futex_waitv ³É¹¦Ê±·µ»Ø±»»½ĞÑÔªËØÏÂ±ê£¨0..n-1£©£¬Ö»ÓĞµ÷ÓÃÊ§°Ü²Å¿´ errno¡£ */
         if (rv >= 0 || errno == EAGAIN || errno == EINTR) {
             continue;
         }
@@ -1233,7 +1351,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                     goto out;
                 }
                 if (expired) {
-                    result = handled > 0u ? 1 : 0;
+                    result = 0;
                     goto out;
                 }
             }
@@ -1244,7 +1362,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     }
 
 out:
-    /* ä»»ä½•é€€å‡ºè·¯å¾„éƒ½å¿…é¡»æ’¤é”€ç­‰å¾…ç™»è®°ï¼Œé¿å… daemon æŒç»­åšæ— æ•ˆå”¤é†’ã€‚ */
+    /* ÈÎºÎÍË³öÂ·¾¶¶¼±ØĞë³·ÏúµÈ´ıÎ»Í¼£¬²»Çå armed ÒÔ·À²¢·¢»½ĞÑ¶ªÊ§¡£ */
     if (waiting) {
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             plx_shm_waiter_leave(state, wait_rings[ring_index]);
