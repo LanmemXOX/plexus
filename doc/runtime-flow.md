@@ -1,7 +1,7 @@
 # Plexus 当前运行时流程图
 
 创建日期：2026-12-02
-适用基线：v0.3.1（协议 v13）
+适用基线：v0.3.1（协议 v14）
 说明：本文描述当前实现；v0.2.0 的目标变化在文末单列。
 
 ## 1. 总览
@@ -32,7 +32,7 @@
 
 - socket 只用于 `plx_topic_init` 的控制请求，不承载业务 payload；
 - 数据面是共享内存 ring；
-- daemon 不参与发布/订阅的数据搬运；
+- daemon 不参与发布/订阅的数据搬运和正常通知，断连时仍保留兜底唤醒；
 - 一个进程只建立一条控制连接，注册任意数量 topic；
 - 连接关闭时 daemon 释放该进程的全部 topic 引用，引用归零立即逻辑销毁。
 
@@ -47,7 +47,7 @@ plx_topic_init(topic, max_size)
   ├── 查本地 topic 缓存
   │     └── 已存在：检查 max_size，直接返回
   ├── 未存在：
-  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v13.sock)
+  │     ├── 若 control_fd < 0：connect(/tmp/plx-<uid>-daemon-v14.sock)
   │     ├── send(INIT_TOPIC, topic, max_size)（复用 control_fd）
   │     ├── recv(offset, region_size, capacity)
   │     ├── shm_open(global arena)
@@ -56,7 +56,7 @@ plx_topic_init(topic, max_size)
   └── 返回 PLX_OK / 错误码
 
 plx_close
-  ├── 退订全部订阅
+  ├── 释放全部本地订阅节点
   ├── munmap 全部 topic
   ├── close(control_fd)
   │     └── daemon 感知连接关闭，释放该进程全部 topic 引用
@@ -65,13 +65,13 @@ plx_close
 
 ## 3. 订阅路径
 
-同一上下文可以多次调用 `plx_subscribe`；每次建立一个独立的本地订阅绑定并返回唯一 ID。
+同一上下文可以多次调用 `plx_subscribe`；每次建立一个独立的本地订阅节点（包含 topic 指针与读游标）并返回唯一 ID。
 
 ```text
 plx_subscribe(topic)
-  ├── 查找已 init 的 topic（未 init -> PLX_ERR_NOTFOUND）
-  ├── 分配本地绑定 { topic 区域, cursor }
-  ├── cursor = 当前 pub_seq（acquire）   # 不读历史，也不读未发布版本
+  ├── 分配一个本地订阅节点
+  ├── 查找已 init 的 topic（未 init -> PLX_ERR_NOTFOUND），绑定其映射
+  ├── cursor = 稳定的 active 槽版本；重试耗尽时返回 PLX_ERR_BUSY
   └── 返回唯一订阅 ID
 ```
 
@@ -83,21 +83,20 @@ plx_subscribe(topic)
 plx_pub(topic, data, len)
   ├── 查找 topic 映射
   ├── 读取 ctrl，CAS 抢占非 active 且 owner==0 的槽（写 slot_owner = connection_id + 1）
-  ├── 若槽 seq 为奇数先归一偶数，再递增 seq 为奇数
-  ├── 写入 version/payload_len/payload（默认 memcpy，可选严格原子字拷贝，release）
+  ├── 设置新的奇数 seq；崩溃遗留的奇数槽保持为奇数直到写完
+  ├── fetch_add(ring.pub_seq, 1) 分配版本，写 version/payload_len/payload（原子字）
   ├── 递增 seq 为偶数提交槽位，CAS 清 owner 并仅在 version > active_ver 时切换 active_idx
-  ├── fetch_add(ring.pub_seq, 1) / fetch_add(ring.wake_seq, 1)
-  ├── direct 模式：seq_cst fetch_add(doorbell) -> 若 armed==1 则 exchange(0) + FUTEX_WAKE(INT_MAX)
-  ├── daemon 模式：fetch_add(doorbell) -> store(dirty = 1)
-  └── 返回 PLX_OK / PLX_ERR_BUSY（重试 64 次耗尽）
+  ├── fetch_add(ring.publish_count, 1) 统计发布
+  ├── seq_cst fetch_add(doorbell) -> 等待位图非空则 FUTEX_WAKE(INT_MAX)
+  └── 返回 PLX_OK / PLX_ERR_BUSY（候选槽全忙或抢槽重试耗尽）
 ```
 
 当前行为：
 
 - 无论有没有订阅者，`plx_pub` 都写入 ring；
 - 发布路径不读取订阅者游标，不因慢订阅者返回 `PLX_ERR_BUSY`；只有在没有可覆盖的槽位时才返回该错误；
-- 发布路径不遍历订阅者，也不执行 futex 唤醒；
-- 订阅者数量不影响发布路径的系统调用次数；
+- 发布路径不遍历订阅者；等待位图非空时由发布者执行 futex 唤醒；
+- 每次发布至多调用一次 `FUTEX_WAKE`，但等待者多时单次调用开销仍可能增大；
 - ring 槽位不足时覆盖更早的旧值（最后一个已提交样本保留），订阅者下一次 poll 只取最新值；
   没有可覆盖的槽位时返回 `PLX_ERR_BUSY`。
 
@@ -108,16 +107,16 @@ plx_poll(timeout_ms)
   └── 循环：
         ├── 从上一轮终点开始轮转遍历所有订阅：
         │     ├── plx_shm_receive(subscription)
-        │     ├── 读取 pub_seq 与 ctrl.active_idx 对应槽的 seq1（偶数且 version > cursor）
-        │     ├── 复制 payload（默认 memcpy，可选严格原子字拷贝）并 acquire fence 后二次校验 seq1 == seq2
+        │     ├── 读取 ctrl、active 槽的 seq1 与 version（偶数且 version > cursor）
+        │     ├── 按原子字复制 payload；acquire fence 后复查 seq 与 ctrl
         │     ├── 回调该订阅的 callback(user_data)
         │     └── 本地 cursor = version
         ├── 处理到消息 -> 立即返回 1（不补扫、不再阻塞）
         ├── timeout_ms == 0 -> 返回 0
         ├── 收集本轮涉及的唯一 topic 等待：
-        │     ├── 置本连接在每个去重 ring 等待位图上的 bit，并 store(armed = 1, seq_cst)
+        │     ├── 以 seq_cst 置本连接在每个去重 ring 的等待位
         │     ├── expected = load(ring.doorbell, seq_cst)
-        │     ├── 再检查所有订阅
+        │     ├── 再检查所有订阅；如快照竞争未能确认则清位重扫
         │     ├── 单 topic：futex(WAIT) 使用剩余相对超时
         │     ├── 多 topic：futex_waitv 使用绝对截止时间 + CLOCK_MONOTONIC
         │     └── 清位（所有退出路径都会清）
@@ -128,9 +127,7 @@ plx_poll(timeout_ms)
               └── 其他错误 -> 返回 PLX_ERR_IO
 ```
 
-默认 direct 模式下由发布者 `seq_cst` 递增 `doorbell` 并在 `armed == 1` 时直接 `FUTEX_WAKE`；若配置 `PLXD_NOTIFY_MODE=adaptive|immediate|spin|timed`，则由 daemon 扫描 dirty topic 并唤醒；同一 topic
-在一个窗口内只执行一次 `FUTEX_WAKE(INT_MAX)`。多 topic 订阅者使用
-`futex_waitv` 同时等待所有 topic 门铃，旧内核退化为首 topic 短超时等待。
+发布者以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时直接 `FUTEX_WAKE(INT_MAX)`。daemon 不做通知扫描；断连时只遍历该连接持有的 topic；对每个 topic 依次回收写槽、清本连接等待位、推进门铃并按需兜底唤醒，最后释放引用。多 topic 订阅者用 `futex_waitv` 同时等待各 topic 的门铃，旧内核退化为首 topic 短超时等待。
 
 ## 6. 三套机制的关系
 
@@ -138,16 +135,15 @@ plx_poll(timeout_ms)
 | --- | --- | --- | --- |
 | 控制 socket | 进程 ↔ daemon | 注册 topic、返回区域元数据 | 否 |
 | 共享内存 ring | 发布者 ↔ 订阅者 | 写 payload、读 payload | 是 |
-| futex | 订阅者 ↔ topic 门铃 | 订阅者睡眠、daemon 唤醒 | 否 |
-| daemon notifier | dirty topic ↔ 订阅者 | 扫描 dirty、合并唤醒 | 否 |
+| futex | 发布/订阅者 ↔ topic 门铃 | 订阅者等待、发布者直唤；daemon 仅在断连时兜底 | 否 |
 
 简化为：
 
 ```text
 socket  → 只做 topic 注册
 ring    → 真正传数据
-daemon  → 只发现 dirty 并合并唤醒
-futex   → 只负责“叫醒订阅者”
+daemon  → 管理分配与断连回收
+futex   → 等待门铃与唤醒订阅者
 ```
 
 协议 v12 起数据面不再使用 `flock`：发布与订阅注册都没有需要互斥的共享状态。

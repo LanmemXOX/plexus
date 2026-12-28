@@ -104,12 +104,8 @@ void plx_close(plx_ctx_t *plx)
     while (plx->subscriptions != NULL) {
         subscription = plx->subscriptions;
         plx->subscriptions = subscription->next;
-        (void)plx_backend_unsubscribe(plx, subscription); /* close 不返回错误，继续释放其余订阅。 */
         free(subscription);
         subscription = NULL;
-        if (plx->subscription_count > 0u) {
-            plx->subscription_count--;
-        }
     }
     plx_backend_destroy(plx);
     free(plx);
@@ -248,8 +244,6 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     subscription->user_data = ud;
     result = plx_backend_subscribe(plx, subscription);
     if (result != PLX_OK) {
-        free(subscription);
-        subscription = NULL;
         goto out;
     }
     subscription->next = plx->subscriptions;
@@ -266,11 +260,11 @@ out:
 }
 
 /*
- * 功能：按订阅 ID 退订并释放后端订阅资源。
+ * 功能：按订阅 ID 退订并释放本地订阅节点。
  * 入参 plx：具有有效订阅的上下文。
  * 入参 id：plx_subscribe 返回的订阅 ID。
- * 返回值：成功 PLX_OK，状态或清理失败返回负数。
- * 备注：后端清理失败时保留公共和后端状态，允许使用相同 ID 重试。
+ * 返回值：成功 PLX_OK，上下文为空或未找到 ID 则返回 PLX_ERR_NOTFOUND。
+ * 备注：topic 映射仍由上下文持有，不随退订释放。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
 {
@@ -291,15 +285,10 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    result = plx_backend_unsubscribe(plx, subscription);
-    if (result == PLX_OK) {
-        *link = subscription->next;
-        free(subscription);
-        subscription = NULL;
-        if (plx->subscription_count > 0u) {
-            plx->subscription_count--;
-        }
-    }
+    *link = subscription->next;
+    plx->subscription_count--;
+    free(subscription);
+    subscription = NULL;
 
 out:
     return result;

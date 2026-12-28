@@ -22,7 +22,7 @@
 #define PLX_POLL_BATCH 32u
 #define PLX_MAX_SUBSCRIPTIONS 64u
 
-typedef struct plx_backend_sub_s plx_backend_sub_t;
+typedef struct plx_shm_topic_s plx_shm_topic_t;
 typedef struct plx_subscription_s plx_subscription_t;
 
 struct plx_subscription_s {
@@ -30,7 +30,8 @@ struct plx_subscription_s {
     char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
     void *user_data;
-    plx_backend_sub_t *backend;
+    plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
+    uint64_t cursor;              /* 已消费的样本版本。 */
     plx_subscription_t *next;
 };
 
@@ -66,14 +67,16 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
 #define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* 槽位 SeqLock 已变偶，尚未切换 active_idx */
 #define PLX_TEST_STAGE_COMMITTED 4       /* 已切换 active_idx，尚未递增门铃/唤醒 */
 #define PLX_TEST_STAGE_PRE_WAIT 5        /* 已二次扫描，尚未进入 futex 等待 */
+#define PLX_TEST_STAGE_ACTIVE_READ 6     /* 已选定 active 下标，尚未读取槽 */
+#define PLX_TEST_STAGE_DIRECT_DOORBELL 7 /* 直唤已更新门铃，尚未检查等待位 */
 
 #ifdef PLX_TEST_HOOKS
-/* 由测试程序赋值；stage 取上面的宏，position 为写者预留的逻辑位置。 */
+/* 由测试程序赋值；stage 取上面的宏，position 按阶段表示槽下标或版本号。 */
 extern void (*plx_test_hook)(int stage, uint64_t position);
 #endif
 
 /* 以下为后端实现钩子，语义与公共头文件一致：
- * 前三个管理生命周期，后五个对应公共 API。 */
+ * 前三个管理和检查后端状态，其余用于映射、收发及统计。 */
 int plx_backend_init(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_check(plx_ctx_t *plx);
@@ -81,7 +84,6 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
-int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
                             plx_topic_stats_t *stats);

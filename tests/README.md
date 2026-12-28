@@ -17,32 +17,34 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 | `regress_writers lengths` | 0/1/7/8/9/63/64/4095/4096 字节载荷的完整性与长度 |
 | `regress_writers last_sample` | 3 个暂停写者占满非 active 槽后 `plx_pub` 有界返回 `PLX_ERR_BUSY`，active 槽最新值仍可读；回收后恢复 |
 | `regress_writers leak_advance` | 槽位偶数 `seq` 提交完成但未切换 `active_idx` 就被杀，daemon 必须补推进，消息不泄漏 |
+| `regress_writers subscribe_pending` | 写者在槽写完但未切换 active 时开始订阅，订阅不读此前已发布值，写者继续提交后必须收到新值 |
+| `regress_writers unpublished_reuse` | 读者选取旧 active 后被暂停；该槽复用写完但未再次成为 active，读者仍只交付已提交样本 |
 | `regress_writers half_written` | 占槽后被杀，奇数 `seq` 半写槽绝不能被提升为 active |
 | `regress_writers wake_fallback` | 切换 `active_idx` 后、通知前被杀，断连兜底唤醒仍让等待者收到消息 |
 | `regress_waiters waiters` | 断连清位、混合存活/死亡、连接 ID 复用后仍能收到发布、发布者存活时残留归零 |
 | `regress_waiters dual` | 双 topic 各自置位（阻塞时两个 topic 的 `waiters` 都为 1），仅发布非首个 topic 立即唤醒，全部归零 |
+| `regress_waiters disconnect_dual` | 一个连接同时在两个 topic 登记等待后被杀；验证两处等待位均清零，且该连接独占的第三个 topic 能以不同区域大小重新申请 |
 | `regress_waiters reentry` | 回调内重入 `plx_poll` 被拒绝（`PLX_ERR_BUSY`） |
 | `regress_waiters concurrent` | 并发 `plx_poll` 被拒绝，且不撤销另一个阻塞 poll 的唤醒 |
 | `regress_notify missed_wake` | 读者停在 pre-wait、写者死在“已推进未通知”，daemon 处理完断连后放行读者，无后续发布也必须收到，且 `publishes` 不虚增 |
 | `regress_notify no_topic` | 无订阅时 `plx_poll` 返回 `PLX_ERR_INVAL`；未初始化 topic 的订阅/发布返回 `PLX_ERR_NOTFOUND` |
-| `regress_notify business_error` | 大小不一致等业务错误不得破坏连接，上下文仍可发布和订阅 |
+| `regress_notify business_error` | 经 daemon 拒绝另一个客户端的大小冲突，仍能在同一连接重试并成功收发 |
 | `regress_notify timeout` | 300 ms 超时返回 0 且确实等待；发布后立即唤醒；等待位归零 |
 | `regress_notify poll_return` | 已交付一条后 `plx_poll(-1)` 必须立即返回，不得继续阻塞 |
 | `regress_notify slow_resubscribe` | 慢读绕环取最新完整值；退订重订不读历史；新发布仍可收到 |
+| `regress_notify subscription_siblings` | 同 topic 的多个订阅游标独立；退订仅移除指定 ID，新订阅跳过已发布值，其余订阅还能收到新值 |
+| `regress_notify singleton` | 第二个 daemon 拒绝启动，保留第一个实例的锁 inode，且新客户端仍能收发 |
+| `regress_notify direct_waiter` | 在两次直唤之间登记读者，验证第一次唤醒后读者仍能被下一次发布唤醒，并检查 `notifications` 与 `wakes` 同值 |
 | `regress_fanout` | `FANOUT_N`（默认 150）个独立订阅进程同步就绪，发布最终序号后每个进程实际收到、完整性校验通过，且 `final_seq` 与发布者一致 |
 | `reclaim_stat` | 检查 daemon 日志中的 `reclaimed_slots`，确认崩溃写者的槽归属确实被回收 |
 
-共 20 项检查（默认 `direct` 模式与 `PLXD_NOTIFY_MODE=adaptive` 回退模式均可直接运行）：
-
-```sh
-PLXD_NOTIFY_MODE=adaptive sh tests/run_regress.sh
-```
+共 26 项检查，使用当前协议的直唤路径，并覆盖 daemon 断连兜底。`FANOUT_N` 可在 1..255 范围内指定，需为发布者预留一条连接。
 
 扇出阶段会校验每个订阅进程的 `final_seq` 与发布者一致、非空、完整性无错，
 任一订阅进程非零退出、daemon 中途退出或 `FANOUT_N` 非法都会让脚本以非零状态结束。
 产物位于 `tests/build/`，由 `make -C tests clean` 清理，不属于提交内容。
 
-协议 v13 说明：每个 topic 固定 4 槽 SeqLock 池（`sizeof(ring)=448 B`、`sizeof(slot)=4160 B`，
+协议 v14 说明：每个 topic 固定 4 槽 SeqLock 池（`sizeof(ring)=448 B`、`sizeof(slot)=4160 B`，
 最小区域 `17088 B`，4 KiB 页对齐后 `20480 B`）。`regress_writers` 使用 `SMALL_TOPIC_SIZE=20480u`
 覆盖最小区域；`regress_notify` 与 `regress_fanout` 使用的区域同样固定为 4 槽。
 

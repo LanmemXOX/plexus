@@ -11,6 +11,7 @@
  *   2026-12-25 v13 4 槽 SeqLock 池 + ctrl 单原子字 + memcpy 快拷贝 +
  *              默认 direct 门铃直唤（保留 daemon 合并通知模式可选）。
  *   2026-12-28 按新版 doc/coding-standards.md 补齐对外函数注释、释放置空与显式返回值检查。
+ *   2026-12-28 v14 仅保留发布者直唤。
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -63,22 +64,13 @@ void (*plx_test_hook)(int stage, uint64_t position) = NULL;
 #define PLX_TEST_HOOK(stage, position) ((void)0)
 #endif
 
-typedef struct plx_shm_topic_s plx_shm_topic_t;
-
 struct plx_shm_topic_s {
     char topic[PLX_MAX_TOPIC + 1u];
     uint64_t requested_size;
-    uint64_t offset;
     uint64_t region_size;
-    uint64_t capacity;
     uint64_t generation;
     plx_shm_ring_t *ring;
     plx_shm_topic_t *next;
-};
-
-struct plx_backend_sub_s {
-    plx_shm_topic_t *topic;
-    uint64_t cursor; /* 进程本地读游标：已消费到的 pub_seq */
 };
 
 typedef struct plx_shm_state_s {
@@ -117,10 +109,10 @@ static void plx_shm_waiter_enter(plx_shm_state_t *state, plx_shm_ring_t *ring)
     /* 返回的旧位图仅用于诊断，置位本身即完成等待登记。 */
     (void)atomic_fetch_or_explicit(
         &ring->waiter_bitmap[state->connection_id / 64u], mask,
-        memory_order_acq_rel);
+        memory_order_seq_cst);
 }
 
-/* 撤销本连接在该 topic 上的等待位；每个去重 ring 独立清位，不清 armed。 */
+/* 撤销本连接在该 topic 上的等待位；每个去重 ring 独立清位。 */
 static void plx_shm_waiter_leave(plx_shm_state_t *state, plx_shm_ring_t *ring)
 {
     uint64_t mask = UINT64_C(1) << (state->connection_id % 64u);
@@ -167,7 +159,7 @@ out:
     return result;
 }
 
-/* 校验 daemon 返回的 ring 布局、固定 4 槽容量、通知模式和原子能力。 */
+/* 校验 daemon 返回的 ring 布局、固定 4 槽容量和原子能力。 */
 static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
                             uint64_t capacity, const char *topic)
 {
@@ -181,10 +173,7 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
     atomics_lock_free = atomic_is_lock_free(&ring->ctrl) &&
                         atomic_is_lock_free(&ring->pub_seq) &&
                         atomic_is_lock_free(&ring->doorbell) &&
-                        atomic_is_lock_free(&ring->armed) &&
-                        atomic_is_lock_free(&ring->dirty) &&
-                        atomic_is_lock_free(&ring->wake_seq) &&
-                        atomic_is_lock_free(&ring->notify_count) &&
+                        atomic_is_lock_free(&ring->publish_count) &&
                         atomic_is_lock_free(&ring->wake_calls) &&
                         atomic_is_lock_free(&ring->waiter_bitmap[0]) &&
                         atomic_is_lock_free(&ring->generation);
@@ -200,11 +189,6 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
         ring->mapping_size != region_size ||
         ring->capacity != PLX_SHM_SLOT_COUNT ||
         capacity != PLX_SHM_SLOT_COUNT) {
-        result = PLX_ERR_PROTO;
-        goto out;
-    }
-    if (ring->notify_mode != PLX_SHM_NOTIFY_DIRECT &&
-        ring->notify_mode != PLX_SHM_NOTIFY_DAEMON) {
         result = PLX_ERR_PROTO;
         goto out;
     }
@@ -395,8 +379,6 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     char arena_name[PLX_SHM_NAME_SIZE];
     size_t page_size = 0u;
     size_t mapping_size = 0u;
-    size_t min_region = sizeof(plx_shm_ring_t) +
-                        ((size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t));
     off_t mapping_offset = 0;
     int rv = 0;
     int result = PLX_OK;
@@ -413,7 +395,7 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
         goto out;
     }
     if (response.region_size < max_size ||
-        response.region_size < min_region ||
+        response.region_size < PLX_SHM_MIN_REGION_SIZE ||
         response.region_size % page_size != 0u ||
         response.offset % page_size != 0u ||
         response.offset > (uint64_t)INT64_MAX ||
@@ -469,9 +451,7 @@ static int plx_shm_map_topic(plx_ctx_t *plx, const char *topic, size_t max_size)
     }
     memcpy(entry->topic, topic, strlen(topic) + 1u);
     entry->requested_size = max_size;
-    entry->offset = response.offset;
     entry->region_size = response.region_size;
-    entry->capacity = response.capacity;
     entry->generation = atomic_load_explicit(&ring->generation,
                                              memory_order_acquire);
     entry->ring = ring;
@@ -487,10 +467,9 @@ out:
     return result;
 }
 
-/* 把 payload 写入指定槽；默认用 memcpy，严格模式下走 64 位原子字。 */
+/* 将本地 payload 按原子字写入共享槽，末尾不足一字的部分补零。 */
 static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t len)
 {
-#ifdef PLX_STRICT_ATOMIC_COPY
     uint64_t word = 0u;
     size_t words = 0u;
     size_t index = 0u;
@@ -507,18 +486,12 @@ static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t 
                      chunk); /* 返回值仅为目标地址。 */
         atomic_store_explicit(&slot->payload[index], word, memory_order_relaxed);
     }
-#else
-    if (len > 0u) {
-        memcpy((void *)slot->payload, data, len);
-    }
-#endif
 }
 
-/* 从指定槽拷贝 payload 到本地缓冲；默认用 memcpy，严格模式下走 64 位原子字。 */
+/* 将共享槽按原子字读到本地缓冲，只复制有效字节。 */
 static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
                                    size_t len)
 {
-#ifdef PLX_STRICT_ATOMIC_COPY
     uint64_t word = 0u;
     size_t words = 0u;
     size_t index = 0u;
@@ -533,11 +506,6 @@ static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
         }
         memcpy(dst + index * sizeof(uint64_t), &word, chunk);
     }
-#else
-    if (len > 0u) {
-        memcpy(dst, (const void *)slot->payload, len);
-    }
-#endif
 }
 
 /*
@@ -595,7 +563,7 @@ out:
  * 功能：通过 ctrl 单原子字释放槽归属，并在版本更新时切换 active_idx。
  * 备注：即使本写者版本落后于当前 active，也必须释放 owner，绝不回退 active_idx。
  */
-static bool plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
+static void plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
                                  uint32_t owner_token, uint64_t my_version)
 {
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
@@ -603,7 +571,6 @@ static bool plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
     uint64_t next_ctrl = 0u;
     uint32_t active = 0u;
     uint64_t active_ver = 0u;
-    bool became_active = false;
     bool swapped = false;
 
     ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
@@ -612,14 +579,12 @@ static bool plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
         active_ver = atomic_load_explicit(&slots[active].version,
                                           memory_order_acquire);
         next_ctrl = PLX_TB_SET_OWNER(ctrl, slot_idx, 0u);
-        became_active = false;
         if (PLX_TB_OWNER(ctrl, slot_idx) != owner_token) {
             /* 已被异常回收逻辑接管，不再改动 ctrl。 */
             goto out;
         }
         if (my_version > active_ver) {
             next_ctrl = PLX_TB_SET_ACTIVE(next_ctrl, slot_idx);
-            became_active = true;
         }
         next_ctrl = PLX_TB_BUMP_GEN(next_ctrl);
         swapped = atomic_compare_exchange_weak_explicit(&ring->ctrl, &ctrl, next_ctrl,
@@ -630,50 +595,39 @@ static bool plx_shm_publish_slot(plx_shm_ring_t *ring, uint32_t slot_idx,
     }
 
 out:
-    return became_active;
+    return;
 }
 
-/* 发布后门铃通知：direct 模式直唤，daemon 模式仅置 dirty 交由后台合并唤醒。 */
+/* 发布者直接唤醒等待者；先递增门铃，再检查位图。 */
 static void plx_shm_notify_after_publish(plx_shm_ring_t *ring)
 {
     long rv = 0;
 
-    if (ring->notify_mode == PLX_SHM_NOTIFY_DAEMON) {
-        /* 仅递增门铃计数供等待方检测新消息，无需旧值。 */
-        (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_release);
-        atomic_store_explicit(&ring->dirty, 1u, memory_order_release);
-        goto out;
-    }
-    /*
-     * direct 模式握手（与读者入睡路径严格 seq_cst 全序配对）：
-     *   写者：fetch_add(doorbell, seq_cst) -> 读 armed(seq_cst) -> 若为 1 则 exchange(0) 并 FUTEX_WAKE
-     *   读者：waiter_enter -> store(armed, 1, seq_cst) -> 读 doorbell(seq_cst) -> 二次扫描 -> futex
-     * 即使某次唤醒发生时读者正在入睡途中，读者退出等待也不清 armed，不会吞掉并发唤醒。
-     */
-    /* 门铃递增只需顺序一致性副作用，无需旧值。 */
     (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
-    if (atomic_load_explicit(&ring->armed, memory_order_seq_cst) != 0u) {
-        if (atomic_exchange_explicit(&ring->armed, 0u, memory_order_acq_rel) != 0u) {
-            /* 统计计数仅作累加，不使用旧值。 */
-            (void)atomic_fetch_add_explicit(&ring->notify_count, 1u,
-                                            memory_order_relaxed);
-            /* 统计计数仅作累加，不使用旧值。 */
-            (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u,
-                                            memory_order_relaxed);
-            rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
-                         FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-            (void)rv; /* 竞态下无等待者时返回 0，不作为错误。 */
-        }
+    PLX_TEST_HOOK(PLX_TEST_STAGE_DIRECT_DOORBELL, 0u);
+    if (plx_shm_has_waiters(ring)) {
+        (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u, memory_order_relaxed);
+        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
+                     FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+        (void)rv; /* 等待者尚未入睡时返回 0。 */
     }
+}
 
-out:
-    return;
+/* 同时验证槽快照与选槽时的控制字，避免把已复用但尚未发布的槽当成 active。 */
+static bool plx_shm_active_unchanged(const plx_shm_ring_t *ring,
+                                     const plx_shm_slot_t *slot,
+                                     uint64_t ctrl, uint64_t seq)
+{
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&slot->seq, memory_order_acquire) == seq &&
+           atomic_load_explicit(&ring->ctrl, memory_order_acquire) == ctrl;
 }
 
 /* 从订阅对应的 active 槽执行无锁 SeqLock 读取，复制到本地后同步回调。 */
-static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
+static int plx_shm_receive(plx_subscription_t *subscription, bool *received,
+                           bool *contended)
 {
-    plx_backend_sub_t *binding = subscription->backend;
+    const plx_shm_topic_t *topic_entry = subscription->topic_entry;
     plx_shm_ring_t *ring = NULL;
     plx_shm_slot_t *slots = NULL;
     plx_shm_slot_t *slot = NULL;
@@ -681,9 +635,7 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
     uint8_t payload_copy[PLX_MAX_PAYLOAD];
     uint64_t ctrl = 0u;
     uint64_t seq1 = 0u;
-    uint64_t seq2 = 0u;
     uint64_t ver = 0u;
-    uint64_t pub = 0u;
     uint32_t active = 0u;
     uint32_t payload_len = 0u;
     uint32_t retry = 0u;
@@ -693,53 +645,49 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received)
 
     *received = false;
     memset(&message, 0, sizeof(message));
-    if (binding == NULL || binding->topic == NULL) {
-        result = PLX_ERR_NOTFOUND;
-        goto out;
-    }
-    ready = plx_shm_topic_ready(binding->topic);
+    ready = plx_shm_topic_ready(topic_entry);
     if (!ready) {
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    ring = binding->topic->ring;
+    ring = topic_entry->ring;
     slots = (plx_shm_slot_t *)(ring + 1);
-    pub = atomic_load_explicit(&ring->pub_seq, memory_order_acquire);
-    if (pub <= binding->cursor) {
-        goto out;
-    }
     for (retry = 0u; retry < PLX_SHM_READ_RETRIES; retry++) {
         ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
         active = PLX_TB_ACTIVE(ctrl);
         slot = &slots[active];
+        PLX_TEST_HOOK(PLX_TEST_STAGE_ACTIVE_READ, (uint64_t)active);
         seq1 = atomic_load_explicit(&slot->seq, memory_order_acquire);
         if ((seq1 & 1u) != 0u) {
             PLX_CPU_PAUSE();
             continue;
         }
-        ver = atomic_load_explicit(&slot->version, memory_order_acquire);
-        if (ver <= binding->cursor) {
-            /* active 尚未切换完成（写者停在槽提交与 active 切换之间）。 */
+        ver = atomic_load_explicit(&slot->version, memory_order_relaxed);
+        if (ver > subscription->cursor) {
+            payload_len = atomic_load_explicit(&slot->payload_len, memory_order_relaxed);
+            if (payload_len <= PLX_MAX_PAYLOAD) {
+                plx_shm_copy_from_slot(payload_copy, slot, payload_len);
+            }
+        }
+        if (!plx_shm_active_unchanged(ring, slot, ctrl, seq1)) {
+            PLX_CPU_PAUSE();
+            continue;
+        }
+        if (ver <= subscription->cursor) {
             goto out;
         }
-        payload_len = atomic_load_explicit(&slot->payload_len, memory_order_acquire);
         if (payload_len > PLX_MAX_PAYLOAD) {
             result = PLX_ERR_PROTO;
             goto out;
         }
-        plx_shm_copy_from_slot(payload_copy, slot, payload_len);
-        atomic_thread_fence(memory_order_acquire);
-        seq2 = atomic_load_explicit(&slot->seq, memory_order_acquire);
-        if (seq1 == seq2) {
-            got = true;
-            break;
-        }
-        PLX_CPU_PAUSE();
+        got = true;
+        break;
     }
     if (!got) {
+        *contended = true;
         goto out;
     }
-    binding->cursor = ver;
+    subscription->cursor = ver;
     message.topic = subscription->topic;
     message.data = payload_copy;
     message.len = payload_len;
@@ -754,7 +702,7 @@ out:
  * 功能：轮转扫描上下文内全部订阅，把最新值同步交给回调。
  * 备注：每轮从 poll_start 继续，避免前序订阅持续有数据时后排订阅饥饿。
  */
-static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled)
+static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
 {
     plx_subscription_t *order[PLX_MAX_SUBSCRIPTIONS];
     plx_subscription_t *subscription = NULL;
@@ -764,6 +712,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled)
     bool received = false;
     int result = PLX_OK;
 
+    *contended = false;
     if (*handled >= PLX_POLL_BATCH) {
         goto out;
     }
@@ -779,7 +728,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled)
     start = plx->poll_start % count;
     for (index = 0u; index < count && *handled < PLX_POLL_BATCH; index++) {
         subscription = order[(start + index) % count];
-        result = plx_shm_receive(subscription, &received);
+        result = plx_shm_receive(subscription, &received, contended);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1014,12 +963,9 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
 
     /* Step 2: 递增 seq 为奇数，写 payload/version/len，再递增 seq 为偶数。 */
     seq = atomic_load_explicit(&slot->seq, memory_order_relaxed);
-    if ((seq & 1u) != 0u) {
-        /* 异常回收后的奇数 seq 槽：先补成偶数再进入新一轮写入。 */
-        seq++;
-        atomic_store_explicit(&slot->seq, seq, memory_order_relaxed);
-    }
-    atomic_store_explicit(&slot->seq, seq + 1u, memory_order_release);
+    /* 崩溃遗留的槽保持奇数，直到新内容写完才变偶。 */
+    seq += (seq & 1u) != 0u ? 2u : 1u;
+    atomic_store_explicit(&slot->seq, seq, memory_order_release);
     PLX_TEST_HOOK(PLX_TEST_STAGE_CLAIMED, (uint64_t)slot_idx);
     atomic_thread_fence(memory_order_release);
     my_version = atomic_fetch_add_explicit(&ring->pub_seq, 1u,
@@ -1027,17 +973,16 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     plx_shm_copy_to_slot(slot, data, len);
     atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
     atomic_store_explicit(&slot->payload_len, (uint32_t)len, memory_order_relaxed);
-    atomic_store_explicit(&slot->seq, seq + 2u, memory_order_release);
+    atomic_store_explicit(&slot->seq, seq + 1u, memory_order_release);
     PLX_TEST_HOOK(PLX_TEST_STAGE_SLOT_COMMITTED, my_version);
 
     /* Step 3: 释放本槽归属，若本样本最新则切换 active_idx。 */
     /* 并发下即使本样本已被更新样本超越，发布本身仍算成功。 */
-    (void)plx_shm_publish_slot(ring, slot_idx, owner_token, my_version);
+    plx_shm_publish_slot(ring, slot_idx, owner_token, my_version);
     PLX_TEST_HOOK(PLX_TEST_STAGE_COMMITTED, my_version);
 
-    /* Step 4: 按通知模式计数并触发门铃唤醒。 */
-    /* wake_seq 仅供读者判断是否有新发布与统计，无需旧值。 */
-    (void)atomic_fetch_add_explicit(&ring->wake_seq, 1u, memory_order_release);
+    /* Step 4: 记录发布次数，再触发门铃直唤。 */
+    (void)atomic_fetch_add_explicit(&ring->publish_count, 1u, memory_order_release);
     plx_shm_notify_after_publish(ring);
 
 out:
@@ -1054,8 +999,13 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
     plx_shm_state_t *state = plx->backend_state;
     plx_shm_topic_t *topic_entry = NULL;
-    plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
+    const plx_shm_slot_t *slots = NULL;
+    const plx_shm_slot_t *slot = NULL;
+    uint64_t ctrl = 0u;
+    uint64_t seq = 0u;
+    uint64_t version = 0u;
+    uint32_t retry = 0u;
     bool ready = false;
     bool state_ok = false;
     int result = PLX_OK;
@@ -1075,48 +1025,24 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         result = PLX_ERR_PROTO;
         goto out;
     }
-    binding = calloc(1u, sizeof(*binding));
-    if (binding == NULL) {
-        result = PLX_ERR_NOMEM;
-        goto out;
-    }
     ring = topic_entry->ring;
-    binding->topic = topic_entry;
-    /* 新订阅与重订都从当前 pub_seq 起步，不接收历史消息。 */
-    binding->cursor = atomic_load_explicit(&ring->pub_seq, memory_order_acquire);
-    subscription->backend = binding;
-    binding = NULL;
-
-out:
-    free(binding);
-    binding = NULL;
-    return result;
-}
-
-/*
- * 功能：释放订阅的本地绑定，保留 daemon 分配的 topic 区域供后续使用。
- * 入参 plx：上下文，不得为空。
- * 入参 subscription：待退订的公共订阅节点，不得为空。
- * 返回值：PLX_OK 表示成功；PLX_ERR_INVAL/PLX_ERR_NOTFOUND 表示状态异常。
- */
-int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
-{
-    plx_shm_state_t *state = plx->backend_state;
-    plx_backend_sub_t *binding = NULL;
-    int result = PLX_OK;
-
-    if (state == NULL || subscription == NULL) {
-        result = PLX_ERR_INVAL;
-        goto out;
+    /* 新订阅只跳过已经发布的样本，不跳过仅预留了版本号的写入。 */
+    slots = (const plx_shm_slot_t *)(ring + 1);
+    for (retry = 0u; retry < PLX_SHM_READ_RETRIES; retry++) {
+        ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
+        slot = &slots[PLX_TB_ACTIVE(ctrl)];
+        seq = atomic_load_explicit(&slot->seq, memory_order_acquire);
+        if ((seq & 1u) == 0u) {
+            version = atomic_load_explicit(&slot->version, memory_order_relaxed);
+            if (plx_shm_active_unchanged(ring, slot, ctrl, seq)) {
+                subscription->topic_entry = topic_entry;
+                subscription->cursor = version;
+                goto out;
+            }
+        }
+        PLX_CPU_PAUSE();
     }
-    binding = subscription->backend;
-    if (binding == NULL || binding->topic == NULL) {
-        result = PLX_ERR_NOTFOUND;
-        goto out;
-    }
-    subscription->backend = NULL;
-    free(binding);
-    binding = NULL;
+    result = PLX_ERR_BUSY;
 
 out:
     return result;
@@ -1162,12 +1088,11 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
     }
     ring = entry->ring;
     stats->waiters = plx_shm_waiter_total(ring);
-    stats->publishes = atomic_load_explicit(&ring->wake_seq,
+    stats->publishes = atomic_load_explicit(&ring->publish_count,
                                             memory_order_acquire);
-    stats->notifications = atomic_load_explicit(&ring->notify_count,
-                                                memory_order_acquire);
     stats->wakes = atomic_load_explicit(&ring->wake_calls,
                                         memory_order_acquire);
+    stats->notifications = stats->wakes;
 
 out:
     return result;
@@ -1183,7 +1108,6 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
     plx_shm_state_t *state = plx->backend_state;
     plx_subscription_t *subscription = NULL;
-    plx_backend_sub_t *binding = NULL;
     plx_shm_ring_t *ring = NULL;
     plx_shm_ring_t *wait_rings[PLX_MAX_SUBSCRIPTIONS];
     struct futex_waitv waitv[PLX_MAX_SUBSCRIPTIONS];
@@ -1203,6 +1127,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     long rv = 0;
     bool state_ok = false;
     bool guard_acquired = false;
+    bool contended = false;
     int result = PLX_OK;
 
     if (state == NULL || plx->subscriptions == NULL) {
@@ -1233,7 +1158,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         }
     }
     for (;;) {
-        result = plx_shm_scan(plx, &handled);
+        result = plx_shm_scan(plx, &handled, &contended);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1251,11 +1176,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         for (subscription = plx->subscriptions;
              subscription != NULL;
              subscription = subscription->next) {
-            binding = subscription->backend;
-            if (binding == NULL) {
-                continue;
-            }
-            ring = binding->topic->ring;
+            ring = subscription->topic_entry->ring;
             duplicate = false;
             for (ring_index = 0u; ring_index < wait_count; ring_index++) {
                 if (wait_rings[ring_index] == ring) {
@@ -1274,15 +1195,13 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         }
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             plx_shm_waiter_enter(state, wait_rings[ring_index]);
-            atomic_store_explicit(&wait_rings[ring_index]->armed, 1u,
-                                  memory_order_seq_cst);
         }
         waiting = true;
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             wait_values[ring_index] = atomic_load_explicit(
                 &wait_rings[ring_index]->doorbell, memory_order_seq_cst);
         }
-        result = plx_shm_scan(plx, &handled);
+        result = plx_shm_scan(plx, &handled, &contended);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1302,6 +1221,14 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
                 goto out;
             }
             wait_timeout = &remaining;
+        }
+        /* 快照竞争不代表没有新值；若门铃已有更新，直接入睡可能等不到下一次。 */
+        if (contended) {
+            for (ring_index = 0u; ring_index < wait_count; ring_index++) {
+                plx_shm_waiter_leave(state, wait_rings[ring_index]);
+            }
+            waiting = false;
+            continue;
         }
         PLX_TEST_HOOK(PLX_TEST_STAGE_PRE_WAIT, 0u);
         if (wait_count == 1u) {
@@ -1362,7 +1289,7 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
     }
 
 out:
-    /* 任何退出路径都必须撤销等待位图，不清 armed 以防并发唤醒丢失。 */
+    /* 任何退出路径都必须撤销本连接的等待位。 */
     if (waiting) {
         for (ring_index = 0u; ring_index < wait_count; ring_index++) {
             plx_shm_waiter_leave(state, wait_rings[ring_index]);

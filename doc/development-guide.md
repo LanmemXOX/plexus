@@ -8,13 +8,13 @@ v0.3.1 只有一条本机数据面：
 - 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
 - 公共 API 对 demo 保持统一，不引入 loan、通配符、QoS 或跨节点协议。
 
-daemon 只承担全局内存管理职责，不参与消息转发。
+daemon 承担全局内存管理和断连回收，不参与消息转发和正常发布通知。
 
 ## 2. 分层
 
 ### `src/lib/plexus.c`
 
-只做公共参数校验、订阅状态和七个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
+只做公共参数校验、订阅状态和八个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
 
 ### `src/lib/backend_shm.c`
 
@@ -39,7 +39,7 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 - 保存每个 topic 的固定偏移、区域大小、原始 `max_size` 和容量；
 - 初始化新 ring 元数据；
 - 通过 SEQPACKET 控制 socket 处理进程级长连接；
-- 维护 topic 引用计数，连接关闭时释放引用并在归零后逻辑销毁记录。
+- 维护 topic 引用计数，连接关闭时清等待位、回收槽、兜底唤醒，再释放引用并在归零后逻辑销毁记录。
 
 daemon 不读取或转发业务 payload。
 
@@ -105,20 +105,20 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v13.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v14.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 的 `active_idx`、`slot_owner[0..3]` 与槽位 `seq`/`version`（协议 v13 固定 4 槽 SeqLock）；
+- `ctrl` 的 `active_idx`、`slot_owner[0..3]` 与槽位 `seq`/`version`（协议 v14 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 
 ## 7. 后续工作
 
-先完成功能与并发回归，再评估批量唤醒、NUMA/huge page、崩溃恢复和碎片整理。eBPF/DPDK 只作为未来网络或可观测性参考，不进入本版本的本机共享 ring。
+先完成功能与并发回归，再评估 NUMA/huge page、崩溃恢复和碎片整理。eBPF/DPDK 只作为未来网络或可观测性参考，不进入本版本的本机共享 ring。
 
 后续版本的功能拆分、节点间建联和节点间通信计划见 [Feature List](feature-list.md)。
 

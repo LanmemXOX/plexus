@@ -40,10 +40,8 @@
 #define PERF_TOPIC_SIZE_DEFAULT 65536u
 /* 最小区域由 shm_protocol.h 的布局推导：ring 头加最少槽位。
  * 协议布局改动后该下限自动跟随，不再依赖手写常量。 */
-#define PERF_TOPIC_SIZE_MIN \
-    ((uint32_t)(sizeof(plx_shm_ring_t) + \
-                ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t))))
-#define PERF_TOPIC_SIZE_MAX 1073741824u
+#define PERF_TOPIC_SIZE_MIN ((uint32_t)PLX_SHM_MIN_REGION_SIZE)
+#define PERF_TOPIC_SIZE_MAX ((uint32_t)PLXD_MAX_ARENA_BYTES)
 
 _Static_assert(PERF_TOPIC_SIZE_MIN <= PERF_TOPIC_SIZE_MAX,
                "topic size minimum must not exceed the maximum");
@@ -51,7 +49,7 @@ _Static_assert(PERF_TOPIC_SIZE_DEFAULT >= PERF_TOPIC_SIZE_MIN,
                "default topic size must cover the layout minimum");
 
 /*
- * 功能：返回请求区域对应的固定槽数；v13 固定为 4 槽 SeqLock 布局。
+ * 功能：返回请求区域对应的固定槽数（4 槽 SeqLock 布局）。
  * 入参 request_size：请求的区域字节数（未经页对齐）。
  * 入参 page_size：daemon 的页大小，须为正。
  * 返回值：固定返回 PLX_SHM_SLOT_COUNT；请求小于布局下限或页大小无效时返回 0。
@@ -60,10 +58,7 @@ _Static_assert(PERF_TOPIC_SIZE_DEFAULT >= PERF_TOPIC_SIZE_MIN,
 static inline uint32_t perf_topic_slot_count(uint32_t request_size,
                                              uint32_t page_size)
 {
-    size_t minimum = sizeof(plx_shm_ring_t) +
-                     ((size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t));
-
-    if ((request_size < minimum) || (page_size == 0u)) {
+    if ((request_size < PERF_TOPIC_SIZE_MIN) || (page_size == 0u)) {
         return 0u;
     }
     return PLX_SHM_SLOT_COUNT;

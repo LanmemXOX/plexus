@@ -64,19 +64,25 @@ run_case writers_last_sample "$BIN/regress_writers" "rg.w.last" last_sample
 run_case writers_leak_advance "$BIN/regress_writers" "rg.w.leak" leak_advance
 run_case writers_half_written "$BIN/regress_writers" "rg.w.half" half_written
 run_case writers_wake_fallback "$BIN/regress_writers" "rg.w.wake" wake_fallback
+run_case writers_subscribe_pending "$BIN/regress_writers" "rg.w.sub.pending" subscribe_pending
+run_case writers_unpublished_reuse "$BIN/regress_writers" "rg.w.reuse" unpublished_reuse
 run_case waiters "$BIN/regress_waiters" "rg.waiters" waiters 8
 run_case waiters_dual "$BIN/regress_waiters" "rg.waiters" dual
+run_case waiters_disconnect_dual "$BIN/regress_waiters" "rg.waiters.disconnect" disconnect_dual
 run_case waiters_reentry "$BIN/regress_waiters" "rg.waiters" reentry
 run_case waiters_concurrent "$BIN/regress_waiters" "rg.waiters" concurrent
 run_case notify_missed_wake "$BIN/regress_notify" "rg.notify" missed_wake
+run_case notify_direct_waiter "$BIN/regress_notify" "rg.direct" direct_waiter
 run_case notify_no_topic "$BIN/regress_notify" "rg.notify" no_topic
 run_case notify_business_error "$BIN/regress_notify" "rg.notify" business_error
 run_case notify_timeout "$BIN/regress_notify" "rg.notify" timeout
 run_case notify_poll_return "$BIN/regress_notify" "rg.notify" poll_return
 run_case notify_slow_resubscribe "$BIN/regress_notify" "rg.notify" slow_resubscribe
+run_case notify_subscription_siblings "$BIN/regress_notify" "rg.notify.siblings" subscription_siblings
+run_case daemon_singleton "$BIN/regress_notify" "rg.singleton" singleton "$BIN/plexusd"
 
 # 真实扇出：N 个独立订阅进程同步就绪后，发布者发布最终序号，
-# 每个进程必须实际收到并通过完整性校验。默认 150，可用 FANOUT_N 覆盖。
+# 每个进程必须实际收到并通过完整性校验。默认 150，最多 255（给发布者预留一个连接）。
 FANOUT_N=${FANOUT_N:-150}
 case "$FANOUT_N" in
     ''|*[!0-9]*)
@@ -84,8 +90,8 @@ case "$FANOUT_N" in
         exit 1
         ;;
 esac
-if [ "$FANOUT_N" -lt 1 ] || [ "$FANOUT_N" -gt 512 ]; then
-    echo "FAIL fanout_arg: FANOUT_N out of range (1..512)"
+if ! [ "$FANOUT_N" -ge 1 ] 2>/dev/null || ! [ "$FANOUT_N" -le 255 ] 2>/dev/null; then
+    echo "FAIL fanout_arg: FANOUT_N out of range (1..255)"
     exit 1
 fi
 if ! kill -0 "$DAEMON_PID" 2>/dev/null; then

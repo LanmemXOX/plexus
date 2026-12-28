@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -322,6 +323,81 @@ static int case_concurrent(const char *topic)
     return 0;
 }
 
+/* 同一连接的两个等待位都要清理；无其他引用的区域必须可重新申请。 */
+static int case_disconnect_dual(const char *topic)
+{
+    char second[PLX_MAX_TOPIC + 1u];
+    char private_topic[PLX_MAX_TOPIC + 1u];
+    plx_ctx_t *ctx = NULL;
+    rx_state_t rx = {0};
+    pid_t child = -1;
+    int child_status = 0;
+    int init_result = PLX_ERR_INVAL;
+    long attempt = 0;
+    int result = 1;
+
+    if (strlen(topic) > PLX_MAX_TOPIC - 2u) {
+        return fail("test topic too long");
+    }
+    (void)snprintf(second, sizeof(second), "%s.b", topic);
+    (void)snprintf(private_topic, sizeof(private_topic), "%s.c", topic);
+    child = fork(); /* fork before open; the child must not inherit a control fd */
+    if (child < 0) {
+        return fail("fork");
+    }
+    if (child == 0) {
+        ctx = plx_open(NULL);
+        if (ctx == NULL || plx_topic_init(ctx, topic, TOPIC_SIZE) != PLX_OK ||
+            plx_topic_init(ctx, second, TOPIC_SIZE) != PLX_OK ||
+            plx_topic_init(ctx, private_topic, TOPIC_SIZE) != PLX_OK ||
+            plx_subscribe(ctx, topic, on_msg, &rx) <= 0 ||
+            plx_subscribe(ctx, second, on_msg, &rx) <= 0) {
+            _exit(3);
+        }
+        (void)plx_poll(ctx, -1);
+        _exit(4);
+    }
+    ctx = plx_open(NULL);
+    if (ctx == NULL || plx_topic_init(ctx, topic, TOPIC_SIZE) != PLX_OK ||
+        plx_topic_init(ctx, second, TOPIC_SIZE) != PLX_OK ||
+        !wait_waiters(ctx, topic, 1u, 3000) || !wait_waiters(ctx, second, 1u, 3000)) {
+        (void)fail("both topics must have the child's waiter bit");
+        goto out;
+    }
+    if (kill(child, SIGKILL) != 0 || waitpid(child, &child_status, 0) != child) {
+        (void)fail("kill/reap waiting child");
+        goto out;
+    }
+    child = -1;
+    if (!WIFSIGNALED(child_status) || WTERMSIG(child_status) != SIGKILL ||
+        !wait_waiters(ctx, topic, 0u, 3000) || !wait_waiters(ctx, second, 0u, 3000)) {
+        (void)fail("disconnect must clear both waiter bits");
+        goto out;
+    }
+    /* The last topic may be processed just after the two waiter bits are cleared. */
+    for (attempt = 0; attempt < 150; attempt++) {
+        init_result = plx_topic_init(ctx, private_topic, TOPIC_SIZE + 4096u);
+        if (init_result != PLX_ERR_INVAL) {
+            break;
+        }
+        sleep_ms(20);
+    }
+    if (init_result != PLX_OK) {
+        (void)fail("disconnect must release the child-only topic");
+        goto out;
+    }
+    printf("disconnect_dual ok: both waiter bits cleared, child-only topic released\n");
+    result = 0;
+
+out:
+    if (child > 0) {
+        (void)kill(child, SIGKILL);
+        (void)waitpid(child, NULL, 0);
+    }
+    plx_close(ctx);
+    return result;
+}
+
 static int case_main(const char *topic, int total)
 {
     plx_ctx_t *plx = NULL;
@@ -417,6 +493,9 @@ int main(int argc, char **argv)
     }
     if (argc > 3) {
         total = atoi(argv[3]);
+    }
+    if (strcmp(case_name, "disconnect_dual") == 0) {
+        return case_disconnect_dual(argv[1]);
     }
     if (strcmp(case_name, "dual") == 0) {
         return case_dual(argv[1]);

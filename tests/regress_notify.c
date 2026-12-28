@@ -4,8 +4,8 @@
  * 功能：通知面回归（漏唤醒、统计不虚增、无订阅语义、业务错误后仍可用）。
  * 说明：依赖仅测试构建启用的停顿钩子；pre-wait 钩子把读者停在“已二次扫描、
  *       尚未进入 futex”，用于确定性复现“只做 FUTEX_WAKE 会丢唤醒”的竞态。
- * 用法：regress_notify <topic> <case>
- *       case: missed_wake | no_topic | business_error
+ * 用法：regress_notify <topic> <case> [daemon_path]
+ *       singleton 用例必须传入测试 daemon 路径。
  * 退出码：0 通过，1 失败，2 用法错误。
  * 历史:
  *   2026-12-22 新增通知面回归测试。
@@ -13,13 +13,15 @@
  */
 #define _GNU_SOURCE
 #include "internal.h"
+#include "shm_protocol.h"
 
 #include <inttypes.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +31,7 @@
 #define TAG_VALUE 0x0BADF00Du
 
 typedef struct shared_s {
+    volatile int initialized;
     volatile int armed;
     volatile int stage;
     volatile int armed_once;
@@ -156,7 +159,7 @@ static int wait_flag(volatile int *flag, long timeout_ms)
     return 0;
 }
 
-/* 子进程写者：在“已推进 committed_pos、未置 dirty”处暂停，等待被杀死。 */
+/* 子进程写者：在“已切换 active_idx、尚未递增门铃”处暂停，等待被杀死。 */
 static void child_writer(const char *topic)
 {
     plx_ctx_t *plx = plx_open(NULL);
@@ -177,7 +180,7 @@ static void *reader_thread(void *arg)
 }
 
 /*
- * 读者停在 pre-wait；写者死在“已推进、未置 dirty”；daemon 处理完断连后放行读者，
+ * 读者停在 pre-wait；写者死在“已提交、未敲门铃”；daemon 处理完断连后放行读者，
  * 即使没有下一次发布也必须收到，且 publishes 统计不得被兜底唤醒污染。
  */
 static int case_missed_wake(const char *topic)
@@ -237,9 +240,10 @@ static int case_missed_wake(const char *topic)
     if (plx_topic_stats(plx, topic, &stats) != PLX_OK) {
         return fail("topic_stats");
     }
-    if (stats.publishes != 0u) {
-        fprintf(stderr, "publishes=%" PRIu64 "\n", stats.publishes);
-        return fail("fallback wake must not inflate publishes");
+    if (stats.publishes != 0u || stats.wakes != 0u || stats.notifications != 0u) {
+        fprintf(stderr, "publishes=%" PRIu64 " wakes=%" PRIu64 " notifications=%" PRIu64 "\n",
+                stats.publishes, stats.wakes, stats.notifications);
+        return fail("fallback wake must not inflate publish or direct wake statistics");
     }
     printf("missed_wake ok: rv=%d got=1 publishes=%" PRIu64 "\n", s_reader_rv,
            stats.publishes);
@@ -279,37 +283,79 @@ static int case_no_topic(const char *topic)
     return 0;
 }
 
-/* 业务错误（大小不一致）不得破坏连接：上下文仍可继续发布和订阅。 */
+/* 业务错误须由 daemon 返回；使用两个客户端，避免命中本地 topic 缓存。 */
 static int case_business_error(const char *topic)
 {
     plx_ctx_t *plx = NULL;
     rx_state_t rx;
-    uint8_t payload[64];
-    int rv = 0;
+    uint8_t signal_byte = 1u;
+    int ready[2];
+    pid_t child = -1;
+    int status = 0;
+    int rc = 1;
 
     memset(&rx, 0, sizeof(rx));
+    if (pipe(ready) != 0) {
+        return fail("business error pipe");
+    }
+    child = fork();
+    if (child == 0) {
+        uint8_t payload[64];
+        int rv = 0;
+
+        (void)close(ready[1]);
+        if (read(ready[0], &signal_byte, 1u) != 1) {
+            _exit(fail("wait for topic owner"));
+        }
+        (void)close(ready[0]);
+        plx = plx_open(NULL);
+        if (plx == NULL) {
+            _exit(fail("open conflicting client"));
+        }
+        rv = plx_topic_init(plx, topic, TOPIC_SIZE / 2u);
+        if (rv != PLX_ERR_INVAL) {
+            fprintf(stderr, "conflicting request rv=%d\n", rv);
+            _exit(fail("daemon must return PLX_ERR_INVAL"));
+        }
+        if (plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
+            _exit(fail("daemon must accept valid request on the same connection"));
+        }
+        build_payload(payload, sizeof(payload));
+        if (plx_pub(plx, topic, payload, sizeof(payload)) != PLX_OK) {
+            _exit(fail("publish must still work after business error"));
+        }
+        plx_close(plx);
+        _exit(0);
+    }
+    (void)close(ready[0]);
+    if (child < 0) {
+        (void)close(ready[1]);
+        return fail("business error fork");
+    }
     plx = plx_open(NULL);
-    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
-        return fail("open/topic_init");
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
+        plx_subscribe(plx, topic, on_msg, &rx) <= 0 ||
+        write(ready[1], &signal_byte, 1u) != 1) {
+        (void)fail("initialize and subscribe topic owner");
+    } else {
+        rc = 0;
     }
-    rv = plx_topic_init(plx, topic, TOPIC_SIZE / 2u);
-    if (rv != PLX_ERR_INVAL) {
-        fprintf(stderr, "rv=%d\n", rv);
-        return fail("size mismatch must be PLX_ERR_INVAL");
+    (void)close(ready[1]);
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 0) {
+        rc = fail("conflicting client did not recover");
     }
-    if (plx_subscribe(plx, topic, on_msg, &rx) <= 0) {
-        return fail("context must stay usable after business error");
+    if (rc == 0 && (plx_poll(plx, 1000) != 1 || !rx.got ||
+                    !rx.integrity_ok || rx.tag != TAG_VALUE)) {
+        rc = fail("topic owner must receive after business error");
     }
-    build_payload(payload, sizeof(payload));
-    if (plx_pub(plx, topic, payload, sizeof(payload)) != PLX_OK) {
-        return fail("publish must still work after business error");
+    if (plx != NULL) {
+        plx_close(plx);
     }
-    if (plx_poll(plx, 1000) != 1 || !rx.got) {
-        return fail("poll must deliver after business error");
+    if (rc == 0) {
+        printf("business_error ok: daemon rejected conflicting client; retry delivered\n");
     }
-    printf("business_error ok: rv=%d delivered=1\n", rv);
-    plx_close(plx);
-    return 0;
+    return rc;
 }
 
 /* 超时唤醒：300 ms 超时返回 0 且确实等待；发布后立即被唤醒；等待位归零。 */
@@ -382,7 +428,6 @@ static int case_poll_return(const char *topic)
     if (plx_pub(plx, topic, payload, sizeof(payload)) != PLX_OK) {
         return fail("publish");
     }
-    sleep_ms(300); /* 让 daemon 消费完 dirty，避免后续阻塞被唤醒救回。 */
     start = now_ns();
     rv = plx_poll(plx, -1);
     elapsed_ms = (now_ns() - start) / 1000000ull;
@@ -399,7 +444,63 @@ static int case_poll_return(const char *topic)
     return 0;
 }
 
-/* 慢读绕环 + 退订重订不读历史：依赖 4 KiB 页下 65536 区域约 15 个槽。 */
+/* 同 topic 多订阅的 cursor 独立；退订只释放指定节点。 */
+static int case_subscription_siblings(const char *topic)
+{
+    plx_ctx_t *ctx = NULL;
+    plx_sub_id_t a = 0;
+    plx_sub_id_t b = 0;
+    plx_sub_id_t c = 0;
+    rx_state_t first = {0};
+    rx_state_t second = {0};
+    rx_state_t third = {0};
+    uint8_t payload[64];
+    int result = 1;
+
+    ctx = plx_open(NULL);
+    if (ctx == NULL || plx_topic_init(ctx, topic, TOPIC_SIZE) != PLX_OK) {
+        (void)fail("open/topic_init");
+        goto out;
+    }
+    a = plx_subscribe(ctx, topic, on_msg, &first);
+    b = plx_subscribe(ctx, topic, on_msg, &second);
+    build_payload_tag(payload, sizeof(payload), 1u);
+    if (a <= 0 || b <= a || plx_pub(ctx, topic, payload, sizeof(payload)) != PLX_OK ||
+        plx_poll(ctx, 0) != 1 || first.tag != 1u || second.tag != 1u ||
+        !first.integrity_ok || !second.integrity_ok) {
+        (void)fail("both subscriptions must independently see the first sample");
+        goto out;
+    }
+    if (plx_unsubscribe(ctx, a) != PLX_OK || plx_unsubscribe(ctx, a) != PLX_ERR_NOTFOUND) {
+        (void)fail("removed subscription id must not be found");
+        goto out;
+    }
+    build_payload_tag(payload, sizeof(payload), 2u);
+    if (plx_pub(ctx, topic, payload, sizeof(payload)) != PLX_OK) {
+        (void)fail("publish between subscriptions");
+        goto out;
+    }
+    c = plx_subscribe(ctx, topic, on_msg, &third);
+    if (c <= b || plx_poll(ctx, 0) != 1 || first.tag != 1u || second.tag != 2u || third.got) {
+        (void)fail("existing subscription must see pending sample, new one must skip it");
+        goto out;
+    }
+    build_payload_tag(payload, sizeof(payload), 3u);
+    if (plx_pub(ctx, topic, payload, sizeof(payload)) != PLX_OK || plx_poll(ctx, 0) != 1 ||
+        first.tag != 1u || second.tag != 3u || third.tag != 3u ||
+        !second.integrity_ok || !third.integrity_ok) {
+        (void)fail("remaining subscriptions must both see the new sample");
+        goto out;
+    }
+    printf("subscription_siblings ok: independent cursors and selective unsubscribe\n");
+    result = 0;
+
+out:
+    plx_close(ctx); /* 成功路径保留两个订阅，覆盖 close 批量释放。 */
+    return result;
+}
+
+/* 慢读跨过多次槽轮换，退订重订时不读历史。 */
 static int case_slow_resubscribe(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -460,6 +561,186 @@ static int case_slow_resubscribe(const char *topic)
     return 0;
 }
 
+/* 重复启动必须拒绝，并保留当前 daemon 的资源。 */
+static int case_singleton(const char *topic, const char *daemon_path)
+{
+    char lock_path[128];
+    struct stat before;
+    struct stat after;
+    pid_t child = -1;
+    int status = 0;
+    int n = 0;
+
+    n = snprintf(lock_path, sizeof(lock_path), PLXD_LOCK_PATH_FORMAT,
+                 (unsigned long)getuid());
+    if (n < 0 || (size_t)n >= sizeof(lock_path) || stat(lock_path, &before) != 0) {
+        return fail("running daemon lock missing");
+    }
+    child = fork();
+    if (child < 0) {
+        return fail("singleton fork");
+    }
+    if (child == 0) {
+        execl(daemon_path, daemon_path, (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 1) {
+        return fail("second daemon must reject startup");
+    }
+    if (stat(lock_path, &after) != 0 || before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino) {
+        return fail("second daemon removed or replaced the running lock");
+    }
+    /* 新客户端仍应能连接、映射 arena，并使用新 topic。 */
+    if (case_poll_return(topic) != 0) {
+        return fail("first daemon must remain available after duplicate startup");
+    }
+    printf("singleton ok: duplicate rejected; original lock and data plane intact\n");
+    return 0;
+}
+
+static void direct_reader(const char *topic)
+{
+    plx_ctx_t *plx = NULL;
+    rx_state_t rx;
+    int rv = 0;
+
+    memset(&rx, 0, sizeof(rx));
+    plx = plx_open(NULL);
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
+        plx_subscribe(plx, topic, on_msg, &rx) <= 0) {
+        _exit(fail("direct reader init"));
+    }
+    plx_test_hook = test_hook;
+    rv = plx_poll(plx, 5000);
+    plx_close(plx);
+    if (rv != 1 || !rx.got || !rx.integrity_ok || rx.tag != TAG_VALUE) {
+        _exit(fail("direct reader did not receive the published payload"));
+    }
+    _exit(0);
+}
+
+typedef struct direct_writer_s {
+    plx_ctx_t *plx;
+    const char *topic;
+    int result;
+} direct_writer_t;
+
+static void *direct_writer(void *arg)
+{
+    direct_writer_t *writer = arg;
+    uint8_t payload[64];
+
+    build_payload_tag(payload, sizeof(payload), TAG_VALUE - 1u);
+    writer->result = plx_pub(writer->plx, writer->topic, payload, sizeof(payload));
+    return NULL;
+}
+
+/* 第一次发布已经递增门铃；读者在两次发布之间登记，并保持在 futex 入口。 */
+static int case_direct_waiter(const char *topic)
+{
+    shared_t *reader_gate = NULL;
+    plx_ctx_t *plx = NULL;
+    pthread_t writer_thread;
+    pid_t reader = -1;
+    plx_topic_stats_t stats;
+    uint64_t first_wakes = 0u;
+    uint8_t payload[64];
+    int status = 0;
+    int result = 1;
+    bool writer_started = false;
+    direct_writer_t writer = {NULL, topic, PLX_ERR_IO};
+
+    reader_gate = make_shared();
+    s_shared = make_shared();
+    if (reader_gate == NULL || s_shared == NULL) {
+        goto out;
+    }
+    reader_gate->stage = PLX_TEST_STAGE_PRE_WAIT;
+    reader_gate->armed = 1;
+    s_shared->stage = PLX_TEST_STAGE_DIRECT_DOORBELL;
+    s_shared->armed = 1;
+    reader = fork();
+    if (reader == 0) {
+        s_shared = reader_gate;
+        /* 在第一个样本成为 active 后才订阅，避免收到第一个样本。 */
+        if (!wait_flag(&s_shared->initialized, 5000)) {
+            _exit(3);
+        }
+        direct_reader(topic);
+    }
+    if (reader < 0) {
+        goto out;
+    }
+    plx = plx_open(NULL);
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK) {
+        goto out;
+    }
+    writer.plx = plx;
+    plx_test_hook = test_hook;
+    if (pthread_create(&writer_thread, NULL, direct_writer, &writer) != 0) {
+        goto out;
+    }
+    writer_started = true;
+    if (!wait_flag(&s_shared->paused, 5000)) {
+        goto out;
+    }
+    __atomic_store_n(&reader_gate->initialized, 1, __ATOMIC_SEQ_CST);
+    if (!wait_flag(&reader_gate->paused, 5000)) {
+        goto out;
+    }
+    __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
+    if (pthread_join(writer_thread, NULL) != 0) {
+        goto out;
+    }
+    writer_started = false;
+    plx_test_hook = NULL;
+    stats.size = sizeof(stats);
+    if (writer.result != PLX_OK || plx_topic_stats(plx, topic, &stats) != PLX_OK ||
+        stats.wakes != 1u || stats.notifications != stats.wakes ||
+        stats.waiters != 1u) {
+        goto out;
+    }
+    first_wakes = stats.wakes;
+    build_payload(payload, sizeof(payload));
+    if (plx_pub(plx, topic, payload, sizeof(payload)) != PLX_OK ||
+        plx_topic_stats(plx, topic, &stats) != PLX_OK ||
+        stats.wakes != first_wakes + 1u || stats.notifications != stats.wakes) {
+        goto out;
+    }
+    __atomic_store_n(&reader_gate->released, 1, __ATOMIC_SEQ_CST);
+    if (waitpid(reader, &status, 0) != reader) {
+        goto out;
+    }
+    reader = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        goto out;
+    }
+    printf("direct_waiter ok: both publishes observed the enrolled reader\n");
+    result = 0;
+
+out:
+    if (writer_started) {
+        __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
+        (void)pthread_join(writer_thread, NULL);
+    }
+    if (reader > 0) {
+        (void)kill(reader, SIGKILL);
+        (void)waitpid(reader, NULL, 0);
+    }
+    plx_test_hook = NULL;
+    plx_close(plx);
+    if (reader_gate != NULL) {
+        (void)munmap(reader_gate, sizeof(*reader_gate));
+    }
+    if (s_shared != NULL) {
+        (void)munmap(s_shared, sizeof(*s_shared));
+        s_shared = NULL;
+    }
+    return result == 0 ? 0 : fail("first direct wake must not erase the reader registration");
+}
+
 /*
  * 功能：通知面回归测试入口。
  * 入参 argc：命令行参数个数。
@@ -469,8 +750,14 @@ static int case_slow_resubscribe(const char *topic)
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <topic> <case>\n", argv[0]);
+        fprintf(stderr, "usage: %s <topic> <case> [daemon_path]\n", argv[0]);
         return 2;
+    }
+    if (strcmp(argv[2], "direct_waiter") == 0) {
+        return case_direct_waiter(argv[1]);
+    }
+    if (argc == 4 && strcmp(argv[2], "singleton") == 0) {
+        return case_singleton(argv[1], argv[3]);
     }
     if (strcmp(argv[2], "missed_wake") == 0) {
         return case_missed_wake(argv[1]);
@@ -486,6 +773,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[2], "poll_return") == 0) {
         return case_poll_return(argv[1]);
+    }
+    if (strcmp(argv[2], "subscription_siblings") == 0) {
+        return case_subscription_siblings(argv[1]);
     }
     if (strcmp(argv[2], "slow_resubscribe") == 0) {
         return case_slow_resubscribe(argv[1]);

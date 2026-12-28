@@ -1,7 +1,7 @@
 # Plexus CI 验收清单
 
 创建日期：2026-12-01
-适用版本：v0.3.1
+适用版本：v0.3.1（协议 v14）
 状态：待接入正式 CI
 
 ## 1. 目的与范围
@@ -36,7 +36,7 @@
 2. 运行 `script/run_demo.sh`；
 3. 构建 perf 工具并校验产物。
 
-以下功能回归项尚未接入当前 CI，正式补齐后应作为发布门槛。仓库另有 `tests/run_regress.sh`（20 项检查，含 150 个独立进程的扇出与断连回收），当前同样未接入该 workflow。
+以下功能回归项尚未接入当前 CI，正式补齐后应作为发布门槛。仓库另有 `tests/run_regress.sh`（26 项检查，含 150 个独立进程的扇出与断连回收），当前同样未接入该 workflow。
 
 ## 3. 必测项
 
@@ -75,7 +75,7 @@
 
 ### CI-GROWTH-01 至 CI-GROWTH-04：topic 扩容与初始化语义
 
-四个用例使用相同的步骤，仅 topic 数量不同：
+四个用例使用相同的步骤，根据 topic 数量选择发布进程数：
 
 | 用例 | topic 数 | 考察边界 |
 | --- | ---: | --- |
@@ -94,7 +94,7 @@
   ```c
   #define TEST_TOPIC_SIZE \
       ((size_t)(sizeof(plx_shm_ring_t) + \
-                ((size_t)PLX_SHM_MIN_SLOTS * sizeof(plx_shm_slot_t))))
+                ((size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))))
   ```
 
 - 用于验证大小冲突的区域必须严格大于最小区域，建议 `TEST_TOPIC_SIZE + 4096`。
@@ -102,20 +102,20 @@
 #### 执行步骤
 
 1. 启动 `plexusd`，等待日志出现 `arena ready`，超时则失败。
-2. 创建一个发布上下文。
-3. 依次初始化 `N` 个 topic，每次 `plx_topic_init` 都必须返回 `PLX_OK`。
+2. 创建一个或多个发布进程，每个进程只有一个上下文、最多注册 1024 个 topic；1025 和 1537 两组至少需要两个发布进程。
+3. 将 `N` 个 topic 分配给这些发布进程，依次初始化，每次 `plx_topic_init` 都必须返回 `PLX_OK`。保持所有发布上下文存活，否则断连后 topic 可能被回收，无法触发目标扩容条件。
 4. 选取首、中、尾三个 topic：
    - 使用相同 `max_size` 重复初始化，必须返回 `PLX_OK`；
    - 使用不同的、更大的 `max_size` 初始化，必须返回 `PLX_ERR_INVAL`。
 5. 对首、中、尾三个 topic 分别执行真实收发：
    - 创建订阅上下文并初始化同一 topic，大小与发布端一致；
    - `plx_subscribe` 必须成功并返回正订阅 ID；
-   - 发布固定 payload `growth-ok`；
+   - 由该 topic 的发布进程发布固定 payload `growth-ok`；
    - `plx_poll(..., 100)` 必须返回 `1`；
    - 回调中的 topic、长度和 payload 必须完全匹配；
    - `plx_unsubscribe` 必须返回 `PLX_OK`；
    - 关闭订阅上下文。
-6. 关闭发布上下文并停止 daemon。
+6. 关闭所有发布上下文并停止 daemon。
 7. 失败时保留 daemon 日志和测试日志，并以非 0 退出。
 
 #### 通过标准

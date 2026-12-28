@@ -1,14 +1,14 @@
 # Plexus Feature List
 
 创建日期：2026-12-01
-适用基线：v0.3.1（协议 v13）
+适用基线：v0.3.1（协议 v14，仅发布者直唤）
 目标版本：v1.0.0
-状态：路线草案（v0.3.1 已完成实现与验证，待提交发布）
+状态：路线草案（历史阶段不代表当前能力）
 参考来源：先前方案探索文档 01~05（2026-10，未纳入本仓库）
 
 ## 1. 文档目的与推进原则
 
-本文以当前仓库 v0.2.0 为主线，参考先前方案探索文档 01~05 作为方向性输入，
+本文以自 v0.2.0 起的历史演进为主线，参考先前方案探索文档 01~05 作为方向性输入，
 形成 v0.2.0 ~ v1.0.0 的增量路线。
 
 推进原则：
@@ -169,9 +169,9 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 | SHM-209 | P0 回归测试与文档 | 必须 | P0 功能均有测试；demo 先验证，perf 后适配；文档同步 |
 | SHM-210 | `PLX_ERR_AGAIN` 改名 | 必须 | 改为表达“资源暂时不可用”的名字；旧名保留 deprecated alias；发布路径不使用 |
 
-### v0.2.0：通知面重构（P0，已发布）
+### v0.2.0：通知面重构（P0，历史记录）
 
-状态：已发布（tag `v0.2.0`）；实现提交 `v0.1.6` ~ `v0.1.10`。
+状态：已发布（tag `v0.2.0`）；实现提交 `v0.1.6` ~ `v0.1.10`。当前协议 v14 已移除 daemon 合并通知及其配置。
 
 目标：发布者只写共享内存；daemon 负责发现 topic 通知、合并唤醒并唤醒等待组。
 一次合并后的 topic 通知对应一次 `FUTEX_WAKE` 调用，而不是每个订阅者一次。
@@ -196,7 +196,7 @@ v0.1.5 阶段拆成 5 个小步（v0.1.1 ~ v0.1.5 已全部完成）：
 | SHM-301 | 订阅者存活检测与订阅槽回收 | 已被 v0.3.0 取代 | 共享订阅槽已移除，异常退出由 daemon 断连清等待位并回收 claim |
 | SHM-302 | 区域复用代际与碎片整理 | 部分落地 | 代际标识已实现并用于拒绝陈旧映射；碎片整理作为 v0.3.x 优化 |
 | SHM-303 | 按 topic 或分片锁 | 已被 v0.3.0 取代 | 协议 v12 的发布与订阅注册都不加锁，共享内存中没有需要互斥分配的槽位 |
-| SHM-304 | 多发布者提交窗口 | 已落地 | 协议 v13 升级为固定 4 槽 SeqLock 池 + `ctrl` CAS 归属，暂停写者不阻断其余槽位；`direct` 默认直唤，保留 daemon 合并模式 |
+| SHM-304 | 多发布者提交窗口 | 已落地 | 协议 v13 升级为固定 4 槽 SeqLock 池 + `ctrl` CAS 归属，暂停写者不阻断其余槽位；v14 收敛为发布者直唤，保留断连兜底 |
 | SHM-305 | 可选零拷贝 loan API | 延后 | v0.3.x / v0.4.0 评估，在 `plx_pub` 之外追加 |
 | SHM-306 | 订阅配额与资源上限 | 延后 | v0.3.x / v0.4.0 评估，可配置每进程/每 topic 资源上限 |
 | SHM-307 | 控制面加固 | 延后 | v0.3.x / v0.4.0 评估，`SO_PEERCRED`、协议负向测试、陈旧资源清理 |
@@ -223,11 +223,10 @@ topic ring 只保留容量/数据元数据与通知表。
 推荐把共享内存拆成两块，都由 daemon 管理：
 
 - **meta shm**：topic 通知表（`doorbell` / 等待位图 /
-  `dirty` / notify 统计）、topic 目录；
+  唤醒统计）、topic 目录；
 - **data shm**：topic ring、payload slot、`ctrl` / `pub_seq` / capacity / generation。
 
-publisher 写 data 后 release 更新 meta 门铃；subscriber 等待 meta 门铃后读 data；
-daemon notifier 只扫描紧凑的 meta 通知表，不接触 data payload。
+publisher 写 data 后更新 meta 门铃并在需要时直唤；subscriber 等待 meta 门铃后读 data。拆分布局不引入 daemon 通知扫描。
 
 单 topic 区域在 `plx_topic_init(topic, max_size)` 时固定，v0.4.0 **不提供
 topic resize API**。需要更大容量时，调用方应在 init 时申请足够大的 `max_size`，
@@ -251,7 +250,7 @@ topic resize API**。需要更大容量时，调用方应在 init 时申请足�
 | SHM-411 | 全局 arena 扩容（固定 topic 容量） | 必须 | daemon 可扩展全局 arena；单 topic 仍以 init 的 `max_size` 为上限，不提供 resize/attach 扩容 API |
 | SHM-412 | 大文件共享内存分发（复用现有 API） | 必须 | 按 `max_size` / `len` 进入 large mode；daemon 内部管理 shm 对象/分段；不新增公共 API；默认 copy-in，zero-copy 后续 |
 | SHM-413 | 内存配额与回收策略 | 建议 | 每进程/每 topic 配额、水位、碎片整理和回收 |
-| SHM-414 | meta/data shm 分离 | 必须 | meta 放 topic 通知表；data 放 ring/payload；daemon notifier 只扫 meta |
+| SHM-414 | meta/data shm 分离 | 必须 | meta 放 topic 通知表；data 放 ring/payload；保持发布者直唤 |
 
 单 topic 不做扩容：`max_size` 在 init 时固定，不提供原地 resize 或透明热扩容；
 全局 arena 可以扩展，但只影响新分配，已有 topic 的映射和布局不变。大文件分发
@@ -262,10 +261,10 @@ topic 头不再为订阅槽预留空间，扩容只涉及 topic 区域本身。�
 
 v0.3.0（协议 v12）已落地更彻底的简化：共享内存完全不再保存订阅者状态，
 读游标由进程本地维护，订阅数不再受限，异常退出也不遗留槽位；此时 SHM-410 不再需要，
-SHM-414 的 meta 只保留 topic 通知表（`doorbell` / 等待位图 / `dirty`）。
+SHM-414 的 meta 只保留 topic 通知表（`doorbell` / 等待位图 / 唤醒统计）。
 
-meta/data 分离后，publisher 必须按“data payload + active_idx/pub_seq → meta doorbell/dirty”
-的顺序 release 发布；subscriber 先 acquire 读取 meta 门铃，再读 data。topic
+meta/data 分离后，publisher 必须按“data payload + active_idx/pub_seq → meta doorbell”
+的顺序发布，仍须保持等待位登记、门铃与直接唤醒的顺序；subscriber 复查后等待。topic
 销毁时同时失效 meta 通知项和 data ring，slot 通过 topic_id + generation 检测旧绑定。
 
 大文件不新增公共 API：`plx_topic_init` 按 `max_size` 选择 large mode，

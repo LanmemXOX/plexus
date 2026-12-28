@@ -65,10 +65,9 @@ typedef struct plx_config_s {
 } plx_config_t;
 
 /* topic 通知面统计；size 用于 ABI 大小校验。
- * waiters 为当前等待位图中的连接数，publishes 为累计发布数，
- * notifications 为 daemon 观察到 dirty 且存在等待者的次数，
- * wakes 为实际 FUTEX_WAKE 调用次数。latest-value 下 notifications 通常远小于
- * publishes，二者差值反映合并效果。 */
+ * waiters 为当前登记等待的连接数，publishes 为累计发布数。
+ * wakes 为发布者尝试调用 FUTEX_WAKE 的次数，不是实际唤醒的线程数，
+ * 不含 daemon 断连兜底唤醒。notifications 与 wakes 相同，保留用于 ABI 兼容。 */
 typedef struct plx_topic_stats_s {
     uint32_t size;
     uint32_t waiters;
@@ -159,6 +158,7 @@ int plx_topic_stats(plx_ctx_t *plx, const char *topic,
  * 入参 ud：回调用户数据，可为 NULL，原样传给回调。
  * 返回值：成功返回唯一正订阅 ID；失败返回 PLX_ERR_* 负数错误码。
  * 备注：同一上下文可注册多个订阅；超过内部上限返回 PLX_ERR_LIMIT。
+ *       不能在有限重试内读取当前已提交版本时返回 PLX_ERR_BUSY。
  */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);

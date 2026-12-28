@@ -12,6 +12,7 @@
  *   2026-12-22 v10~v12 no-slot 架构、连接位图、独立 doorbell futex 等待字。
  *   2026-12-25 v13 4 槽 SeqLock 池 + ctrl 单原子字 + 严格 cache line 隔离 +
  *               默认 direct 门铃直唤（保留 daemon 合并通知模式可选）。
+ *   2026-12-28 v14 仅保留发布者直唤，移除合并通知字段。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -19,12 +20,12 @@
 #include "plexus/plexus.h"
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 13u
-#define PLX_SHM_MIN_SLOTS 4u
+#define PLX_SHM_PROTOCOL_VERSION 14u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -61,14 +62,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v13"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v13.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v13.lock"
-
-enum {
-    PLX_SHM_NOTIFY_DIRECT = 0,
-    PLX_SHM_NOTIFY_DAEMON = 1
-};
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v14"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v14.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v14.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -125,8 +121,7 @@ typedef struct plx_shm_ring_s {
     _Atomic uint32_t state;
     uint32_t capacity;
     uint32_t payload_capacity;
-    uint32_t notify_mode;                  /* PLX_SHM_NOTIFY_DIRECT 或 DAEMON */
-    uint32_t reserved;
+    uint32_t reserved_layout[2];
     uint64_t mapping_size;
     uint64_t topic_hash;
     _Atomic uint64_t generation;
@@ -143,20 +138,35 @@ typedef struct plx_shm_ring_s {
 
     /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
     _Alignas(64) _Atomic uint32_t doorbell;
-    _Atomic uint32_t armed;
-    _Atomic uint32_t dirty;
-    uint8_t reserved_bell[52];
+    uint8_t reserved_bell[60];
 
     /* 统计行：观测计数不污染门铃行。 */
-    _Alignas(64) _Atomic uint64_t wake_seq;
-    _Atomic uint64_t notify_count;
+    _Alignas(64) _Atomic uint64_t publish_count;
     _Atomic uint64_t wake_calls;
-    uint8_t reserved_stats[40];
+    uint8_t reserved_stats[48];
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
     uint8_t reserved_wait[32];
 } plx_shm_ring_t;
+
+#define PLX_SHM_MIN_REGION_SIZE \
+    (sizeof(plx_shm_ring_t) + (size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))
+
+/* 调用方先以 seq_cst 递增门铃，再检查是否存在已登记的等待者。 */
+static inline bool plx_shm_has_waiters(const plx_shm_ring_t *ring)
+{
+    size_t index = 0u;
+    bool found = false;
+
+    for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
+        if (atomic_load_explicit(&ring->waiter_bitmap[index], memory_order_seq_cst) != 0u) {
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
 
 _Static_assert((sizeof(plx_shm_ring_t) % 64u) == 0u,
                "first slot cache-line alignment");
@@ -170,7 +180,7 @@ _Static_assert((offsetof(plx_shm_ring_t, pub_seq) % 64u) == 0u,
                "pub_seq cache-line alignment");
 _Static_assert((offsetof(plx_shm_ring_t, doorbell) % 64u) == 0u,
                "doorbell cache-line alignment");
-_Static_assert((offsetof(plx_shm_ring_t, wake_seq) % 64u) == 0u,
+_Static_assert((offsetof(plx_shm_ring_t, publish_count) % 64u) == 0u,
                "stats cache-line alignment");
 _Static_assert((offsetof(plx_shm_ring_t, waiter_bitmap) % 64u) == 0u,
                "waiter bitmap cache-line alignment");
@@ -178,9 +188,9 @@ _Static_assert(offsetof(plx_shm_ring_t, pub_seq) > offsetof(plx_shm_ring_t, ctrl
                "ctrl and pub_seq separated");
 _Static_assert(offsetof(plx_shm_ring_t, doorbell) > offsetof(plx_shm_ring_t, pub_seq),
                "pub_seq and doorbell separated");
-_Static_assert(offsetof(plx_shm_ring_t, wake_seq) > offsetof(plx_shm_ring_t, doorbell),
+_Static_assert(offsetof(plx_shm_ring_t, publish_count) > offsetof(plx_shm_ring_t, doorbell),
                "doorbell and stats separated");
-_Static_assert(offsetof(plx_shm_ring_t, waiter_bitmap) > offsetof(plx_shm_ring_t, wake_seq),
+_Static_assert(offsetof(plx_shm_ring_t, waiter_bitmap) > offsetof(plx_shm_ring_t, publish_count),
                "stats and waiter_bitmap separated");
 
 #endif /* PLEXUS_SHM_PROTOCOL_H_ */

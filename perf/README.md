@@ -124,7 +124,7 @@ v0.1.5 起 perf 工具已适配单上下文：
 
 全局 topic 数不受限制，总 topic 数只受 1 GiB arena 与系统内存约束。
 `--topic-size` 决定每个 topic 的 ring 区域大小，布局来自 `src/lib/shm_protocol.h`：
-协议 v13 的 ring 头 `sizeof(plx_shm_ring_t)` = 448 B、每个槽 `sizeof(plx_shm_slot_t)` = 4160 B（payload 64 B 对齐），
+协议 v14 的 ring 头 `sizeof(plx_shm_ring_t)` = 448 B、每个槽 `sizeof(plx_shm_slot_t)` = 4160 B（payload 64 B 对齐），
 最小区域为 `448 + PLX_SHM_SLOT_COUNT(4) × 4160 = 17088 B`（4 KiB 页对齐后为 `20480 B`）。
 `PERF_TOPIC_SIZE_MIN` 由头文件布局在编译期算出，`perfTX/perfRX --print-topic-size-min`
 会打印它，`run_perf.sh` 读取该输出做范围校验。协议 v13 起每个 topic 固定为 **4 个 SeqLock 槽位**，
@@ -138,7 +138,7 @@ v0.1.2 起发布路径不再因慢订阅者背压，订阅者只取最新值；�
 
 `run_topology.sh` 在未显式给 `--topic-size` 时仍沿用历史拓扑默认区域大小
 （`>=2` 写/订用 `1048576`，`>=16` 订用 `4194304`，单写单读用 `65536`），
-但协议 v13 下 `topic_slots` 固定为 4。协议 v12 起共享订阅槽已移除，单 topic 订阅数不再受限：
+但协议 v14 下 `topic_slots` 固定为 4。协议 v12 起共享订阅槽已移除，单 topic 订阅数不再受限：
 `--subscribe-mode auto` 直接用 `all`，脚本不再做按 topic 分片的强制校验。
 显式给出的值不被改写；CSV 的 `topic_size` / `topic_slots` 两列记录实际值与布局槽数。单个 topic 区域受
 `PLXD_MAX_ARENA_BYTES`（1 GiB）约束，4 MiB 远低于上限；但 `--topics` 不宜随
@@ -198,7 +198,7 @@ DATA 帧的 `payload_size` 等于命令行 `--size`；END 帧固定为 32 字节
 
 ### 多写者的 p99 来自协议，不是丢包
 
-协议 v13 共享内存后端是 **固定 4 槽 SeqLock 池**：`plx_pub` 通过 `ctrl` CAS 抢占非 active 空闲槽，
+协议 v14 共享内存后端是 **固定 4 槽 SeqLock 池**：`plx_pub` 通过 `ctrl` CAS 抢占非 active 空闲槽，
 写完 payload 后置偶数 `seq` 并仅在 `version > active_ver` 时切换 `active_idx`。
 写者 A 占槽后被调度走时，写者 B 可使用其余空闲槽先行提交，读者只读 `active_idx` 最新版本。因此多写者档的 p99 尖峰来自
 调度与绕环重试，不是 perf 的计数错误，也不是丢包。
@@ -286,12 +286,11 @@ RX 每个 topic 输出一行 `perf_rx_topic ...`，并额外输出一行汇总 `
 - `warmup_ms`/`rx_idle_mode`/`shared_histogram`：本行对应的生效参数，便于事后
   判断数字是在什么模式下测出来的。
 - `TOPIC_STATS topic=...`：RX 结束前按 topic 输出一行，来自 `plx_topic_stats`，
-  包含 `publishes` / `notifications` / `wakes` / `waiters`，可直接用 grep/awk
-  读取通知合并效果。
+  包含 `publishes`（累计发布数）、`notifications` / `wakes`（同一发布者直唤调用计数），
+  以及 `waiters`（该时刻登记等待的连接数）。唤醒计数不含断连兜底，也不是被唤醒的线程数。
 
-daemon 侧默认每 5 秒输出一行 `plexusd: stats ...`；设置 `PLXD_NOTIFY_DEBUG=1`
-后还会逐次输出 `plexusd: wake topic=... waiters=... wake_seq=...`。高频压测
-不建议长期开启逐次 wake 日志。
+daemon 侧约每 5 秒输出一行 `plexusd: stats ...`，仅记录 topic 记录数、活跃 topic、空闲块和回收槽数。
+发布者负责正常唤醒，不再支持 daemon 通知模式与逐次 wake 日志。
 
 延迟包含 `plx_pub` 写入 ring、futex 唤醒和同步回调，属于端到端单机单向延迟，
 不包含应用层 ACK（当前 API 也没有 ACK）。
@@ -494,7 +493,7 @@ cat /tmp/perf_rx.log
 | `round` | 轮次，从 1 开始 |
 | `duration_s` | 本轮 `--duration` 秒数 |
 | `topic_size` | 本轮实际使用的 `--topic-size`（未显式指定时由拓扑自动放大） |
-| `topic_slots` | 协议布局对应的槽数（v13 固定为 `PLX_SHM_SLOT_COUNT` = 4） |
+| `topic_slots` | 协议布局对应的槽数（v14 固定为 `PLX_SHM_SLOT_COUNT` = 4） |
 | `again_mode` | `stall` 或 `drop` |
 | `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_BUSY` 次数；协议 v11 起仅在无可覆盖槽位时出现，正常负载预期为 0 |
 | `again_wait_ms` | 背压累计等待毫秒；订阅者行填所有写者之和 |
@@ -644,7 +643,7 @@ mount -o remount,size=1G /dev/shm
   传输不在本工具范围。
 - 共享内存的 topic 区域由 daemon 固定分配，全局 topic 数不受限，只受 1 GiB
   arena 与系统内存约束；单 topic 的 `--topic-size` 范围是
-  布局下限..1 GiB（v13 为 17088..1073741824，可用
+  布局下限..1 GiB（v14 为 17088..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
 - perf 使用单进程单上下文；最多 `PERF_TOPICS_MAX`（1024）个 topic / 进程。

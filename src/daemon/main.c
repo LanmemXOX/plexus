@@ -13,6 +13,7 @@
  *   2026-12-22 协议 v10~v12：no-slot 架构、连接位图、独立 doorbell 等待字。
  *   2026-12-25 协议 v13：固定 4 槽 SeqLock 池，默认 direct 直唤，保留 daemon 可选模式。
  *   2026-12-28 按新版 doc/coding-standards.md 统一单一出口、释放置空、变量声明与返回值检查。
+ *   2026-12-28 协议 v14：删除合并通知，保留断连兜底唤醒。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -39,36 +40,15 @@
 
 #define PLXD_PATH_SIZE 128u
 #define PLXD_LISTEN_BACKLOG 16
-#define PLXD_MAX_CLIENTS 256u
+#define PLXD_MAX_CLIENTS PLX_SHM_MAX_CONNECTIONS
 #define PLXD_MAX_CLIENT_TOPICS 1024u
 #define PLXD_INDEX_TOMBSTONE SIZE_MAX
-#define PLXD_NOTIFY_INTERVAL_NS 200000L
-#define PLXD_ADAPTIVE_LOW_NS 50000L
-#define PLXD_ADAPTIVE_LOW_WAITERS 32u
-#define PLXD_STATS_INTERVAL_NS 5000000000L
-#define PLXD_DIRECT_IDLE_SEC 5
+#define PLXD_STATS_INTERVAL_MS 5000
+#define PLXD_STATS_INTERVAL_NS (UINT64_C(1000000) * PLXD_STATS_INTERVAL_MS)
 
-enum {
-    PLXD_NOTIFY_DIRECT = 0,
-    PLXD_NOTIFY_ADAPTIVE = 1,
-    PLXD_NOTIFY_IMMEDIATE = 2,
-    PLXD_NOTIFY_SPIN = 3,
-    PLXD_NOTIFY_TIMED = 4
-};
-
-static int s_plxd_notify_mode = PLXD_NOTIFY_DIRECT;
-static long s_plxd_notify_interval_ns = PLXD_NOTIFY_INTERVAL_NS;
-static uint64_t s_plxd_total_waiters = 0u;
 static uint64_t s_plxd_generation = 0u;
-static uint64_t s_plxd_notify_scans = 0u;
-static uint64_t s_plxd_notify_wakes = 0u;
-static uint64_t s_plxd_notify_ns = 0u;
 static uint64_t s_plxd_last_stats_ns = 0u;
 static uint64_t s_plxd_reclaimed_slots = 0u;
-static bool s_plxd_notify_debug = false;
-
-static uint64_t plxd_monotonic_ns(void);
-static uint32_t plxd_waiter_total(const plx_shm_ring_t *ring);
 
 typedef struct plxd_free_block_s {
     uint64_t offset;
@@ -88,8 +68,6 @@ typedef struct plxd_topic_record_s {
 
 typedef struct plxd_client_s {
     int fd;
-    uid_t uid;
-    pid_t pid;
     uint32_t connection_id; /* 客户端槽下标，即共享内存等待位图与槽 owner 使用的连接 ID */
     size_t topic_count;
     size_t topics[PLXD_MAX_CLIENT_TOPICS];
@@ -162,18 +140,16 @@ out:
     return result;
 }
 
-/* 计算固定 topic 区域的页对齐大小；v13 固定为 4 槽 SeqLock 布局。 */
+/* 计算固定 4 槽 topic 区域的页对齐大小。 */
 static int plxd_region_layout(size_t max_size, size_t page_size,
                               uint64_t *region_size, uint64_t *capacity)
 {
-    size_t minimum = sizeof(plx_shm_ring_t) +
-                     ((size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t));
     size_t remainder = 0u;
     size_t rounded = 0u;
     int result = PLX_OK;
 
-    if (max_size < minimum || max_size > PLXD_MAX_ARENA_BYTES) {
-        result = max_size < minimum ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
+    if (max_size < PLX_SHM_MIN_REGION_SIZE || max_size > PLXD_MAX_ARENA_BYTES) {
+        result = max_size < PLX_SHM_MIN_REGION_SIZE ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
         goto out;
     }
     remainder = max_size % page_size;
@@ -511,43 +487,14 @@ out:
     return;
 }
 
-/* 清除指定连接在全部 active topic 上的等待位；断连必须先清位再复用连接 ID。 */
-static void plxd_clear_waiter_bit(plxd_state_t *state, uint32_t connection_id)
-{
-    plxd_topic_record_t *record = NULL;
-    plx_shm_ring_t *ring = NULL;
-    uint64_t mask = UINT64_C(1) << (connection_id % 64u);
-    size_t word_index = connection_id / 64u;
-    size_t index = 0u;
-
-    for (index = 0u; index < state->topic_count; index++) {
-        record = &state->topics[index];
-        if (!record->active) {
-            continue;
-        }
-        ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-        /* 位已为 0 时不做 RMW，避免断连时对每个 topic 写共享内存。 */
-        if ((atomic_load_explicit(&ring->waiter_bitmap[word_index],
-                                  memory_order_acquire) & mask) == 0u) {
-            continue;
-        }
-        /* 断连清位无需使用旧位图返回值。 */
-        (void)atomic_fetch_and_explicit(&ring->waiter_bitmap[word_index], ~mask,
-                                        memory_order_acq_rel);
-    }
-}
-
 /*
  * 回收指定连接在该 topic 上遗留的槽归属。
  * - 清理 slot_owner == connection_id + 1u 的槽位归属；
  * - 奇数 seq 的半写槽绝不提升为 active；
  * - 偶数 seq 且 version 大于当前 active 版本的槽，补推进为 active，避免消息泄漏。
  */
-static void plxd_reclaim_slots(plxd_state_t *state,
-                               const plxd_topic_record_t *record,
-                               uint32_t connection_id)
+static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
 {
-    plx_shm_ring_t *ring = NULL;
     plx_shm_slot_t *slots = NULL;
     uint64_t ctrl = 0u;
     uint64_t next_ctrl = 0u;
@@ -563,7 +510,6 @@ static void plxd_reclaim_slots(plxd_state_t *state,
     bool has_best = false;
     bool swapped = false;
 
-    ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
     slots = (plx_shm_slot_t *)(ring + 1);
     ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
     for (;;) {
@@ -611,17 +557,24 @@ out:
     return;
 }
 
-/* 断连兜底唤醒：发布者可能在切换 active_idx 之后、递增门铃前被杀。 */
-static void plxd_wake_topics(plxd_state_t *state, const plxd_client_t *client)
+/* 关闭并清空一个客户端会话。 */
+static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
 {
     plxd_topic_record_t *record = NULL;
     plx_shm_ring_t *ring = NULL;
+    uint32_t connection_id = client->connection_id;
+    uint64_t mask = UINT64_C(1) << (connection_id % 64u);
+    size_t word_index = connection_id / 64u;
     size_t index = 0u;
     size_t record_index = 0u;
-    uint64_t waiters = 0u;
-    uint32_t armed = 0u;
-    long rv = 0;
+    long wake_rv = 0;
+    int rv = 0;
 
+    if (client->fd < 0) {
+        goto out;
+    }
+
+    /* 成功响应前已记录 topic 引用；只需处理会话持有的区域。 */
     for (index = 0u; index < client->topic_count; index++) {
         record_index = client->topics[index];
         if (record_index >= state->topic_count) {
@@ -632,84 +585,34 @@ static void plxd_wake_topics(plxd_state_t *state, const plxd_client_t *client)
             continue;
         }
         ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-        /* 必须先递增 doorbell 再检查 armed/等待者，与读者入睡路径保持 seq_cst 配对。 */
-        /* 门铃递增只需顺序一致性副作用，无需旧值。 */
+        plxd_reclaim_slots(ring, connection_id);
+        if ((atomic_load_explicit(&ring->waiter_bitmap[word_index],
+                                  memory_order_acquire) & mask) != 0u) {
+            (void)atomic_fetch_and_explicit(&ring->waiter_bitmap[word_index], ~mask,
+                                            memory_order_acq_rel);
+        }
+
+        /* 即使未回收槽位，写者仍可能在切换 active_idx 后、递增门铃前退出。 */
+        /* 先递增门铃再检查剩余等待者，与读者入睡路径保持 seq_cst 配对。 */
         (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
-        armed = atomic_load_explicit(&ring->armed, memory_order_seq_cst);
-        waiters = plxd_waiter_total(ring);
-        if (ring->notify_mode == PLX_SHM_NOTIFY_DIRECT) {
-            if (armed == 0u && waiters == 0u) {
-                continue;
+        if (plx_shm_has_waiters(ring)) {
+            wake_rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
+                              FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+            (void)wake_rv; /* 没有等待者时唤醒数为 0，不作为错误。 */
+        }
+
+        if (record->refcount > 0u) {
+            record->refcount--;
+            if (record->refcount == 0u) {
+                plxd_topic_destroy(state, record_index);
             }
-            /* 断连兜底清武装标志，无需区分清零前状态。 */
-            (void)atomic_exchange_explicit(&ring->armed, 0u, memory_order_acq_rel);
-        } else if (waiters == 0u) {
-            continue;
-        }
-        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
-                     FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-        (void)rv; /* 没有等待者时唤醒数为 0，不作为错误。 */
-    }
-}
-
-/* 释放客户端会话持有的全部 topic 引用。 */
-static void plxd_client_release_topics(plxd_state_t *state,
-                                       plxd_client_t *client)
-{
-    plxd_topic_record_t *record = NULL;
-    size_t index = 0u;
-    size_t record_index = 0u;
-
-    for (index = 0u; index < client->topic_count; index++) {
-        record_index = client->topics[index];
-        if (record_index >= state->topic_count) {
-            continue;
-        }
-        record = &state->topics[record_index];
-        if (!record->active || record->refcount == 0u) {
-            continue;
-        }
-        record->refcount--;
-        if (record->refcount == 0u) {
-            plxd_topic_destroy(state, record_index);
         }
     }
-    client->topic_count = 0u;
-}
-
-/* 关闭并清空一个客户端会话。 */
-static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
-{
-    plxd_topic_record_t *record = NULL;
-    size_t index = 0u;
-    size_t record_index = 0u;
-    int rv = 0;
-
-    if (client->fd < 0) {
-        goto out;
-    }
-    /* 先回收该连接遗留的写入中 claim，再清等待位，最后才释放 topic 引用与连接 ID。 */
-    for (index = 0u; index < client->topic_count; index++) {
-        record_index = client->topics[index];
-        if (record_index >= state->topic_count) {
-            continue;
-        }
-        record = &state->topics[record_index];
-        if (!record->active) {
-            continue;
-        }
-        plxd_reclaim_slots(state, record, client->connection_id);
-    }
-    plxd_clear_waiter_bit(state, client->connection_id);
-    plxd_wake_topics(state, client);
-    plxd_client_release_topics(state, client);
     do {
         rv = close(client->fd);
     } while (rv < 0 && errno == EINTR);
     (void)rv; /* 关闭失败也必须清空槽位。 */
     client->fd = -1;
-    client->uid = 0u;
-    client->pid = 0;
     client->topic_count = 0u;
 
 out:
@@ -831,18 +734,15 @@ out:
     return result;
 }
 
-/* 在新分配区域初始化 v13 ring 元数据，不接触既有 topic。 */
+/* 在新分配区域初始化 ring 元数据，不接触既有 topic。 */
 static void plxd_initialize_ring(plxd_state_t *state,
                                  const plxd_topic_record_t *record)
 {
     plx_shm_ring_t *ring = NULL;
     plx_shm_slot_t *slots = NULL;
-    uint32_t notify_mode = PLX_SHM_NOTIFY_DIRECT;
     size_t index = 0u;
+    size_t word = 0u;
 
-    if (s_plxd_notify_mode != PLXD_NOTIFY_DIRECT) {
-        notify_mode = PLX_SHM_NOTIFY_DAEMON;
-    }
     ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
     memset(ring, 0, sizeof(*ring));
     ring->magic = PLX_SHM_PROTOCOL_MAGIC;
@@ -850,7 +750,6 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->header_size = sizeof(*ring);
     ring->capacity = PLX_SHM_SLOT_COUNT;
     ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
-    ring->notify_mode = notify_mode;
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
     memcpy(ring->topic, record->topic, strlen(record->topic) + 1u);
@@ -858,10 +757,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->ctrl, 0u);
     atomic_init(&ring->pub_seq, 0u);
     atomic_init(&ring->doorbell, 0u);
-    atomic_init(&ring->armed, 0u);
-    atomic_init(&ring->dirty, 0u);
-    atomic_init(&ring->wake_seq, 0u);
-    atomic_init(&ring->notify_count, 0u);
+    atomic_init(&ring->publish_count, 0u);
     atomic_init(&ring->wake_calls, 0u);
     for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
         atomic_init(&ring->waiter_bitmap[index], 0u);
@@ -876,6 +772,9 @@ static void plxd_initialize_ring(plxd_state_t *state,
         atomic_init(&slots[index].seq, 0u);
         atomic_init(&slots[index].version, 0u);
         atomic_init(&slots[index].payload_len, 0u);
+        for (word = 0u; word < PLX_SHM_PAYLOAD_WORDS; word++) {
+            atomic_init(&slots[index].payload[word], 0u);
+        }
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
 }
@@ -1001,16 +900,14 @@ out:
     return result;
 }
 
-/* 处理一个控制连接上的单个请求；keep 表示连接是否继续保留。 */
-static int plxd_handle_client(plxd_state_t *state, plxd_client_t *client,
-                              bool *keep)
+/* 处理单个请求；业务错误只写入响应，返回值表示是否保留此连接。 */
+static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
 {
     plxd_init_request_t request;
     plxd_init_response_t response;
     ssize_t io_size = 0;
-    int result = PLX_OK;
+    bool keep = true;
 
-    *keep = true;
     memset(&request, 0, sizeof(request));
     memset(&response, 0, sizeof(response));
     response.magic = PLX_SHM_PROTOCOL_MAGIC;
@@ -1025,29 +922,28 @@ static int plxd_handle_client(plxd_state_t *state, plxd_client_t *client,
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             goto out;
         }
-        *keep = false;
+        keep = false;
         goto out;
     }
     if (io_size == 0) {
-        *keep = false;
+        keep = false;
         goto out;
     }
     if (io_size != (ssize_t)sizeof(request)) {
         response.status = PLX_ERR_INVAL;
     } else {
-        result = plxd_allocate_topic(state, client, &request, &response);
-        response.status = result;
+        response.status = plxd_allocate_topic(state, client, &request, &response);
     }
     do {
         io_size = send(client->fd, &response, sizeof(response), MSG_NOSIGNAL);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size != (ssize_t)sizeof(response)) {
         fprintf(stderr, "plexusd: failed to send control response\n");
-        *keep = false;
+        keep = false;
     }
 
 out:
-    return result;
+    return keep;
 }
 
 /* 查找空闲客户端槽。 */
@@ -1096,8 +992,6 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
         goto close_fail;
     }
     client->fd = fd;
-    client->uid = cred.uid;
-    client->pid = cred.pid;
     client->connection_id = (uint32_t)(client - state->clients);
     client->topic_count = 0u;
     goto out;
@@ -1109,151 +1003,6 @@ close_fail:
     (void)rv; /* 拒绝路径不再报告关闭错误。 */
 out:
     return result;
-}
-
-/* 读取通知模式环境变量；未配置时保持 direct 直唤默认值。 */
-static void plxd_load_notify_config(void)
-{
-    const char *mode = getenv("PLXD_NOTIFY_MODE");
-    const char *interval = getenv("PLXD_NOTIFY_INTERVAL_US");
-    const char *mode_name = "direct";
-    char *end = NULL;
-    long value = 0;
-
-    s_plxd_notify_mode = PLXD_NOTIFY_DIRECT;
-    if (mode != NULL) {
-        if (strcmp(mode, "adaptive") == 0) {
-            s_plxd_notify_mode = PLXD_NOTIFY_ADAPTIVE;
-            mode_name = "adaptive";
-        } else if (strcmp(mode, "immediate") == 0) {
-            s_plxd_notify_mode = PLXD_NOTIFY_IMMEDIATE;
-            mode_name = "immediate";
-        } else if (strcmp(mode, "spin") == 0) {
-            s_plxd_notify_mode = PLXD_NOTIFY_SPIN;
-            mode_name = "spin";
-        } else if (strcmp(mode, "timed") == 0) {
-            s_plxd_notify_mode = PLXD_NOTIFY_TIMED;
-            mode_name = "timed";
-        } else {
-            s_plxd_notify_mode = PLXD_NOTIFY_DIRECT;
-            mode_name = "direct";
-        }
-    }
-    if (interval != NULL) {
-        errno = 0;
-        value = strtol(interval, &end, 10);
-        if (errno == 0 && end != interval && end != NULL && *end == '\0' &&
-            value >= 1 && value <= 1000000) {
-            s_plxd_notify_interval_ns = value * 1000L;
-        }
-    }
-    s_plxd_notify_debug = getenv("PLXD_NOTIFY_DEBUG") != NULL;
-    fprintf(stderr, "plexusd: notify mode=%s interval_us=%ld debug=%d\n",
-                  mode_name, s_plxd_notify_interval_ns / 1000L,
-                  s_plxd_notify_debug ? 1 : 0);
-}
-
-/*
- * 功能：统计 topic 等待位图中的等待者数量。
- * 入参 ring：目标 topic ring。
- * 返回值：当前登记等待的连接数。
- * 备注：位图由订阅者按连接 ID 置位，断连时由 daemon 清位，因此不存在计数残留。
- */
-static uint32_t plxd_waiter_total(const plx_shm_ring_t *ring)
-{
-    uint32_t total = 0u;
-    size_t index = 0u;
-    uint64_t word = 0u;
-
-    for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
-        word = atomic_load_explicit(&ring->waiter_bitmap[index], memory_order_acquire);
-        while (word != 0u) {
-            word &= word - 1u;
-            total++;
-        }
-    }
-    return total;
-}
-
-/* 扫描 dirty topic 并按 topic 合并唤醒；不读取、不转发业务 payload。 */
-static void plxd_notify_topics(plxd_state_t *state)
-{
-    plxd_topic_record_t *record = NULL;
-    plx_shm_ring_t *ring = NULL;
-    size_t index = 0u;
-    uint32_t dirty = 0u;
-    uint32_t waiters = 0u;
-    uint64_t total_waiters = 0u;
-    uint64_t start_ns = 0u;
-    uint64_t end_ns = 0u;
-    long rv = 0;
-
-    start_ns = plxd_monotonic_ns();
-    s_plxd_notify_scans++;
-    for (index = 0u; index < state->topic_count; index++) {
-        record = &state->topics[index];
-        if (!record->active) {
-            continue;
-        }
-        ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-        waiters = plxd_waiter_total(ring);
-        total_waiters += waiters;
-        /* 干净 topic 只读不写：避免每轮扫描对每个 topic 做一次 RMW。 */
-        if (atomic_load_explicit(&ring->dirty, memory_order_acquire) == 0u) {
-            continue;
-        }
-        dirty = atomic_exchange_explicit(&ring->dirty, 0u,
-                                         memory_order_acq_rel);
-        if (dirty == 0u) {
-            continue;
-        }
-        if (waiters == 0u) {
-            /* 新订阅者进入等待后会重新检查数据，不会丢失本次发布。 */
-            continue;
-        }
-        /* 统计计数仅作累加，无需旧值。 */
-        (void)atomic_fetch_add_explicit(&ring->notify_count, 1u,
-                                        memory_order_relaxed);
-        /* 统计计数仅作累加，无需旧值。 */
-        (void)atomic_fetch_add_explicit(&ring->wake_calls, 1u,
-                                        memory_order_relaxed);
-        s_plxd_notify_wakes++;
-        rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
-                     FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-        (void)rv; /* 竞态下唤醒数可能为 0，不作为错误。 */
-        if (s_plxd_notify_debug) {
-            fprintf(stderr,
-                          "plexusd: wake topic=%s waiters=%u wake_seq=%llu\n",
-                          record->topic, (unsigned int)waiters,
-                          (unsigned long long)atomic_load_explicit(
-                              &ring->wake_seq, memory_order_acquire));
-        }
-    }
-    s_plxd_total_waiters = total_waiters;
-    end_ns = plxd_monotonic_ns();
-    if (end_ns >= start_ns) {
-        s_plxd_notify_ns += end_ns - start_ns;
-    }
-}
-
-/* 根据通知模式和当前等待者数量选择下一次扫描间隔。 */
-static long plxd_notify_timeout_ns(void)
-{
-    long timeout_ns = s_plxd_notify_interval_ns;
-
-    if (s_plxd_notify_mode == PLXD_NOTIFY_SPIN) {
-        timeout_ns = 0L;
-    } else if (s_plxd_notify_mode == PLXD_NOTIFY_IMMEDIATE) {
-        if (s_plxd_total_waiters > 0u) {
-            timeout_ns = 0L;
-        }
-    } else if (s_plxd_notify_mode == PLXD_NOTIFY_TIMED) {
-        timeout_ns = s_plxd_notify_interval_ns;
-    } else if (s_plxd_total_waiters > 0u &&
-               s_plxd_total_waiters <= (uint64_t)PLXD_ADAPTIVE_LOW_WAITERS) {
-        timeout_ns = PLXD_ADAPTIVE_LOW_NS;
-    }
-    return timeout_ns;
 }
 
 /* 读取单调时钟，失败返回 0，调用方跳过本轮。 */
@@ -1271,12 +1020,11 @@ static uint64_t plxd_monotonic_ns(void)
     return result;
 }
 
-/* 周期输出 daemon 侧指标；默认 5 秒一次，避免压测日志过大。 */
+/* 周期输出 daemon 侧指标；每 5 秒一次，避免压测日志过大。 */
 static void plxd_log_stats(plxd_state_t *state)
 {
     plxd_free_block_t *block = NULL;
     uint64_t now = 0u;
-    uint64_t avg_scan_ns = 0u;
     size_t free_blocks = 0u;
 
     now = plxd_monotonic_ns();
@@ -1291,18 +1039,10 @@ static void plxd_log_stats(plxd_state_t *state)
     for (block = state->free_blocks; block != NULL; block = block->next) {
         free_blocks++;
     }
-    if (s_plxd_notify_scans != 0u) {
-        avg_scan_ns = s_plxd_notify_ns / s_plxd_notify_scans;
-    }
     fprintf(stderr,
                   "plexusd: stats topics=%zu active_topics=%zu free_blocks=%zu"
-                  " waiters=%llu scans=%llu avg_scan_us=%llu wakes=%llu"
                   " reclaimed_slots=%llu\n",
                   state->topic_count, state->active_topic_count, free_blocks,
-                  (unsigned long long)s_plxd_total_waiters,
-                  (unsigned long long)s_plxd_notify_scans,
-                  (unsigned long long)(avg_scan_ns / 1000u),
-                  (unsigned long long)s_plxd_notify_wakes,
                   (unsigned long long)s_plxd_reclaimed_slots);
 
 out:
@@ -1313,7 +1053,6 @@ out:
 static int plxd_serve(plxd_state_t *state)
 {
     struct pollfd pfds[1u + PLXD_MAX_CLIENTS];
-    struct timespec notify_timeout;
     size_t client_map[1u + PLXD_MAX_CLIENTS];
     plxd_client_t *client = NULL;
     bool keep = true;
@@ -1324,7 +1063,6 @@ static int plxd_serve(plxd_state_t *state)
     int rv = 0;
     int result = PLX_OK;
 
-    memset(&notify_timeout, 0, sizeof(notify_timeout));
     while (!s_plxd_stop) {
         nfds = 0u;
         memset(pfds, 0, sizeof(pfds));
@@ -1341,17 +1079,8 @@ static int plxd_serve(plxd_state_t *state)
             client_map[nfds] = index;
             nfds++;
         }
-        if (s_plxd_notify_mode == PLXD_NOTIFY_DIRECT) {
-            plxd_log_stats(state);
-            notify_timeout.tv_sec = PLXD_DIRECT_IDLE_SEC;
-            notify_timeout.tv_nsec = 0;
-        } else {
-            plxd_notify_topics(state);
-            plxd_log_stats(state);
-            notify_timeout.tv_sec = 0;
-            notify_timeout.tv_nsec = plxd_notify_timeout_ns();
-        }
-        rv = ppoll(pfds, nfds, &notify_timeout, NULL);
+        plxd_log_stats(state);
+        rv = poll(pfds, nfds, PLXD_STATS_INTERVAL_MS);
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1393,12 +1122,7 @@ static int plxd_serve(plxd_state_t *state)
                 continue;
             }
             if ((pfds[slot].revents & POLLIN) != 0) {
-                keep = true;
-                rv = plxd_handle_client(state, client, &keep);
-                if (rv != PLX_OK) {
-                    result = rv;
-                    goto out;
-                }
+                keep = plxd_handle_client(state, client);
                 if (!keep) {
                     plxd_client_clear(state, client);
                 }
@@ -1429,6 +1153,7 @@ int main(void)
     size_t index = 0u;
     int rv = 0;
     int result = 1;
+    bool socket_bound = false;
     void (*sig_prev)(int) = NULL;
 
     memset(&state, 0, sizeof(state));
@@ -1526,6 +1251,7 @@ int main(void)
         fprintf(stderr, "plexusd: failed to bind control socket\n");
         goto out;
     }
+    socket_bound = true;
     rv = chmod(state.socket_path, 0600);
     if (rv < 0) {
         fprintf(stderr, "plexusd: failed to protect control socket\n");
@@ -1537,7 +1263,6 @@ int main(void)
         goto out;
     }
     printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
-    plxd_load_notify_config();
     rv = plxd_serve(&state);
     result = (rv == PLX_OK) ? 0 : 1;
 
@@ -1547,7 +1272,7 @@ out:
         (void)rv; /* 清理阶段不覆盖退出结果。 */
         state.listen_fd = -1;
     }
-    if (state.socket_path[0] != '\0') {
+    if (socket_bound) {
         rv = unlink(state.socket_path);
         (void)rv; /* 不存在的 socket 不影响清理。 */
     }
@@ -1557,24 +1282,17 @@ out:
         state.mapping = NULL;
     }
     if (state.arena_fd >= 0) {
-        rv = close(state.arena_fd);
-        (void)rv; /* 继续解除全局名称。 */
-        state.arena_fd = -1;
-    }
-    if (state.arena_name[0] != '\0') {
         rv = shm_unlink(state.arena_name);
         (void)rv; /* 下次启动也会清理遗留名称。 */
+        rv = close(state.arena_fd);
+        (void)rv; /* 退出清理阶段不再中断释放流程。 */
+        state.arena_fd = -1;
     }
     if (state.lock_fd >= 0) {
-        rv = flock(state.lock_fd, LOCK_UN);
-        (void)rv; /* close 同时释放锁。 */
+        /* 关闭描述符释放锁，保留锁文件，保证所有实例争用同一 inode。 */
         rv = close(state.lock_fd);
         (void)rv; /* 退出清理阶段不再中断释放流程。 */
         state.lock_fd = -1;
-    }
-    if (state.lock_path[0] != '\0') {
-        rv = unlink(state.lock_path);
-        (void)rv; /* 退出清理阶段不再中断释放流程。 */
     }
     free(state.topics);
     state.topics = NULL;

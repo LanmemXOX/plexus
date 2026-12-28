@@ -472,15 +472,6 @@ printf 'config: size=%sB topic_size=%sB rate=%spps/writer/topic duration=%ss ' \
 printf 'repeat=%s warmup_ms=%s rx_idle_mode=%s spin_us=%s again_mode=%s\n' \
     "$repeat" "$warmup_ms" "$rx_idle_mode" "$spin_us" "$again_mode"
 
-cleanup_stale()
-{
-    pkill -x perfRX 2>/dev/null || true
-    pkill -x perfTX 2>/dev/null || true
-    pkill -x plexusd 2>/dev/null || true
-    rm -f /dev/shm/plx-* 2>/dev/null || true
-    rm -f /tmp/plx-*-daemon-v*.sock /tmp/plx-*-daemon-v*.lock 2>/dev/null || true
-}
-
 trap 'cleanup' EXIT
 
 run_round()
@@ -903,7 +894,6 @@ aggregate_round()
 
 round=1
 while [ "$round" -le "$repeat" ]; do
-    cleanup_stale
     run_round "$round"
     printf '\n########## topology round %d/%d ##########\n' "$round" "$repeat"
     status=0

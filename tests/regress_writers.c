@@ -742,6 +742,209 @@ static int case_wake_fallback(const char *topic)
     return 0;
 }
 
+static int case_subscribe_pending(const char *topic)
+{
+    plx_ctx_t *plx = NULL;
+    rx_state_t rx = {0};
+    pid_t child = -1;
+    int status = 0;
+    int result = 1;
+
+    s_shared = make_shared();
+    if (s_shared == NULL) {
+        goto out;
+    }
+    plx = plx_open(NULL);
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
+        publish(plx, topic, 100u, 128u) != PLX_OK) {
+        goto out;
+    }
+    s_shared->armed = 1;
+    s_shared->stage = PLX_TEST_STAGE_SLOT_COMMITTED;
+    plx_test_hook = test_hook;
+    child = fork();
+    if (child == 0) {
+        plx_close(plx);
+        child_publish(topic, 101u, 128u);
+    }
+    if (child < 0 || !wait_flag(&s_shared->paused, 5000) ||
+        plx_subscribe(plx, topic, on_msg, &rx) <= 0 ||
+        plx_poll(plx, 0) != 0 || rx.delivered != 0u) {
+        goto out;
+    }
+    __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
+    if (waitpid(child, &status, 0) != child) {
+        goto out;
+    }
+    child = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
+        plx_poll(plx, 1000) != 1 || rx.delivered != 1u ||
+        rx.last_tag != 101u || rx.integrity_errors != 0) {
+        goto out;
+    }
+    printf("subscribe_pending ok: tag=%u\n", rx.last_tag);
+    result = 0;
+
+out:
+    if (child > 0) {
+        (void)kill(child, SIGKILL);
+        (void)waitpid(child, NULL, 0);
+    }
+    plx_test_hook = NULL;
+    plx_close(plx);
+    if (s_shared != NULL) {
+        (void)munmap(s_shared, sizeof(*s_shared));
+        s_shared = NULL;
+    }
+    return result == 0 ? 0 : fail("subscribe must skip only the already-active sample");
+}
+
+typedef struct reuse_shared_s {
+    _Atomic int reader_ready;
+    _Atomic int reader_start;
+    _Atomic int reader_selected;
+    _Atomic int reader_resume;
+    _Atomic int reader_done;
+    uint64_t reader_slot;
+    rx_state_t rx;
+    int poll_result;
+} reuse_shared_t;
+
+static reuse_shared_t *s_reuse = NULL;
+static uint64_t s_reuse_writer_slot = UINT64_MAX;
+static bool s_reuse_released = false;
+static bool s_reuse_finished = false;
+
+static bool wait_reuse_flag(const _Atomic int *flag)
+{
+    int i = 0;
+
+    for (i = 0; i < 500; i++) {
+        if (atomic_load_explicit(flag, memory_order_acquire) != 0) {
+            return true;
+        }
+        sleep_ms(10);
+    }
+    return false;
+}
+
+static void reuse_reader_hook(int stage, uint64_t position)
+{
+    if (stage == PLX_TEST_STAGE_ACTIVE_READ &&
+        atomic_load_explicit(&s_reuse->reader_selected, memory_order_relaxed) == 0) {
+        s_reuse->reader_slot = position;
+        atomic_store_explicit(&s_reuse->reader_selected, 1, memory_order_release);
+        if (!wait_reuse_flag(&s_reuse->reader_resume)) {
+            _exit(4);
+        }
+    }
+}
+
+static void reuse_writer_hook(int stage, uint64_t position)
+{
+    if (stage == PLX_TEST_STAGE_RESERVED) {
+        s_reuse_writer_slot = position;
+    } else if (stage == PLX_TEST_STAGE_SLOT_COMMITTED &&
+               s_reuse_writer_slot == s_reuse->reader_slot) {
+        /* Resume RX with the old active slot rewritten, but not yet published. */
+        s_reuse_released = true;
+        atomic_store_explicit(&s_reuse->reader_resume, 1, memory_order_release);
+        s_reuse_finished = wait_reuse_flag(&s_reuse->reader_done);
+    }
+}
+
+static void reuse_reader(const char *topic)
+{
+    plx_ctx_t *plx = plx_open(NULL);
+
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
+        plx_subscribe(plx, topic, on_msg, &s_reuse->rx) <= 0) {
+        _exit(3);
+    }
+    atomic_store_explicit(&s_reuse->reader_ready, 1, memory_order_release);
+    if (!wait_reuse_flag(&s_reuse->reader_start)) {
+        _exit(4);
+    }
+    plx_test_hook = reuse_reader_hook;
+    s_reuse->poll_result = plx_poll(plx, 0);
+    atomic_store_explicit(&s_reuse->reader_done, 1, memory_order_release);
+    plx_close(plx);
+    _exit(0);
+}
+
+static int case_unpublished_reuse(const char *topic)
+{
+    plx_ctx_t *plx = NULL;
+    pid_t child = -1;
+    uint32_t tag = 0u;
+    int status = 0;
+    int result = 1;
+
+    s_reuse = mmap(NULL, sizeof(*s_reuse), PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (s_reuse == MAP_FAILED) {
+        s_reuse = NULL;
+        goto out;
+    }
+    atomic_init(&s_reuse->reader_ready, 0);
+    atomic_init(&s_reuse->reader_start, 0);
+    atomic_init(&s_reuse->reader_selected, 0);
+    atomic_init(&s_reuse->reader_resume, 0);
+    atomic_init(&s_reuse->reader_done, 0);
+    child = fork();
+    if (child == 0) {
+        reuse_reader(topic);
+    }
+    if (child < 0 || !wait_reuse_flag(&s_reuse->reader_ready)) {
+        goto out;
+    }
+    plx = plx_open(NULL);
+    if (plx == NULL || plx_topic_init(plx, topic, TOPIC_SIZE) != PLX_OK ||
+        publish(plx, topic, 200u, 128u) != PLX_OK) {
+        goto out;
+    }
+    atomic_store_explicit(&s_reuse->reader_start, 1, memory_order_release);
+    if (!wait_reuse_flag(&s_reuse->reader_selected)) {
+        goto out;
+    }
+    plx_test_hook = reuse_writer_hook;
+    for (tag = 201u; tag <= 204u; tag++) {
+        if (publish(plx, topic, tag, 128u) != PLX_OK) {
+            goto out;
+        }
+        if (s_reuse_released) {
+            break;
+        }
+    }
+    if (!s_reuse_finished || waitpid(child, &status, 0) != child) {
+        goto out;
+    }
+    child = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
+        s_reuse->poll_result != 1 || s_reuse->rx.delivered != 1u ||
+        s_reuse->rx.last_tag != tag - 1u || s_reuse->rx.integrity_errors != 0) {
+        fprintf(stderr, "poll=%d delivered=%" PRIu64 " tag=%u expect=%u\n",
+                s_reuse->poll_result, s_reuse->rx.delivered, s_reuse->rx.last_tag,
+                tag - 1u);
+        goto out;
+    }
+    printf("unpublished_reuse ok: active=%u unpublished=%u\n", tag - 1u, tag);
+    result = 0;
+
+out:
+    if (child > 0) {
+        (void)kill(child, SIGKILL);
+        (void)waitpid(child, NULL, 0);
+    }
+    plx_test_hook = NULL;
+    plx_close(plx);
+    if (s_reuse != NULL) {
+        (void)munmap(s_reuse, sizeof(*s_reuse));
+        s_reuse = NULL;
+    }
+    return result == 0 ? 0 : fail("reader must not deliver an unpublished reused slot");
+}
+
 /*
  * 功能：多写者安全回归测试入口。
  * 入参 argc：命令行参数个数。
@@ -777,6 +980,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[2], "wake_fallback") == 0) {
         return case_wake_fallback(argv[1]);
+    }
+    if (strcmp(argv[2], "subscribe_pending") == 0) {
+        return case_subscribe_pending(argv[1]);
+    }
+    if (strcmp(argv[2], "unpublished_reuse") == 0) {
+        return case_unpublished_reuse(argv[1]);
     }
     fprintf(stderr, "unknown case %s\n", argv[2]);
     return 2;
