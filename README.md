@@ -12,7 +12,7 @@ Linux 本机发布/订阅中间件，当前版本 **v0.3.1**（共享内存协�
 
 - **布局**：`PLX_SHM_SLOT_COUNT=4`、`sizeof(plx_shm_ring_t)=448 B`、`sizeof(plx_shm_slot_t)=4160 B`、`payload` 64 B 对齐；最小区域 `17088 B`（4 KiB 页对齐后 `20480 B`）。
 - **并发发布**：单一原子控制字 `ctrl` 维护 `active_idx`（2 bit）、`slot_owner[0..3]`（各 9 bit，`connection_id + 1`）与 `ctrl_gen`（26 bit）；发布者抢占非 active 空闲槽，奇数 `seq` 写入、偶数 `seq` 提交，仅在 `version > active_ver` 时切换 `active_idx`。
-- **拷贝路径**：共享 payload 统一使用 64 位原子字拷贝；读者同时校验槽序号和 `ctrl`，只交付已切换为 active 的样本。旧 `memcpy` 快路径已移除。
+- **拷贝路径**：共享 payload 默认使用 `memcpy` 拷贝；定义 `PLX_STRICT_ATOMIC_COPY` 时改用 64 位原子字拷贝。读者同时校验槽序号和 `ctrl`，只交付已切换为 active 的样本。
 - **通知**：发布者以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空才调用 `FUTEX_WAKE(INT_MAX)`。daemon 不再轮询 topic 或合并唤醒，只在断连回收时保留兜底唤醒。
 - **协议互通**：arena/socket/lock 使用 `v14` 资源名（`/plx-<uid>-arena-v14`、`/tmp/plx-<uid>-daemon-v14.{sock,lock}`）。升级时一起重建、重启 daemon 和客户端；旧的 daemon 通知配置已移除。
 - **断连回收**：daemon 扫描 `ctrl` 的 `slot_owner`，清理半写槽归属（奇数 `seq` 绝不提升为 active），对偶数 `seq` 新版本补推进为 `active_idx`，并清除该连接在等待位图中的 bit。

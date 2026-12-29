@@ -437,7 +437,7 @@ B 在同一参数下扩展到 150 个订阅进程（单 topic）：发布 249,99
    因此暂停写者恢复后不会覆盖更新一圈的数据。
 3. 写者崩溃留下的 `WRITING` claim 由 daemon 在连接断开时回收（`reclaimed_slots`），其他写者不会被锁死；
    槽被占用时写者换位置重试，重试耗尽返回 `PLX_ERR_BUSY`，不阻塞。
-4. payload 按 64 位原子字读写，配合 claim 二次校验，避免与并发写者形成数据竞争。
+4. payload 默认用 `memcpy` 拷贝（定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字读写），配合 claim 二次校验，避免与并发写者形成数据竞争。
 5. 等待位图按连接 ID 置位，daemon 断连时先清位再复用连接 ID；`waiters` 为位图 popcount，
    进程被强杀后即使发布者连接仍存活，`waiters` 也会归零。
 6. 同一上下文的并发 `plx_poll` 不受支持；位图按本地上引用计数清位，误用不会提前撤销他人唤醒。
@@ -632,7 +632,7 @@ bash tmp/noslot/tests/stress_small.sh /work 60000 4 4
 
 - 容器镜像：`plexus-temp-build:0.3.0`（Ubuntu 24.04，x86_64，Linux 6.8.0-111-generic，8 核，`--shm-size=2g`）；
 - 编译选项：严格 `-std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread` 与 `-Wl,--fatal-warnings`；
-- 校验产物：`libplexus.so.0.3.1`、`libplexus.so.0`、`libplexus.so`、`plexusd`、`procTX`、`procRX`、`perfTX`、`perfRX`；另验证 `-DPLX_STRICT_ATOMIC_COPY=1` 回退路径构建通过。
+- 校验产物：`libplexus.so.0.3.1`、`libplexus.so.0`、`libplexus.so`、`plexusd`、`procTX`、`procRX`、`perfTX`、`perfRX`；另验证 `-DPLX_STRICT_ATOMIC_COPY` 严格原子字路径构建通过。
 
 ### 功能与回归验证
 

@@ -223,7 +223,7 @@ shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
 2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v14 固定 4 槽）。
-3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（原子字）、`version` 和 `payload_len`。
+3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
 4. 递增 `seq` 为偶数提交槽位，CAS 清 `owner` 并仅在 `version > active_ver` 时切换 `active_idx`，随后更新发布计数。
 5. 以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时发布者直接调用 `FUTEX_WAKE(INT_MAX)`。
 
@@ -393,7 +393,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - `timeout_ms == 0`：立即检查。
 - `timeout_ms == -1`：持续等待；其他负数返回 `PLX_ERR_INVAL`。
 
-接收路径从 `ctrl.active_idx` 取得槽，读取偶数 `seq` 和 `version`。若 `version > cursor`，按 64 位原子字复制有效 payload；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。回调拿到的是仅在本次回调内有效的本地副本，topic 来自当前订阅上下文。
+接收路径从 `ctrl.active_idx` 取得槽，读取偶数 `seq` 和 `version`。若 `version > cursor`，复制有效 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。回调拿到的是仅在本次回调内有效的本地副本，topic 来自当前订阅上下文。
 空 ring 时订阅者先在每个去重 topic 的等待位图上以 `seq_cst` 置本连接的 bit，记录 `doorbell` 并复查全部订阅；快照竞争时重扫，否则等待 topic 级 `doorbell`；多 topic 使用 `futex_waitv`。发布者在等待位图非空时直接执行 `FUTEX_WAKE(INT_MAX)`；daemon 只在断连时保留兜底唤醒。
 单次调用最多处理内部批量常量 `PLX_POLL_BATCH`（32）条，回调在调用线程逐条执行。
 

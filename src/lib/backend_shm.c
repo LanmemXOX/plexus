@@ -457,9 +457,10 @@ out:
     return result;
 }
 
-/* 将本地 payload 按原子字写入共享槽，末尾不足一字的部分补零。 */
+/* 把 payload 写入指定槽；默认用 memcpy，严格模式下走 64 位原子字。 */
 static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t len)
 {
+#ifdef PLX_STRICT_ATOMIC_COPY
     uint64_t word = 0u;
     size_t words = 0u;
     size_t index = 0u;
@@ -476,12 +477,18 @@ static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t 
                      chunk); /* 返回值仅为目标地址。 */
         atomic_store_explicit(&slot->payload[index], word, memory_order_relaxed);
     }
+#else
+    if (len > 0u) {
+        memcpy((void *)slot->payload, data, len);
+    }
+#endif
 }
 
-/* 将共享槽按原子字读到本地缓冲，只复制有效字节。 */
+/* 从指定槽拷贝 payload 到本地缓冲；默认用 memcpy，严格模式下走 64 位原子字。 */
 static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
                                    size_t len)
 {
+#ifdef PLX_STRICT_ATOMIC_COPY
     uint64_t word = 0u;
     size_t words = 0u;
     size_t index = 0u;
@@ -496,6 +503,11 @@ static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
         }
         memcpy(dst + index * sizeof(uint64_t), &word, chunk);
     }
+#else
+    if (len > 0u) {
+        memcpy(dst, (const void *)slot->payload, len);
+    }
+#endif
 }
 
 /*

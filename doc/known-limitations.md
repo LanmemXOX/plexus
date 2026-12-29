@@ -29,7 +29,7 @@
 4. 退订只移除本地订阅节点，不释放 topic 映射；`plx_close` 释放本地订阅及映射，没有返回值可报告底层清理错误。
 5. 同一上下文的 poll 不得与其他线程的 unsubscribe/close 并发。
 6. 多写者同时发布时通过 `ctrl` CAS 抢占非 active 空闲槽；若其余 3 个槽均被暂停或未回收的写者占用，`plx_pub` 返回 `PLX_ERR_BUSY`；即使有空槽，CAS 争用也可能耗尽 `PLX_SHM_CLAIM_RETRIES`（64）次。异常进程、daemon 重启和外部篡改共享元数据不属于本版可恢复场景。
-7. 共享 payload 使用 64 位原子字拷贝。订阅起点与投递均需验证稳定的 active 槽快照；并发争用下 `plx_subscribe` 可返回 `PLX_ERR_BUSY`。
+7. 共享 payload 默认使用 `memcpy` 拷贝（定义 `PLX_STRICT_ATOMIC_COPY` 时使用 64 位原子字拷贝）。订阅起点与投递均需验证稳定的 active 槽快照；并发争用下 `plx_subscribe` 可返回 `PLX_ERR_BUSY`。
 
 ## 4. 控制面与资源安全
 

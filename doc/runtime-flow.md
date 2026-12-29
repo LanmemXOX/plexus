@@ -84,7 +84,7 @@ plx_pub(topic, data, len)
   ├── 查找 topic 映射
   ├── 读取 ctrl，CAS 抢占非 active 且 owner==0 的槽（写 slot_owner = connection_id + 1）
   ├── 设置新的奇数 seq；崩溃遗留的奇数槽保持为奇数直到写完
-  ├── fetch_add(ring.pub_seq, 1) 分配版本，写 version/payload_len/payload（原子字）
+  ├── fetch_add(ring.pub_seq, 1) 分配版本，写 version/payload_len/payload（默认 memcpy；严格模式原子字）
   ├── 递增 seq 为偶数提交槽位，CAS 清 owner 并仅在 version > active_ver 时切换 active_idx
   ├── fetch_add(ring.publish_count, 1) 统计发布
   ├── seq_cst fetch_add(doorbell) -> 等待位图非空则 FUTEX_WAKE(INT_MAX)
@@ -108,7 +108,7 @@ plx_poll(timeout_ms)
         ├── 从上一轮终点开始轮转遍历所有订阅：
         │     ├── plx_shm_receive(subscription)
         │     ├── 读取 ctrl、active 槽的 seq1 与 version（偶数且 version > cursor）
-        │     ├── 按原子字复制 payload；acquire fence 后复查 seq 与 ctrl
+        │     ├── 复制 payload（默认 memcpy；严格模式原子字）；acquire fence 后复查 seq 与 ctrl
         │     ├── 回调该订阅的 callback(user_data)
         │     └── 本地 cursor = version
         ├── 处理到消息 -> 立即返回 1（不补扫、不再阻塞）

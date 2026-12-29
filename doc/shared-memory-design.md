@@ -78,7 +78,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 每个 topic 区域包含：
 
 - `plx_shm_ring_t`：完整 topic、FNV-1a 64 哈希、固定区域大小、消息容量、`ctrl`、`pub_seq`、门铃、通知统计与 256 bit 等待位图；
-- `plx_shm_slot_t[4]`：固定 4 槽 SeqLock 池（`seq`、`version`、`payload_len`、64 B 对齐的 4096 B payload；64 位原子字拷贝）；
+- `plx_shm_slot_t[4]`：固定 4 槽 SeqLock 池（`seq`、`version`、`payload_len`、64 B 对齐的 4096 B payload；默认 `memcpy`，定义 `PLX_STRICT_ATOMIC_COPY` 时使用 64 位原子字拷贝）；
 - 协议 v10 起共享内存不再保存订阅槽和读游标：读游标由每个订阅在进程本地维护，
   topic 已在 ring 中唯一确定，不再为每条消息重复写入。
 
@@ -132,7 +132,7 @@ subscription = { ID, 回调及参数, topic 区域指针, cursor（本地读游�
 1. 查找已初始化 topic 缓存（含单槽 `last_topic` 快速缓存）；
 2. 读取单一原子控制字 `ctrl`（`active_idx` 2 bit + `slot_owner[0..3]` 各 9 bit + `ctrl_gen` 26 bit），CAS 抢占一个非 active 且 `owner == 0` 的空闲槽并写入 `owner = connection_id + 1`（最多重试 `PLX_SHM_CLAIM_RETRIES=64` 次，仍失败返回 `PLX_ERR_BUSY`）；
 3. 设置新的奇数 `seq` 开始写入；崩溃遗留的奇数槽不经过偶数；
-4. 从 `pub_seq` 分配版本，写入 `version`、`payload_len` 与 `payload`（64 位原子字拷贝），再以 release 存储将 `seq` 递增为偶数；
+4. 从 `pub_seq` 分配版本，写入 `version`、`payload_len` 与 `payload`（默认 `memcpy` 拷贝，定义 `PLX_STRICT_ATOMIC_COPY` 时使用 64 位原子字拷贝），再以 release 存储将 `seq` 递增为偶数；
 5. CAS 清除本槽 `owner`，仅在 `my_version > active_ver` 且仍由本连接持有时切换 `active_idx`；
 6. 更新 `publish_count`，以 `seq_cst` 递增 `doorbell`，之后检查等待位图，非空才直接调用 `FUTEX_WAKE(INT_MAX)`；
 7. 没有订阅者也写入 ring；订阅者只取最新可读值。
@@ -147,7 +147,7 @@ subscription = { ID, 回调及参数, topic 区域指针, cursor（本地读游�
 
 ### 6.3 接收
 
-`plx_poll` 从 `ctrl.active_idx` 选择槽，读取偶数 `seq`，若 `version > cursor` 则按原子字复制有效 payload。acquire fence 后复核槽序号和完整 `ctrl`，两者不变才可确认快照，同时避免把已复用但尚未发布的槽误当成 active。单订阅最多尝试 8 次；阻塞 poll 在二次扫描遇到快照竞争时先重扫，不按空 topic 入睡。交付时推进游标并同步执行回调；topic 与本地 payload 副本仅在回调期间有效。每轮最多处理 `PLX_POLL_BATCH` 条，轮转起点用于避免后排订阅饥饿。
+`plx_poll` 从 `ctrl.active_idx` 选择槽，读取偶数 `seq`，若 `version > cursor` 则复制有效 payload（默认 `memcpy`，定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）。acquire fence 后复核槽序号和完整 `ctrl`，两者不变才可确认快照，同时避免把已复用但尚未发布的槽误当成 active。单订阅最多尝试 8 次；阻塞 poll 在二次扫描遇到快照竞争时先重扫，不按空 topic 入睡。交付时推进游标并同步执行回调；topic 与本地 payload 副本仅在回调期间有效。每轮最多处理 `PLX_POLL_BATCH` 条，轮转起点用于避免后排订阅饥饿。
 
 空 ring 时订阅者先在 topic 的等待位图上置本连接的 bit（每个去重 ring 独立以 `seq_cst` 置位），读取 `doorbell`（`seq_cst`）作为 expected，再次检查所有订阅，然后等待门铃：单 topic 用 `FUTEX_WAIT`（相对超时），多 topic 用 `futex_waitv`（绝对截止时间，clockid 必须传 `CLOCK_MONOTONIC`），等待字统一为 `doorbell`；退出路径仅清除本连接登记的等待位。同一上下文的重入与并发 `plx_poll` 由原子 guard 拒绝并返回 `PLX_ERR_BUSY`。EAGAIN 表示等待期间门铃已变化，EINTR 使用原单调时钟截止点重试。控制面 I/O 失败会让上下文失效并清空连接 ID，必须重新 `plx_open`。
 
