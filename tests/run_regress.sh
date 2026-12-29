@@ -75,6 +75,7 @@ run_case notify_missed_wake "$BIN/regress_notify" "rg.notify" missed_wake
 run_case notify_direct_waiter "$BIN/regress_notify" "rg.direct" direct_waiter
 run_case notify_no_topic "$BIN/regress_notify" "rg.notify" no_topic
 run_case notify_business_error "$BIN/regress_notify" "rg.notify" business_error
+run_case topic_registration "$BIN/regress_notify" "rg.register" topic_registration
 run_case notify_timeout "$BIN/regress_notify" "rg.notify" timeout
 run_case notify_poll_return "$BIN/regress_notify" "rg.notify" poll_return
 run_case notify_slow_resubscribe "$BIN/regress_notify" "rg.notify" slow_resubscribe

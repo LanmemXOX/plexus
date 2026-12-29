@@ -29,7 +29,8 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 | `regress_notify missed_wake` | 读者停在 pre-wait、写者死在“已推进未通知”，daemon 处理完断连后放行读者，无后续发布也必须收到，且 `publishes` 不虚增 |
 | `regress_notify no_topic` | 无订阅时 `plx_poll` 返回 `PLX_ERR_INVAL`；未初始化 topic 的订阅/发布返回 `PLX_ERR_NOTFOUND` |
 | `regress_notify business_error` | 经 daemon 拒绝另一个客户端的大小冲突，仍能在同一连接重试并成功收发 |
-| `regress_notify timeout` | 300 ms 超时返回 0 且确实等待；发布后立即唤醒；等待位归零 |
+| `regress_notify topic_registration` | 通过控制 socket 填满单连接的 topic 限额，检查重复登记仍幂等，新登记被拒绝，断连后可重新注册 |
+| `regress_notify timeout` | 300 ms 超时返回 0；超时和后续成功交付均不残留等待位 |
 | `regress_notify poll_return` | 已交付一条后 `plx_poll(-1)` 必须立即返回，不得继续阻塞 |
 | `regress_notify slow_resubscribe` | 慢读绕环取最新完整值；退订重订不读历史；新发布仍可收到 |
 | `regress_notify subscription_siblings` | 同 topic 的多个订阅游标独立；退订仅移除指定 ID，新订阅跳过已发布值，其余订阅还能收到新值 |
@@ -38,7 +39,7 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 | `regress_fanout` | `FANOUT_N`（默认 150）个独立订阅进程同步就绪，发布最终序号后每个进程实际收到、完整性校验通过，且 `final_seq` 与发布者一致 |
 | `reclaim_stat` | 检查 daemon 日志中的 `reclaimed_slots`，确认崩溃写者的槽归属确实被回收 |
 
-共 26 项检查，使用当前协议的直唤路径，并覆盖 daemon 断连兜底。`FANOUT_N` 可在 1..255 范围内指定，需为发布者预留一条连接。
+共 27 项检查，使用当前协议的直唤路径，并覆盖 daemon 断连兜底。`FANOUT_N` 可在 1..255 范围内指定，需为发布者预留一条连接。
 
 扇出阶段会校验每个订阅进程的 `final_seq` 与发布者一致、非空、完整性无错，
 任一订阅进程非零退出、daemon 中途退出或 `FANOUT_N` 非法都会让脚本以非零状态结束。

@@ -66,7 +66,6 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
     plx_ctx_t *plx = NULL;
-    int result = PLX_OK;
 
     if (cfg != NULL && cfg->size != sizeof(*cfg)) {
         goto out;
@@ -77,12 +76,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
     }
     plx->next_sub_id = 1;
     atomic_init(&plx->poll_guard, 0);
-    result = plx_backend_init(plx);
-    if (result != PLX_OK) {
-        plx_backend_destroy(plx);
-        free(plx);
-        plx = NULL;
-    }
+    plx_backend_init(plx);
 
 out:
     return plx;
@@ -133,10 +127,6 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
         result = PLX_ERR_INVAL;
         goto out;
     }
-    result = plx_backend_check(plx);
-    if (result != PLX_OK) {
-        goto out;
-    }
     result = plx_backend_topic_init(plx, topic, max_size);
 
 out:
@@ -163,10 +153,6 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
         result = PLX_ERR_INVAL;
         goto out;
     }
-    result = plx_backend_check(plx);
-    if (result != PLX_OK) {
-        goto out;
-    }
     result = plx_backend_pub(plx, topic, data, len);
 
 out:
@@ -190,10 +176,6 @@ int plx_topic_stats(plx_ctx_t *plx, const char *topic,
     if (plx == NULL || !valid || stats == NULL ||
         stats->size != sizeof(*stats)) {
         result = PLX_ERR_INVAL;
-        goto out;
-    }
-    result = plx_backend_check(plx);
-    if (result != PLX_OK) {
         goto out;
     }
     result = plx_backend_topic_stats(plx, topic, stats);
@@ -227,10 +209,6 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     if (plx->subscription_count >= PLX_MAX_SUBSCRIPTIONS ||
         plx->next_sub_id == INT_MAX) {
         result = PLX_ERR_LIMIT;
-        goto out;
-    }
-    result = plx_backend_check(plx);
-    if (result != PLX_OK) {
         goto out;
     }
     subscription = calloc(1u, sizeof(*subscription));

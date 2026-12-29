@@ -362,31 +362,21 @@ out:
     return result;
 }
 
-/* 检查客户端会话是否已经引用某个 topic 记录。 */
-static bool plxd_client_has_topic(const plxd_client_t *client,
-                                  size_t record_index)
+/* 把 topic 记录加入客户端会话，并为每个会话只增加一次引用。 */
+static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
+                                   size_t record_index)
 {
+    plxd_topic_record_t *record = &state->topics[record_index];
     size_t index = 0u;
-    bool found = false;
-
-    for (index = 0u; index < client->topic_count; index++) {
-        if (client->topics[index] == record_index) {
-            found = true;
-            break;
-        }
-    }
-    return found;
-}
-
-/* 把 topic 记录加入客户端会话；同一 topic 只记录一次。 */
-static int plxd_client_add_topic(plxd_client_t *client, size_t record_index)
-{
-    bool has_topic = false;
     int result = PLX_OK;
 
-    has_topic = plxd_client_has_topic(client, record_index);
-    if (has_topic) {
-        goto out;
+    /* 零引用的记录尚未被任何会话持有。 */
+    if (record->refcount != 0u) {
+        for (index = 0u; index < client->topic_count; index++) {
+            if (client->topics[index] == record_index) {
+                goto out;
+            }
+        }
     }
     if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
         result = PLX_ERR_LIMIT;
@@ -394,6 +384,7 @@ static int plxd_client_add_topic(plxd_client_t *client, size_t record_index)
     }
     client->topics[client->topic_count] = record_index;
     client->topic_count++;
+    record->refcount++;
 
 out:
     return result;
@@ -619,22 +610,6 @@ out:
     return;
 }
 
-/* 按精确 topic 在动态记录数组中查找分配记录。 */
-static plxd_topic_record_t *plxd_find_topic(plxd_state_t *state,
-                                            const char *topic)
-{
-    plxd_topic_record_t *record = NULL;
-    size_t entry = 0u;
-    uint64_t hash = 0u;
-
-    hash = plx_internal_topic_hash(topic);
-    entry = plxd_topic_index_lookup(state, topic, hash);
-    if (entry != 0u) {
-        record = &state->topics[entry - 1u];
-    }
-    return record;
-}
-
 /* 扩展 daemon 的全局映射；ftruncate 或 mmap 失败时保留旧映射。 */
 static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
 {
@@ -784,7 +759,6 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                                const plxd_init_request_t *request,
                                plxd_init_response_t *response)
 {
-    bool has_topic = false;
     plxd_topic_record_t *record = NULL;
     const void *nul = NULL;
     uint64_t region_size = 0u;
@@ -792,6 +766,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     uint64_t offset = 0u;
     uint64_t hash = 0u;
     size_t topic_len = 0u;
+    size_t entry = 0u;
     size_t record_index = 0u;
     size_t index = 0u;
     int result = PLX_OK;
@@ -825,71 +800,65 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     if (result != PLX_OK) {
         goto out;
     }
+
     hash = plx_internal_topic_hash(request->topic);
-    record = plxd_find_topic(state, request->topic);
-    if (record != NULL) {
+    entry = plxd_topic_index_lookup(state, request->topic, hash);
+    if (entry != 0u) {
+        record_index = entry - 1u;
+        record = &state->topics[record_index];
         if (record->requested_size != request->max_size) {
             result = PLX_ERR_INVAL;
             goto out;
         }
-        record_index = (size_t)(record - state->topics);
-        has_topic = plxd_client_has_topic(client, record_index);
-        if (!has_topic) {
-            result = plxd_client_add_topic(client, record_index);
+    } else {
+        /* 尚无记录，不可能重复引用；先检查会话是否还有空间。 */
+        if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
+            result = PLX_ERR_LIMIT;
+            goto out;
+        }
+        record_index = state->topic_count;
+        for (index = 0u; index < state->topic_count; index++) {
+            if (!state->topics[index].active) {
+                record_index = index;
+                break;
+            }
+        }
+        if (record_index == state->topic_count) {
+            result = plxd_topics_reserve(state);
             if (result != PLX_OK) {
                 goto out;
             }
-            record->refcount++;
         }
-        response->offset = record->offset;
-        response->region_size = record->region_size;
-        response->capacity = record->capacity;
-        goto out;
-    }
-    if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
-        result = PLX_ERR_LIMIT;
-        goto out;
-    }
-    record_index = state->topic_count;
-    for (index = 0u; index < state->topic_count; index++) {
-        if (!state->topics[index].active) {
-            record_index = index;
-            break;
-        }
-    }
-    if (record_index == state->topic_count) {
-        result = plxd_topics_reserve(state);
+        result = plxd_topic_index_prepare(state);
         if (result != PLX_OK) {
             goto out;
         }
+        result = plxd_alloc_region(state, region_size, &offset);
+        if (result != PLX_OK) {
+            goto out;
+        }
+        record = &state->topics[record_index];
+        memset(record, 0, sizeof(*record));
+        memcpy(record->topic, request->topic, topic_len + 1u);
+        record->requested_size = request->max_size;
+        record->offset = offset;
+        record->region_size = region_size;
+        record->capacity = capacity;
+        plxd_initialize_ring(state, record);
+        record->active = true;
+        plxd_topic_index_insert(state, record_index, hash);
+        if (record_index == state->topic_count) {
+            state->topic_count++;
+        }
+        state->active_topic_count++;
+        state->mapping->topic_count = (uint64_t)state->active_topic_count;
     }
-    result = plxd_topic_index_prepare(state);
+
+    result = plxd_client_attach_topic(state, client, record_index);
     if (result != PLX_OK) {
-        goto out;
-    }
-    result = plxd_alloc_region(state, region_size, &offset);
-    if (result != PLX_OK) {
-        goto out;
-    }
-    record = &state->topics[record_index];
-    memset(record, 0, sizeof(*record));
-    memcpy(record->topic, request->topic, topic_len + 1u);
-    record->requested_size = request->max_size;
-    record->offset = offset;
-    record->region_size = region_size;
-    record->capacity = capacity;
-    record->refcount = 1u;
-    record->active = true;
-    plxd_initialize_ring(state, record);
-    plxd_topic_index_insert(state, record_index, hash);
-    if (record_index == state->topic_count) {
-        state->topic_count++;
-    }
-    state->active_topic_count++;
-    state->mapping->topic_count = (uint64_t)state->active_topic_count;
-    result = plxd_client_add_topic(client, record_index);
-    if (result != PLX_OK) {
-        plxd_topic_destroy(state, record_index);
+        if (entry == 0u) {
+            plxd_topic_destroy(state, record_index);
+        }
         goto out;
     }
     response->offset = record->offset;

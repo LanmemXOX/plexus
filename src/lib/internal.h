@@ -25,6 +25,17 @@
 typedef struct plx_shm_topic_s plx_shm_topic_t;
 typedef struct plx_subscription_s plx_subscription_t;
 
+typedef struct plx_shm_state_s {
+    int arena_fd;
+    int control_fd;
+    uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
+    bool connection_known;       /* 是否已从控制响应取得连接 ID */
+    bool invalid;                /* 控制面失败后上下文失效，必须重新 plx_open */
+    bool waitv_supported;        /* futex_waitv 可用性持久缓存 */
+    plx_shm_topic_t *last_topic; /* 1-entry topic 查找缓存 */
+    plx_shm_topic_t *topics;
+} plx_shm_state_t;
+
 struct plx_subscription_s {
     plx_sub_id_t id;
     char topic[PLX_MAX_TOPIC + 1u];
@@ -36,7 +47,7 @@ struct plx_subscription_s {
 };
 
 struct plx_ctx_s {
-    void *backend_state;
+    plx_shm_state_t shm;
     plx_subscription_t *subscriptions;
     plx_sub_id_t next_sub_id;
     size_t subscription_count;
@@ -76,10 +87,9 @@ extern void (*plx_test_hook)(int stage, uint64_t position);
 #endif
 
 /* 以下为后端实现钩子，语义与公共头文件一致：
- * 前三个管理和检查后端状态，其余用于映射、收发及统计。 */
-int plx_backend_init(plx_ctx_t *plx);
+ * 前两个管理内嵌状态，其余用于映射、收发及统计。 */
+void plx_backend_init(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
-int plx_backend_check(plx_ctx_t *plx);
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);

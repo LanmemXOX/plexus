@@ -96,7 +96,7 @@ make clean && make debug CC=gcc \
 
 ```sh
 sh script/run_demo.sh          # 双进程双 topic 基础收发
-sh tests/run_regress.sh        # 26 项回归检查（含 150 进程扇出与断连回收）
+sh tests/run_regress.sh        # 27 项回归检查（含 150 进程扇出与断连回收）
 ```
 
 压测工具：

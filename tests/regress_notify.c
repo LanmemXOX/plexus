@@ -21,7 +21,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -358,6 +360,142 @@ static int case_business_error(const char *topic)
     return rc;
 }
 
+/* 直接发控制帧，确保同一连接的重复请求不会被库的本地缓存吸收。 */
+static int open_control_socket(void)
+{
+    struct sockaddr_un address;
+    int n = 0;
+    int fd = -1;
+    int rv = 0;
+
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    n = snprintf(address.sun_path, sizeof(address.sun_path), PLXD_SOCKET_PATH_FORMAT,
+                 (unsigned long)getuid());
+    if (n < 0 || (size_t)n >= sizeof(address.sun_path)) {
+        goto out;
+    }
+    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        goto out;
+    }
+    rv = connect(fd, (struct sockaddr *)&address, sizeof(address));
+    if (rv != 0) {
+        (void)close(fd); /* 保留连接失败。 */
+        fd = -1;
+    }
+out:
+    return fd;
+}
+
+static bool request_control_topic(int fd, const char *topic, uint64_t bytes,
+                                  plxd_init_response_t *response)
+{
+    plxd_init_request_t request;
+    ssize_t size = 0;
+    bool received = false;
+
+    memset(&request, 0, sizeof(request));
+    request.magic = PLX_SHM_PROTOCOL_MAGIC;
+    request.version = PLX_SHM_PROTOCOL_VERSION;
+    request.request_size = sizeof(request);
+    request.operation = PLXD_OP_INIT_TOPIC;
+    request.max_size = bytes;
+    memcpy(request.topic, topic, strlen(topic) + 1u);
+    size = send(fd, &request, sizeof(request), MSG_NOSIGNAL);
+    if (size != (ssize_t)sizeof(request)) {
+        goto out;
+    }
+    size = recv(fd, response, sizeof(*response), MSG_TRUNC);
+    received = size == (ssize_t)sizeof(*response) &&
+               response->magic == PLX_SHM_PROTOCOL_MAGIC &&
+               response->version == PLX_SHM_PROTOCOL_VERSION &&
+               response->response_size == sizeof(*response);
+out:
+    return received;
+}
+
+/* 在协议层测试重复登记、连接限额和回收，避免本地缓存遮住引用计数错误。 */
+static int case_topic_registration(const char *topic)
+{
+    enum { SESSION_TOPICS = 1024, RETRY_LIMIT = 100 };
+    char name[PLX_MAX_TOPIC + 1u];
+    char other[PLX_MAX_TOPIC + 1u];
+    plxd_init_response_t initial;
+    plxd_init_response_t response;
+    size_t index = 0u;
+    uint64_t bytes = PLX_SHM_MIN_REGION_SIZE;
+    int owner = -1;
+    int observer = -1;
+    int result = 1;
+    bool received = false;
+
+    if (strlen(topic) > PLX_MAX_TOPIC - 8u) {
+        goto out;
+    }
+    owner = open_control_socket();
+    observer = open_control_socket();
+    if (owner < 0 || observer < 0) {
+        goto out;
+    }
+    received = request_control_topic(owner, topic, bytes, &initial);
+    if (!received || initial.status != PLX_OK) {
+        goto out;
+    }
+    for (index = 1u; index < SESSION_TOPICS; index++) {
+        (void)snprintf(name, sizeof(name), "%s.%zu", topic, index);
+        received = request_control_topic(owner, name, bytes, &response);
+        if (!received || response.status != PLX_OK) {
+            goto out;
+        }
+    }
+    (void)snprintf(other, sizeof(other), "%s.other", topic);
+    received = request_control_topic(observer, other, bytes, &response);
+    if (!received || response.status != PLX_OK) {
+        goto out;
+    }
+    received = request_control_topic(owner, topic, bytes, &response);
+    if (!received || response.status != PLX_OK || response.offset != initial.offset ||
+        response.region_size != initial.region_size || response.capacity != initial.capacity) {
+        goto out;
+    }
+    received = request_control_topic(owner, other, bytes, &response);
+    if (!received || response.status != PLX_ERR_LIMIT) {
+        goto out;
+    }
+    (void)snprintf(name, sizeof(name), "%s.extra", topic);
+    received = request_control_topic(owner, name, bytes, &response);
+    if (!received || response.status != PLX_ERR_LIMIT) {
+        goto out;
+    }
+    (void)close(owner); /* 等待 daemon 串行处理断连，见下方请求重试。 */
+    owner = -1;
+    for (index = 0u; index < RETRY_LIMIT; index++) {
+        received = request_control_topic(observer, topic, bytes + 1u, &response);
+        if (!received || response.status != PLX_ERR_INVAL) {
+            break;
+        }
+        sleep_ms(10);
+    }
+    if (!received || response.status != PLX_OK) {
+        goto out;
+    }
+    printf("topic_registration ok: full session duplicate/limit, no leaked reference\n");
+    result = 0;
+
+out:
+    if (owner >= 0) {
+        (void)close(owner); /* 清理不覆盖断言结果。 */
+    }
+    if (observer >= 0) {
+        (void)close(observer); /* 清理不覆盖断言结果。 */
+    }
+    if (result != 0) {
+        (void)fail("topic registration contract");
+    }
+    return result;
+}
+
 /* 超时唤醒：300 ms 超时返回 0 且确实等待；发布后立即被唤醒；等待位归零。 */
 static int case_timeout(const char *topic)
 {
@@ -384,6 +522,10 @@ static int case_timeout(const char *topic)
     if (elapsed_ms < 250 || elapsed_ms > 2000) {
         fprintf(stderr, "elapsed_ms=%" PRIu64 "\n", elapsed_ms);
         return fail("timeout must actually wait about 300ms");
+    }
+    stats.size = sizeof(stats);
+    if (plx_topic_stats(plx, topic, &stats) != PLX_OK || stats.waiters != 0u) {
+        return fail("waiter bit must be cleared after timeout");
     }
     build_payload(payload, sizeof(payload));
     if (plx_pub(plx, topic, payload, sizeof(payload)) != PLX_OK) {
@@ -767,6 +909,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[2], "business_error") == 0) {
         return case_business_error(argv[1]);
+    }
+    if (strcmp(argv[2], "topic_registration") == 0) {
+        return case_topic_registration(argv[1]);
     }
     if (strcmp(argv[2], "timeout") == 0) {
         return case_timeout(argv[1]);
