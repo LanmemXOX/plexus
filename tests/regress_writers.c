@@ -1,16 +1,16 @@
 /*
- * ÎÄ¼ş£ºregress_writers.c
- * ´´½¨ÈÕÆÚ£º2026-12-22
- * ¹¦ÄÜ£º¶àĞ´Õß°²È«»Ø¹é£¨Ô¤Áô/Ìá½»·ÖÀë¡¢ÔİÍ£Ğ´Õß¡¢ÈÆ»·¸²¸Ç¡¢ÂÒĞòÍê³É¡¢±ÀÀ£»ØÊÕ¡¢³¤¶È±ß½ç£©¡£
- * ËµÃ÷£ºÒÀÀµ½ö²âÊÔ¹¹½¨ÆôÓÃµÄÍ£¶Ù¹³×Ó£¨PLX_TEST_HOOKS£©£¬ÓÉ tests/Makefile ´ò¿ª¡£
- *       ÔØºÉ¸ñÊ½£ºmagic(4) tag(4) len(4) crc(4) + ÓÉ tag ÅÉÉúµÄÈ·¶¨ĞÔÌî³ä¡£
- * ÓÃ·¨£ºregress_writers <topic> <case>
+ * æ–‡ä»¶ï¼šregress_writers.c
+ * åˆ›å»ºæ—¥æœŸï¼š2026-12-22
+ * åŠŸèƒ½ï¼šå¤šå†™è€…å®‰å…¨å›å½’ï¼ˆé¢„ç•™/æäº¤åˆ†ç¦»ã€æš‚åœå†™è€…ã€ç»•ç¯è¦†ç›–ã€ä¹±åºå®Œæˆã€å´©æºƒå›æ”¶ã€é•¿åº¦è¾¹ç•Œï¼‰ã€‚
+ * è¯´æ˜ï¼šä¾èµ–ä»…æµ‹è¯•æ„å»ºå¯ç”¨çš„åœé¡¿é’©å­ï¼ˆPLX_TEST_HOOKSï¼‰ï¼Œç”± tests/Makefile æ‰“å¼€ã€‚
+ *       è½½è·æ ¼å¼ï¼šmagic(4) tag(4) len(4) crc(4) + ç”± tag æ´¾ç”Ÿçš„ç¡®å®šæ€§å¡«å……ã€‚
+ * ç”¨æ³•ï¼šregress_writers <topic> <case>
  *       case: reserved_pause | out_of_order | kill_writer | lengths
- * ÍË³öÂë£º0 Í¨¹ı£¬1 Ê§°Ü£¬2 ÓÃ·¨´íÎó¡£
- * ÀúÊ·:
- *   2026-12-22 ĞÂÔö¶àĞ´Õß°²È«»Ø¹é²âÊÔ¡£
- *   2026-12-25 ÊÊÅäĞ­Òé v13£¨4 ²Û SeqLock ³Ø£©£¬À©Õ¹Âú²Û»ØÊÕÓë²¹ÍÆ½øÓÃÀı¡£
- *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»½á¹¹Ìå±êÇ©¡¢¾²Ì¬È«¾Ö s_ Ç°×º¡¢Ïû³ıÒõÓ°±äÁ¿Óë²¹Æë×¢ÊÍ¡£
+ * é€€å‡ºç ï¼š0 é€šè¿‡ï¼Œ1 å¤±è´¥ï¼Œ2 ç”¨æ³•é”™è¯¯ã€‚
+ * å†å²:
+ *   2026-12-22 æ–°å¢å¤šå†™è€…å®‰å…¨å›å½’æµ‹è¯•ã€‚
+ *   2026-12-25 é€‚é…åè®® v13ï¼ˆ4 æ§½ SeqLock æ± ï¼‰ï¼Œæ‰©å±•æ»¡æ§½å›æ”¶ä¸è¡¥æ¨è¿›ç”¨ä¾‹ã€‚
+ *   2026-12-28 æŒ‰æ–°ç‰ˆ doc/coding-standards.md ç»Ÿä¸€ç»“æ„ä½“æ ‡ç­¾ã€é™æ€å…¨å±€ s_ å‰ç¼€ã€æ¶ˆé™¤é˜´å½±å˜é‡ä¸è¡¥é½æ³¨é‡Šã€‚
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #define TOPIC_SIZE 65536u
-#define SMALL_TOPIC_SIZE 20480u /* ¹Ì¶¨ 4 ²Û×îĞ¡Ò³¶ÔÆëÇøÓò */
+#define SMALL_TOPIC_SIZE 20480u /* å›ºå®š 4 æ§½æœ€å°é¡µå¯¹é½åŒºåŸŸ */
 #define PAYLOAD_MAGIC 0x504C5731u
 #define HEADER_SIZE 16u
 
@@ -69,7 +69,7 @@ static void build_payload(uint8_t *buf, size_t size, uint32_t tag)
 
     memset(buf, 0, size);
     if (size < HEADER_SIZE) {
-        /* ¶ÌÔØºÉ·Å²»ÏÂÍ·²¿£¬Ö»°´³¤¶ÈĞ£Ñé¡£ */
+        /* çŸ­è½½è·æ”¾ä¸ä¸‹å¤´éƒ¨ï¼ŒåªæŒ‰é•¿åº¦æ ¡éªŒã€‚ */
         return;
     }
     memcpy(buf + 0, &magic, 4);
@@ -89,7 +89,7 @@ static int verify_payload(const uint8_t *buf, size_t size, uint32_t *tag)
 
     *tag = 0u;
     if (size < HEADER_SIZE) {
-        return 1; /* ¶ÌÔØºÉÖ»Ğ£Ñé³¤¶È£¬ÓÉµ÷ÓÃ·½±È¶Ô len¡£ */
+        return 1; /* çŸ­è½½è·åªæ ¡éªŒé•¿åº¦ï¼Œç”±è°ƒç”¨æ–¹æ¯”å¯¹ lenã€‚ */
     }
     memcpy(&magic, buf + 0, 4);
     memcpy(&stored_tag, buf + 4, 4);
@@ -195,7 +195,7 @@ static int publish(plx_ctx_t *plx, const char *topic, uint32_t tag, size_t size)
     return plx_pub(plx, topic, buf, size);
 }
 
-/* ×Ó½ø³Ì£º°²×°¹³×Óºó·¢²¼Ò»ÌõÏûÏ¢£¬¸¸½ø³Ì¾ö¶¨ºÎÊ±·ÅĞĞ»òÉ±ËÀ¡£ */
+/* å­è¿›ç¨‹ï¼šå®‰è£…é’©å­åå‘å¸ƒä¸€æ¡æ¶ˆæ¯ï¼Œçˆ¶è¿›ç¨‹å†³å®šä½•æ—¶æ”¾è¡Œæˆ–æ€æ­»ã€‚ */
 static void child_publish(const char *topic, uint32_t tag, size_t size)
 {
     plx_ctx_t *plx = plx_open(NULL);
@@ -206,7 +206,7 @@ static void child_publish(const char *topic, uint32_t tag, size_t size)
     _exit(publish(plx, topic, tag, size) == PLX_OK ? 0 : 4);
 }
 
-/* ¹Ì¶¨ 4 ²Û×îĞ¡ÇøÓòÉÏµÄ×Ó½ø³ÌĞ´Õß¡£ */
+/* å›ºå®š 4 æ§½æœ€å°åŒºåŸŸä¸Šçš„å­è¿›ç¨‹å†™è€…ã€‚ */
 static void child_publish_small(const char *topic, uint32_t tag, size_t size)
 {
     plx_ctx_t *plx = plx_open(NULL);
@@ -248,8 +248,8 @@ static int case_reserved_pause(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach reserved pause");
     }
-    /* ¶©ÔÄÕßÏÈ½¨Á¢ÓÎ±ê£¬ÔÙÈÃÁíÒ»¸öĞ´ÕßÈÆ»·¸²¸ÇÈ«²¿²ÛÎ»¡£ */
-    (void)plx_poll(plx, 0); /* Ô¤¶ÁÅÅ¿Õµ±Ç°Ñù±¾£¬·µ»ØÖµ²»Ó°ÏìºóĞø·¢²¼Ğ£Ñé¡£ */
+    /* è®¢é˜…è€…å…ˆå»ºç«‹æ¸¸æ ‡ï¼Œå†è®©å¦ä¸€ä¸ªå†™è€…ç»•ç¯è¦†ç›–å…¨éƒ¨æ§½ä½ã€‚ */
+    (void)plx_poll(plx, 0); /* é¢„è¯»æ’ç©ºå½“å‰æ ·æœ¬ï¼Œè¿”å›å€¼ä¸å½±å“åç»­å‘å¸ƒæ ¡éªŒã€‚ */
     for (i = 0; i < 3 * 16; i++) {
         tag = 100u + (uint32_t)i;
         if (publish(plx, topic, tag, 128u) != PLX_OK) {
@@ -257,14 +257,14 @@ static int case_reserved_pause(const char *topic)
         }
     }
     while (plx_poll(plx, 100) == 1) {
-        /* È¡×îĞÂÖµ¡£ */
+        /* å–æœ€æ–°å€¼ã€‚ */
     }
     if (rx.integrity_errors != 0 || !rx.has_message || rx.last_tag != tag) {
         fprintf(stderr, "tag=%u expect=%u errors=%d\n", rx.last_tag, tag,
                 rx.integrity_errors);
         return fail("reader must see latest committed value before release");
     }
-    /* ·ÅĞĞÔİÍ£Ğ´Õß£ºËüÔ¤ÁôµÄÎ»ÖÃÒÑ±»¸üĞÂÒ»È¦Õ¼ÓÃ£¬±ØĞë»»Î»ÖÃÖØÊÔ¶ø²»ÊÇ¸²¸ÇĞÂÊı¾İ¡£ */
+    /* æ”¾è¡Œæš‚åœå†™è€…ï¼šå®ƒé¢„ç•™çš„ä½ç½®å·²è¢«æ›´æ–°ä¸€åœˆå ç”¨ï¼Œå¿…é¡»æ¢ä½ç½®é‡è¯•è€Œä¸æ˜¯è¦†ç›–æ–°æ•°æ®ã€‚ */
     __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 0) {
@@ -272,7 +272,7 @@ static int case_reserved_pause(const char *topic)
         return fail("paused writer must succeed after retry");
     }
     while (plx_poll(plx, 200) == 1) {
-        /* È¡×îĞÂÖµ¡£ */
+        /* å–æœ€æ–°å€¼ã€‚ */
     }
     if (rx.integrity_errors != 0 || rx.last_tag != 1u) {
         fprintf(stderr, "tag=%u expect=1 errors=%d\n", rx.last_tag,
@@ -315,24 +315,24 @@ static int case_out_of_order(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach slot-committed pause");
     }
-    (void)plx_poll(plx, 0); /* Ô¤¶ÁÅÅ¿Õµ±Ç°Ñù±¾£¬·µ»ØÖµ²»Ó°ÏìºóĞø·¢²¼Ğ£Ñé¡£ */
+    (void)plx_poll(plx, 0); /* é¢„è¯»æ’ç©ºå½“å‰æ ·æœ¬ï¼Œè¿”å›å€¼ä¸å½±å“åç»­å‘å¸ƒæ ¡éªŒã€‚ */
     if (publish(plx, topic, 2u, 128u) != PLX_OK) {
         return fail("second writer publish");
     }
     while (plx_poll(plx, 100) == 1) {
-        /* È¡×îĞÂÖµ¡£ */
+        /* å–æœ€æ–°å€¼ã€‚ */
     }
     if (rx.last_tag != 2u || rx.integrity_errors != 0) {
         return fail("reader must see the later committed position");
     }
-    /* ·ÅĞĞ£ºÍíÍê³ÉµÄĞ´ÕßÎ»ÖÃ¸üĞ¡£¬committed_pos ²»µÃµ¹ÍË¡£ */
+    /* æ”¾è¡Œï¼šæ™šå®Œæˆçš„å†™è€…ä½ç½®æ›´å°ï¼Œcommitted_pos ä¸å¾—å€’é€€ã€‚ */
     __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 0) {
         return fail("late writer must finish successfully");
     }
     while (plx_poll(plx, 100) == 1) {
-        /* È¡×îĞÂÖµ¡£ */
+        /* å–æœ€æ–°å€¼ã€‚ */
     }
     if (rx.last_tag != 2u || rx.integrity_errors != 0) {
         fprintf(stderr, "tag=%u errors=%d\n", rx.last_tag, rx.integrity_errors);
@@ -375,9 +375,9 @@ static int case_kill_writer(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach claimed pause");
     }
-    /* Ğ´ÕßÔÚ¶ÀÕ¼²ÛÎ»ÆÚ¼ä±»Ç¿É±£»daemon ¶ÏÁ¬ºó±ØĞë»ØÊÕ¸Ã claim¡£ */
-    (void)kill(child, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child, NULL, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    /* å†™è€…åœ¨ç‹¬å æ§½ä½æœŸé—´è¢«å¼ºæ€ï¼›daemon æ–­è¿åå¿…é¡»å›æ”¶è¯¥ claimã€‚ */
+    (void)kill(child, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child, NULL, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     sleep_ms(500);
     for (i = 0; i < 3 * 16; i++) {
         tag = 200u + (uint32_t)i;
@@ -386,7 +386,7 @@ static int case_kill_writer(const char *topic)
         }
     }
     while (plx_poll(plx, 100) == 1) {
-        /* È¡×îĞÂÖµ¡£ */
+        /* å–æœ€æ–°å€¼ã€‚ */
     }
     if (rx.integrity_errors != 0 || rx.last_tag != tag) {
         fprintf(stderr, "tag=%u expect=%u errors=%d\n", rx.last_tag, tag,
@@ -445,7 +445,7 @@ static int case_lengths(const char *topic)
     return rc;
 }
 
-/* ---- ½×¶Î¶ş¸´Éó²¹³äÓÃÀı£º×îºóÒÑÌá½»Ñù±¾±£»¤¡¢Ğ¹Â©ÍÆ½ø¡¢¶ÏÁ¬¶µµ×»½ĞÑ ---- */
+/* ---- é˜¶æ®µäºŒå¤å®¡è¡¥å……ç”¨ä¾‹ï¼šæœ€åå·²æäº¤æ ·æœ¬ä¿æŠ¤ã€æ³„æ¼æ¨è¿›ã€æ–­è¿å…œåº•å”¤é†’ ---- */
 
 static int read_last(plx_ctx_t *plx, rx_state_t *rx, uint32_t *tag)
 {
@@ -462,8 +462,8 @@ static int read_last(plx_ctx_t *plx, rx_state_t *rx, uint32_t *tag)
 }
 
 /*
- * ÔİÍ£Ğ´ÕßÕ¼×¡Ò»¸ö²Ûºó£¬ºóĞøĞ´Õß²»µÃ¸²¸Ç¡°×îºóÒ»¸öÒÑÌá½»Ñù±¾¡±ËùÔÚ²Û£»
- * ¼«Ğ¡»·ÎŞ¿ÉÓÃ±¸·İÊ±±ØĞëÓĞ½ç·µ»Ø BUSY£¬ÇÒ×îºóÖµÈÔ¿É¶Á£»»Ö¸´ºó¿É¼ÌĞø·¢²¼¡£
+ * æš‚åœå†™è€…å ä½ä¸€ä¸ªæ§½åï¼Œåç»­å†™è€…ä¸å¾—è¦†ç›–â€œæœ€åä¸€ä¸ªå·²æäº¤æ ·æœ¬â€æ‰€åœ¨æ§½ï¼›
+ * æå°ç¯æ— å¯ç”¨å¤‡ä»½æ—¶å¿…é¡»æœ‰ç•Œè¿”å› BUSYï¼Œä¸”æœ€åå€¼ä»å¯è¯»ï¼›æ¢å¤åå¯ç»§ç»­å‘å¸ƒã€‚
  */
 static int case_last_sample(const char *topic)
 {
@@ -501,7 +501,7 @@ static int case_last_sample(const char *topic)
     if (!read_last(plx, &rx, &tag) || tag != base) {
         return fail("seed value must be readable");
     }
-    /* ÖÖ×Ó·¢²¼Íê³Éºó²ÅÎä×°¹³×Ó£¬±ÜÃâ¸¸½ø³Ì×Ô¼ºÔÚÕ¼²Û½×¶Î±»ÔİÍ£¡£ */
+    /* ç§å­å‘å¸ƒå®Œæˆåæ‰æ­¦è£…é’©å­ï¼Œé¿å…çˆ¶è¿›ç¨‹è‡ªå·±åœ¨å æ§½é˜¶æ®µè¢«æš‚åœã€‚ */
     s_shared->armed = 1;
     child = fork();
     if (child == 0) {
@@ -535,9 +535,9 @@ static int case_last_sample(const char *topic)
         fprintf(stderr, "tag=%u expect=%u\n", tag, base + (uint32_t)published);
         return fail("last committed sample must be the newest published value");
     }
-    /* É±ËÀÔİÍ£Ğ´Õßºó²ÛÎ»±»»ØÊÕ£¬·¢²¼±ØĞë»Ö¸´¡£ */
-    (void)kill(child, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    /* æ€æ­»æš‚åœå†™è€…åæ§½ä½è¢«å›æ”¶ï¼Œå‘å¸ƒå¿…é¡»æ¢å¤ã€‚ */
+    (void)kill(child, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     sleep_ms(500);
     if (publish(plx, topic, base + 500u, 128u) != PLX_OK) {
         return fail("publish must resume after reclaim");
@@ -546,8 +546,8 @@ static int case_last_sample(const char *topic)
         return fail("latest value must be readable after recovery");
     }
 
-    /* Èı¸öÔİÍ£Ğ´ÕßÕ¼×¡È«²¿ 3 ¸ö·Ç active ²Û¡¢active ²ÛÓÖÊÇ×îºóÒÑÌá½»Ñù±¾Ê±£¬
-     * ±ØĞëÓĞ½ç·µ»Ø BUSY£¬¶ø²»ÊÇ¸²¸Ç×îºóÖµ»ò×èÈû£»È«²¿»ØÊÕºó»Ö¸´¡£ */
+    /* ä¸‰ä¸ªæš‚åœå†™è€…å ä½å…¨éƒ¨ 3 ä¸ªé active æ§½ã€active æ§½åˆæ˜¯æœ€åå·²æäº¤æ ·æœ¬æ—¶ï¼Œ
+     * å¿…é¡»æœ‰ç•Œè¿”å› BUSYï¼Œè€Œä¸æ˜¯è¦†ç›–æœ€åå€¼æˆ–é˜»å¡ï¼›å…¨éƒ¨å›æ”¶åæ¢å¤ã€‚ */
     s_shared->armed_once = 0;
     s_shared->paused = 0;
     s_shared->released = 0;
@@ -586,12 +586,12 @@ static int case_last_sample(const char *topic)
         fprintf(stderr, "tag=%u\n", tag);
         return fail("last committed sample must survive bounded BUSY");
     }
-    (void)kill(child, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)kill(child2, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)kill(child3, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child2, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child3, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    (void)kill(child, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)kill(child2, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)kill(child3, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child2, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child3, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     sleep_ms(500);
     if (publish(plx, topic, base + 700u, 128u) != PLX_OK) {
         return fail("publish must resume after all slots are reclaimed");
@@ -605,7 +605,7 @@ static int case_last_sample(const char *topic)
     return 0;
 }
 
-/* Ğ´ÕßÍê³É²ÛÎ»Ìá½»µ«Î´ÍÆ½ø committed_pos ¾Í±»É±£ºdaemon ±ØĞë²¹ÍÆ½ø£¬±ÜÃâÏûÏ¢Ğ¹Â©¡£ */
+/* å†™è€…å®Œæˆæ§½ä½æäº¤ä½†æœªæ¨è¿› committed_pos å°±è¢«æ€ï¼šdaemon å¿…é¡»è¡¥æ¨è¿›ï¼Œé¿å…æ¶ˆæ¯æ³„æ¼ã€‚ */
 static int case_leak_advance(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -635,8 +635,8 @@ static int case_leak_advance(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach slot-committed pause");
     }
-    (void)kill(child, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    (void)kill(child, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     sleep_ms(500);
     if (!read_last(plx, &rx, &tag)) {
         return fail("completed-but-unadvanced message must become readable");
@@ -650,7 +650,7 @@ static int case_leak_advance(const char *topic)
     return 0;
 }
 
-/* °ëĞ´²Û¾ø²»ÄÜ±»ÌáÉı£ºĞ´ÕßÔÚÕ¼²Ûºó±»É±£¬¶ÁÕß²»µÃ¿´µ½ËüµÄÊı¾İ¡£ */
+/* åŠå†™æ§½ç»ä¸èƒ½è¢«æå‡ï¼šå†™è€…åœ¨å æ§½åè¢«æ€ï¼Œè¯»è€…ä¸å¾—çœ‹åˆ°å®ƒçš„æ•°æ®ã€‚ */
 static int case_half_written(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -684,8 +684,8 @@ static int case_half_written(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach claimed pause");
     }
-    (void)kill(child, SIGKILL); /* Ä£ÄâĞ´Õß±ÀÀ£»òÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    (void)kill(child, SIGKILL); /* æ¨¡æ‹Ÿå†™è€…å´©æºƒæˆ–æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     sleep_ms(500);
     if (!read_last(plx, &rx, &tag)) {
         return fail("seed value must remain readable");
@@ -699,7 +699,7 @@ static int case_half_written(const char *topic)
     return 0;
 }
 
-/* ·¢²¼ÕßÔÚÍÆ½ø committed_pos Ö®ºó¡¢ÖÃ dirty Ö®Ç°±»É±£ºµÈ´ıÕßÈÔ±ØĞë±»»½ĞÑ¡£ */
+/* å‘å¸ƒè€…åœ¨æ¨è¿› committed_pos ä¹‹åã€ç½® dirty ä¹‹å‰è¢«æ€ï¼šç­‰å¾…è€…ä»å¿…é¡»è¢«å”¤é†’ã€‚ */
 static int case_wake_fallback(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -728,7 +728,7 @@ static int case_wake_fallback(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("child did not reach committed pause");
     }
-    /* ¸¸½ø³ÌÏÈ½øÈë×èÈûµÈ´ı£¬ÔÙÉ±ËÀ·¢²¼Õß£¬ÑéÖ¤¶ÏÁ¬¶µµ×»½ĞÑ¡£ */
+    /* çˆ¶è¿›ç¨‹å…ˆè¿›å…¥é˜»å¡ç­‰å¾…ï¼Œå†æ€æ­»å‘å¸ƒè€…ï¼ŒéªŒè¯æ–­è¿å…œåº•å”¤é†’ã€‚ */
     if (kill(child, SIGKILL) != 0) {
         return fail("kill child");
     }
@@ -736,7 +736,7 @@ static int case_wake_fallback(const char *topic)
         fprintf(stderr, "final=%d tag=%u\n", rx.has_message, rx.last_tag);
         return fail("disconnect must wake waiters for advanced message");
     }
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
     printf("wake_fallback ok: tag=%u\n", rx.last_tag);
     plx_close(plx);
     return 0;
@@ -946,10 +946,10 @@ out:
 }
 
 /*
- * ¹¦ÄÜ£º¶àĞ´Õß°²È«»Ø¹é²âÊÔÈë¿Ú¡£
- * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı¡£
- * Èë²Î argv£ºÃüÁîĞĞ²ÎÊıÊı×é£¬°üº¬ topic ÓëÓÃÀıÃû¡£
- * ·µ»ØÖµ£º0 ±íÊ¾Í¨¹ı£»1 ±íÊ¾¶ÏÑÔÊ§°Ü£»2 ±íÊ¾ÓÃ·¨´íÎó¡£
+ * åŠŸèƒ½ï¼šå¤šå†™è€…å®‰å…¨å›å½’æµ‹è¯•å…¥å£ã€‚
+ * å…¥å‚ argcï¼šå‘½ä»¤è¡Œå‚æ•°ä¸ªæ•°ã€‚
+ * å…¥å‚ argvï¼šå‘½ä»¤è¡Œå‚æ•°æ•°ç»„ï¼ŒåŒ…å« topic ä¸ç”¨ä¾‹åã€‚
+ * è¿”å›å€¼ï¼š0 è¡¨ç¤ºé€šè¿‡ï¼›1 è¡¨ç¤ºæ–­è¨€å¤±è´¥ï¼›2 è¡¨ç¤ºç”¨æ³•é”™è¯¯ã€‚
  */
 int main(int argc, char **argv)
 {

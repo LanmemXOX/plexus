@@ -1,11 +1,11 @@
 /*
- * ��������: 2026-11-09
- * ����: ���Ķ� demo���ڵ����������ж������� topic ��У�� payload��
- * ��ʷ:
- *   2026-11-10 �� doc/coding-standards.md ͳһ���ͱ�ǩ����һ���ںͷ���ֵ��顣
- *   2026-11-26 �����жϸ�Ϊֱ��д�����˳��������׶���
- *   2026-12-03 ��Ϊ�������Ķඩ�ģ�ͬʱУ�� demo.basic �� demo.second��
- *   2026-12-28 ���°� doc/coding-standards.md �������� (void)����ʱע�Ͳ�ͳһ���롣
+ * 创建日期: 2026-11-09
+ * 功能: 订阅端 demo，在单个上下文中订阅两个 topic 并校验 payload。
+ * 历史:
+ *   2026-11-10 按 doc/coding-standards.md 统一类型标签、单一出口和返回值检查。
+ *   2026-11-26 布尔判断改为直接写法，退出条件更易读。
+ *   2026-12-03 改为单上下文多订阅，同时校验 demo.basic 和 demo.second。
+ *   2026-12-28 按新版 doc/coding-standards.md 清理多余 (void)、过时注释并统一编码。
  */
 
 #include <plexus/plexus.h>
@@ -28,7 +28,7 @@ struct demo_expect_s {
     bool valid;
 };
 
-/* �������� plx_poll ͬ�����������Ƕ����Ľ����̣߳�Ҳû�� plx_receive�� */
+/* 本函数由 plx_poll 同步触发，不是独立的接收线程，也没有 plx_receive。 */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
     struct demo_expect_s *expect = NULL;
@@ -47,7 +47,7 @@ static void demo_handle_message(plx_msg_t *message, void *user_data)
         goto out;
     }
 
-    /* У������ topic�����Ⱥ�ԭʼ�ֽڣ���ֹֻ��֤�����¼�����δ��֤���ݡ� */
+    /* 校验完整 topic、长度和原始字节，防止只验证“有事件”而未验证内容。 */
     topic_cmp = strcmp(message->topic, expect->topic);
     if (topic_cmp == 0) {
         topic_ok = true;
@@ -70,16 +70,16 @@ static void demo_handle_message(plx_msg_t *message, void *user_data)
     expect->done = true;
     printf("procRX: topic=%s, received=%zu bytes, valid=%s\n",
                  message->topic, message->len, expect->valid ? "yes" : "no");
-    /* ���ʧ�ܲ�Ӱ����ϢУ���� */
+    /* 输出失败不影响消息校验结果 */
 out:
     return;
 }
 
 /*
- * ���ܣ����Ķ� demo ��ڣ��ڵ����������ж������� topic ���ȴ�У�顣
- * ��Σ��ޡ�
- * ����ֵ��0 ��ʾ���� topic ���յ���У��ͨ����1 ��ʾ��ʱ�������У��ʧ�ܡ�
- * ��ע���ص��� plx_poll �ĵ����߳���ͬ��ִ�С�
+ * 功能：订阅端 demo 入口，在单个上下文中订阅两个 topic 并等待校验。
+ * 入参：无。
+ * 返回值：0 表示两个 topic 都收到并校验通过；1 表示超时、错误或校验失败。
+ * 备注：回调在 plx_poll 的调用线程内同步执行。
  */
 int main(void)
 {
@@ -107,15 +107,15 @@ int main(void)
     expects[1].payload_len = sizeof(second_payload);
     expects[1].valid = true;
 
-    /* �л����� run_demo.sh ���ڽ��̼����ȴ�ʱ�۲쵽�����Ѿ����� */
-    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* �л���ʧ�ܲ�Ӱ���հ��߼��� */
-    /* �л�������ʧ�ܲ������ʾ */
+    /* 行缓冲让 run_demo.sh 能在进程继续等待时观察到订阅已就绪。 */
+    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲失败不影响收包逻辑。 */
+    /* 行缓冲设置失败不阻断演示 */
 
-    /* RX ͬ��ֻ���� lib �����ģ������� daemon��Ҳ������ע�ᱨ�ġ� */
+    /* RX 同样只创建 lib 上下文，不启动 daemon，也不发送注册报文。 */
     plx = plx_open(NULL);
     if (plx == NULL) {
         fprintf(stderr, "procRX: plx_open failed\n");
-        /* �������ʧ�ܲ��ı��˳�״̬ */
+        /* 错误输出失败不改变退出状态 */
         result = 1;
         goto out;
     }
@@ -125,7 +125,7 @@ int main(void)
         if (init_status != PLX_OK) {
             fprintf(stderr, "procRX: plx_topic_init failed for %s: %d\n",
                           expects[index].topic, init_status);
-            /* �������ʧ�ܲ��ı��˳�״̬ */
+            /* 错误输出失败不改变退出状态 */
             result = 1;
             goto out;
         }
@@ -138,7 +138,7 @@ int main(void)
         if (subscriptions[index] < 0) {
             fprintf(stderr, "procRX: plx_subscribe failed for %s: %d\n",
                           expects[index].topic, subscriptions[index]);
-            /* �������ʧ�ܲ��ı��˳�״̬ */
+            /* 错误输出失败不改变退出状态 */
             result = 1;
             goto out;
         }
@@ -146,34 +146,34 @@ int main(void)
     }
     printf("procRX: subscribed to %s, %s\n",
                  DEMO_TOPIC_BASIC, DEMO_TOPIC_SECOND);
-    /* ���ʧ�ܲ�Ӱ�충��״̬ */
+    /* 输出失败不影响订阅状态 */
 
-    /* futex �ȴ��� lib ����ɣ��ص��ɵ�ǰ�߳��� plx_poll ��ִ�С� */
+    /* futex 等待在 lib 内完成；回调由当前线程在 plx_poll 中执行。 */
     while ((expects[0].done == false) || (expects[1].done == false)) {
         poll_status = plx_poll(plx, 3000);
         if (poll_status < 0) {
             fprintf(stderr, "procRX: plx_poll failed: %d\n", poll_status);
-            /* �������ʧ�ܲ��ı��˳�״̬ */
+            /* 错误输出失败不改变退出状态 */
             failed = true;
             break;
         }
         if (poll_status == 0) {
             fprintf(stderr, "procRX: receive timeout\n");
-            /* �������ʧ�ܲ��ı��˳�״̬ */
+            /* 错误输出失败不改变退出状态 */
             failed = true;
             break;
         }
     }
 
 out:
-    /* �������쳣�˳���ȡ�����ģ��ͷű��ض��İ󶨣�Ȼ���ͷ������ġ� */
+    /* 正常或异常退出都取消订阅，释放本地订阅绑定，然后释放上下文。 */
     if (plx != NULL) {
         for (index = 0u; index < ready; index++) {
             unsubscribe_status = plx_unsubscribe(plx, subscriptions[index]);
             if (unsubscribe_status != PLX_OK) {
                 fprintf(stderr, "procRX: plx_unsubscribe failed: %d\n",
                               unsubscribe_status);
-                /* �������ʧ�ܲ��ı��˳�״̬ */
+                /* 错误输出失败不改变退出状态 */
                 failed = true;
             }
         }

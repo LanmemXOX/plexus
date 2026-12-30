@@ -1,13 +1,13 @@
 /*
- * ÎÄ¼ş£ºregress_waiters.c
- * ´´½¨ÈÕÆÚ£º2026-12-22
- * ¹¦ÄÜ£ºµÈ´ıÎ»Í¼»Ø¹é£¨¶ÏÁ¬ÇåÎ»¡¢»ìºÏ´æ»î/ËÀÍö¡¢Á¬½Ó ID ¸´ÓÃ²»Â©»½ĞÑ¡¢²ĞÁô¹éÁã£©¡£
- * ËµÃ÷£º·¢²¼ÕßÁ¬½ÓÊ¼ÖÕ´æ»î£¬ÓÃÀ´Ö¤Ã÷²ĞÁô²»»áÒòÎª´æ»îÁ¬½Ó¶ø±»ÑÚ¸Ç¡£
- * ÓÃ·¨£ºregress_waiters <topic> <subscribers>
- * ÍË³öÂë£º0 Í¨¹ı£¬1 Ê§°Ü£¬2 ÓÃ·¨´íÎó¡£
- * ÀúÊ·:
- *   2026-12-22 ĞÂÔöµÈ´ıÎ»Í¼»Ø¹é²âÊÔ¡£
- *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»½á¹¹Ìå±êÇ©¡¢¾²Ì¬È«¾Ö s_ Ç°×º¡¢ÉùÃ÷Î»ÖÃÓë×¢ÊÍ¡£
+ * æ–‡ä»¶ï¼šregress_waiters.c
+ * åˆ›å»ºæ—¥æœŸï¼š2026-12-22
+ * åŠŸèƒ½ï¼šç­‰å¾…ä½å›¾å›å½’ï¼ˆæ–­è¿æ¸…ä½ã€æ··åˆå­˜æ´»/æ­»äº¡ã€è¿æ¥ ID å¤ç”¨ä¸æ¼å”¤é†’ã€æ®‹ç•™å½’é›¶ï¼‰ã€‚
+ * è¯´æ˜ï¼šå‘å¸ƒè€…è¿æ¥å§‹ç»ˆå­˜æ´»ï¼Œç”¨æ¥è¯æ˜æ®‹ç•™ä¸ä¼šå› ä¸ºå­˜æ´»è¿æ¥è€Œè¢«æ©ç›–ã€‚
+ * ç”¨æ³•ï¼šregress_waiters <topic> <subscribers>
+ * é€€å‡ºç ï¼š0 é€šè¿‡ï¼Œ1 å¤±è´¥ï¼Œ2 ç”¨æ³•é”™è¯¯ã€‚
+ * å†å²:
+ *   2026-12-22 æ–°å¢ç­‰å¾…ä½å›¾å›å½’æµ‹è¯•ã€‚
+ *   2026-12-28 æŒ‰æ–°ç‰ˆ doc/coding-standards.md ç»Ÿä¸€ç»“æ„ä½“æ ‡ç­¾ã€é™æ€å…¨å±€ s_ å‰ç¼€ã€å£°æ˜ä½ç½®ä¸æ³¨é‡Šã€‚
  */
 #define _GNU_SOURCE
 #include <plexus/plexus.h>
@@ -85,7 +85,7 @@ static void child_subscriber_main(const char *topic, int id, int timeout_ms)
     printf("READY id=%d\n", id);
     fflush(stdout);
     while (waited < timeout_ms && !st.got_final) {
-        (void)plx_poll(plx, 100); /* ×Ó½ø³Ì½öÓÃÓÚ±£³ÖµÈ´ıÎ»£¬µ¥ÂÖ³¬Ê±»ò»½ĞÑ¾ù¿É¼ÌĞøÑ­»·¡£ */
+        (void)plx_poll(plx, 100); /* å­è¿›ç¨‹ä»…ç”¨äºä¿æŒç­‰å¾…ä½ï¼Œå•è½®è¶…æ—¶æˆ–å”¤é†’å‡å¯ç»§ç»­å¾ªç¯ã€‚ */
         waited += 100;
     }
     printf("SUB id=%d final=%d integrity=%d\n", id, st.got_final,
@@ -120,7 +120,7 @@ static int wait_waiters(plx_ctx_t *plx, const char *topic, uint32_t expect,
         sleep_ms(20);
         waited += 20;
     }
-    (void)read_waiters(plx, topic, &waiters); /* ¾¡Á¦¶ÁÈ¡Õï¶ÏÖµ£¬ºóĞø¶ÏÑÔÓÉ wait_waiters ¸ºÔğ¡£ */
+    (void)read_waiters(plx, topic, &waiters); /* å°½åŠ›è¯»å–è¯Šæ–­å€¼ï¼Œåç»­æ–­è¨€ç”± wait_waiters è´Ÿè´£ã€‚ */
     fprintf(stderr, "waiters=%u expect=%u\n", waiters, expect);
     return 0;
 }
@@ -135,15 +135,15 @@ static int spawn_subscriber(const char *topic, int id, int timeout_ms)
     return (int)pid;
 }
 
-/* ---- ½×¶Î¶ş¸´Éó²¹³äÓÃÀı£ºË« topic Î»Í¼¡¢»Øµ÷ÖØÈë¡¢²¢·¢ poll ---- */
+/* ---- é˜¶æ®µäºŒå¤å®¡è¡¥å……ç”¨ä¾‹ï¼šåŒ topic ä½å›¾ã€å›è°ƒé‡å…¥ã€å¹¶å‘ poll ---- */
 
 static plx_ctx_t *s_reentry_ctx = NULL;
 static int s_reentry_rv = 99;
 
 static void on_msg_reentry(plx_msg_t *msg, void *user_data)
 {
-    (void)msg; /* »Øµ÷Ç©ÃûÒªÇó²ÎÊı£¬±¾ÓÃÀı½öÑéÖ¤ÖØÈëĞĞÎª¡£ */
-    (void)user_data; /* »Øµ÷Ç©ÃûÒªÇó²ÎÊı£¬±¾ÓÃÀı²»Ê¹ÓÃÓÃ»§Êı¾İ¡£ */
+    (void)msg; /* å›è°ƒç­¾åè¦æ±‚å‚æ•°ï¼Œæœ¬ç”¨ä¾‹ä»…éªŒè¯é‡å…¥è¡Œä¸ºã€‚ */
+    (void)user_data; /* å›è°ƒç­¾åè¦æ±‚å‚æ•°ï¼Œæœ¬ç”¨ä¾‹ä¸ä½¿ç”¨ç”¨æˆ·æ•°æ®ã€‚ */
     s_reentry_rv = plx_poll(s_reentry_ctx, 0);
 }
 
@@ -159,10 +159,10 @@ static void publish_final(plx_ctx_t *plx, const char *topic)
     for (i = 8u; i < sizeof(payload); i++) {
         payload[i] = (uint8_t)((tag + i) & 0xFFu);
     }
-    (void)plx_pub(plx, topic, payload, sizeof(payload)); /* ½ö×÷¾¡Á¦»½ĞÑ£¬³É¹¦Óë·ñÓÉÍâ²ãÂÖÑ¯ÅĞ¶¨¡£ */
+    (void)plx_pub(plx, topic, payload, sizeof(payload)); /* ä»…ä½œå°½åŠ›å”¤é†’ï¼ŒæˆåŠŸä¸å¦ç”±å¤–å±‚è½®è¯¢åˆ¤å®šã€‚ */
 }
 
-/* Ë« topic£ºÁ½¸öÈ¥ÖØ ring ±ØĞë¸÷×ÔÖÃÎ»£¬½ö·¢²¼·ÇÊ×¸ö topic Ò²ÒªÁ¢¼´»½ĞÑ£¬È«²¿¹éÁã¡£ */
+/* åŒ topicï¼šä¸¤ä¸ªå»é‡ ring å¿…é¡»å„è‡ªç½®ä½ï¼Œä»…å‘å¸ƒéé¦–ä¸ª topic ä¹Ÿè¦ç«‹å³å”¤é†’ï¼Œå…¨éƒ¨å½’é›¶ã€‚ */
 static int case_dual(const char *topic)
 {
     char second[PLX_MAX_TOPIC + 8u];
@@ -216,9 +216,9 @@ static int case_dual(const char *topic)
     if (plx_poll(plx, 5000) != 1 || !st.got_final) {
         sa.size = sizeof(sa);
         sb.size = sizeof(sb);
-        (void)plx_topic_stats(plx, topic, &sa); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-        (void)plx_topic_stats(plx, second, &sb); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯£¬²»¸²¸ÇÖ÷¶ÏÑÔ¡£ */
-        (void)waitpid(child, &st_child, WNOHANG); /* Ê§°ÜÕï¶Ï¾¡Á¦²É¼¯×Ó½ø³Ì×´Ì¬¡£ */
+        (void)plx_topic_stats(plx, topic, &sa); /* å¤±è´¥è¯Šæ–­å°½åŠ›é‡‡é›†ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+        (void)plx_topic_stats(plx, second, &sb); /* å¤±è´¥è¯Šæ–­å°½åŠ›é‡‡é›†ï¼Œä¸è¦†ç›–ä¸»æ–­è¨€ã€‚ */
+        (void)waitpid(child, &st_child, WNOHANG); /* å¤±è´¥è¯Šæ–­å°½åŠ›é‡‡é›†å­è¿›ç¨‹çŠ¶æ€ã€‚ */
         fprintf(stderr, "diag: final=%d waiters_a=%u waiters_b=%u child=%d "
                 "pub_a=%llu pub_b=%llu\n", st.got_final, sa.waiters, sb.waiters,
                 st_child, (unsigned long long)sa.publishes,
@@ -239,7 +239,7 @@ static int case_dual(const char *topic)
     return 0;
 }
 
-/* »Øµ÷ÄÚÖØÈë poll ±ØĞë±»¾Ü¾ø¡£ */
+/* å›è°ƒå†…é‡å…¥ poll å¿…é¡»è¢«æ‹’ç»ã€‚ */
 static int case_reentry(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -284,7 +284,7 @@ static void *poll_thread(void *arg)
     return NULL;
 }
 
-/* ²¢·¢ poll ±ØĞë±»¾Ü¾ø£¬ÇÒ²»ÄÜ³·ÏúÁíÒ»¸öµÈ´ıÕßµÄ»½ĞÑ¡£ */
+/* å¹¶å‘ poll å¿…é¡»è¢«æ‹’ç»ï¼Œä¸”ä¸èƒ½æ’¤é”€å¦ä¸€ä¸ªç­‰å¾…è€…çš„å”¤é†’ã€‚ */
 static int case_concurrent(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -309,11 +309,11 @@ static int case_concurrent(const char *topic)
     rv = plx_poll(plx, 0);
     if (rv != PLX_ERR_BUSY) {
         fprintf(stderr, "concurrent rv=%d\n", rv);
-        (void)pthread_join(thread, NULL); /* Ïß³ÌÊÕÎ²²»¸Ä±äÒÑ»ñµÃµÄ²âÊÔ½á¹û¡£ */
+        (void)pthread_join(thread, NULL); /* çº¿ç¨‹æ”¶å°¾ä¸æ”¹å˜å·²è·å¾—çš„æµ‹è¯•ç»“æœã€‚ */
         return fail("concurrent poll must be rejected");
     }
     publish_final(plx, topic);
-    (void)pthread_join(thread, NULL); /* Ïß³ÌÊÕÎ²²»¸Ä±äÒÑ»ñµÃµÄ²âÊÔ½á¹û¡£ */
+    (void)pthread_join(thread, NULL); /* çº¿ç¨‹æ”¶å°¾ä¸æ”¹å˜å·²è·å¾—çš„æµ‹è¯•ç»“æœã€‚ */
     if (ta.rv != 1 || !st.got_final) {
         fprintf(stderr, "thread rv=%d final=%d\n", ta.rv, st.got_final);
         return fail("blocked poll must still be woken by publish");
@@ -323,7 +323,7 @@ static int case_concurrent(const char *topic)
     return 0;
 }
 
-/* Í¬Ò»Á¬½ÓµÄÁ½¸öµÈ´ıÎ»¶¼ÒªÇåÀí£»ÎŞÆäËûÒıÓÃµÄÇøÓò±ØĞë¿ÉÖØĞÂÉêÇë¡£ */
+/* åŒä¸€è¿æ¥çš„ä¸¤ä¸ªç­‰å¾…ä½éƒ½è¦æ¸…ç†ï¼›æ— å…¶ä»–å¼•ç”¨çš„åŒºåŸŸå¿…é¡»å¯é‡æ–°ç”³è¯·ã€‚ */
 static int case_disconnect_dual(const char *topic)
 {
     char second[PLX_MAX_TOPIC + 1u];
@@ -429,8 +429,8 @@ static int case_main(const char *topic, int total)
         return fail("all subscribers must register as waiters");
     }
     for (index = 0; index < killed; index++) {
-        (void)kill((pid_t)pids[index], SIGKILL); /* ÇåÀí²âÊÔ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÅĞ¶¨¡£ */
-        (void)waitpid((pid_t)pids[index], &status, 0); /* »ØÊÕ²âÊÔ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÅĞ¶¨¡£ */
+        (void)kill((pid_t)pids[index], SIGKILL); /* æ¸…ç†æµ‹è¯•å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»åˆ¤å®šã€‚ */
+        (void)waitpid((pid_t)pids[index], &status, 0); /* å›æ”¶æµ‹è¯•å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»åˆ¤å®šã€‚ */
     }
     if (!wait_waiters(plx, topic, (uint32_t)(total - killed), 5000)) {
         return fail("killed subscribers must release their waiter bits");
@@ -474,10 +474,10 @@ static int case_main(const char *topic, int total)
 }
 
 /*
- * ¹¦ÄÜ£ºµÈ´ıÎ»Í¼»Ø¹é²âÊÔÈë¿Ú¡£
- * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı¡£
- * Èë²Î argv£ºÃüÁîĞĞ²ÎÊıÊı×é£¬°üº¬ topic Óë¶©ÔÄÕßÊıÁ¿¡£
- * ·µ»ØÖµ£º0 ±íÊ¾Í¨¹ı£»1 ±íÊ¾¶ÏÑÔÊ§°Ü£»2 ±íÊ¾ÓÃ·¨´íÎó¡£
+ * åŠŸèƒ½ï¼šç­‰å¾…ä½å›¾å›å½’æµ‹è¯•å…¥å£ã€‚
+ * å…¥å‚ argcï¼šå‘½ä»¤è¡Œå‚æ•°ä¸ªæ•°ã€‚
+ * å…¥å‚ argvï¼šå‘½ä»¤è¡Œå‚æ•°æ•°ç»„ï¼ŒåŒ…å« topic ä¸è®¢é˜…è€…æ•°é‡ã€‚
+ * è¿”å›å€¼ï¼š0 è¡¨ç¤ºé€šè¿‡ï¼›1 è¡¨ç¤ºæ–­è¨€å¤±è´¥ï¼›2 è¡¨ç¤ºç”¨æ³•é”™è¯¯ã€‚
  */
 int main(int argc, char **argv)
 {

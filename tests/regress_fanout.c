@@ -1,14 +1,14 @@
 /*
- * �ļ���regress_fanout.c
- * �������ڣ�2026-12-22
- * ���ܣ���ʵ�����ȳ����գ�N ���������Ľ�����ͬһ topic ��ͬ��������
- *       �����߷���������ź�ÿ�����̱���ʵ���յ���ͨ��������У�顣
- * �÷���regress_fanout sub <topic> <id> <expect_final> <timeout_ms>
+ * 文件：regress_fanout.c
+ * 创建日期：2026-12-22
+ * 功能：真实进程扇出验收：N 个独立订阅进程在同一 topic 上同步就绪，
+ *       发布者发布最终序号后，每个进程必须实际收到并通过完整性校验。
+ * 用法：regress_fanout sub <topic> <id> <expect_final> <timeout_ms>
  *       regress_fanout pub <topic> <rate> <duration_ms>
- * �˳��룺������ 0=�յ�����ֵ��������2=��ʱ��У��ʧ�ܣ�3=��ʼ��ʧ�ܡ�
- * ��ʷ:
- *   2026-12-22 ����������ȳ����ջع顣
- *   2026-12-28 ���°� doc/coding-standards.md ͳһ�ṹ���ǩ�������������˳�����뺯��ע�͡�
+ * 退出码：订阅者 0=收到最终值且完整，2=超时或校验失败，3=初始化失败。
+ * 历史:
+ *   2026-12-22 新增多进程扇出验收回归。
+ *   2026-12-28 按新版 doc/coding-standards.md 统一结构体标签、变量声明、退出码宏与函数注释。
  */
 #define _GNU_SOURCE
 #include <plexus/plexus.h>
@@ -233,10 +233,10 @@ static int run_pub(const char *topic, long rate, int duration_ms)
 }
 
 /*
- * ���ܣ�������ȳ����ջع���ڣ�����ɫ�������Ķ˻򷢲��ˡ�
- * ��� argc�������в���������
- * ��� argv�������в������飬argv[1] Ϊ sub �� pub��
- * ����ֵ��0 ��ʾͨ������ 0 ��ʾʧ�ܻ��������
+ * 功能：多进程扇出验收回归入口，按角色启动订阅端或发布端。
+ * 入参 argc：命令行参数个数。
+ * 入参 argv：命令行参数数组，argv[1] 为 sub 或 pub。
+ * 返回值：0 表示通过；非 0 表示失败或参数错误。
  */
 int main(int argc, char **argv)
 {

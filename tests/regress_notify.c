@@ -1,15 +1,15 @@
 /*
- * ÎÄ¼ş£ºregress_notify.c
- * ´´½¨ÈÕÆÚ£º2026-12-22
- * ¹¦ÄÜ£ºÍ¨ÖªÃæ»Ø¹é£¨Â©»½ĞÑ¡¢Í³¼Æ²»ĞéÔö¡¢ÎŞ¶©ÔÄÓïÒå¡¢ÒµÎñ´íÎóºóÈÔ¿ÉÓÃ£©¡£
- * ËµÃ÷£ºÒÀÀµ½ö²âÊÔ¹¹½¨ÆôÓÃµÄÍ£¶Ù¹³×Ó£»pre-wait ¹³×Ó°Ñ¶ÁÕßÍ£ÔÚ¡°ÒÑ¶ş´ÎÉ¨Ãè¡¢
- *       ÉĞÎ´½øÈë futex¡±£¬ÓÃÓÚÈ·¶¨ĞÔ¸´ÏÖ¡°Ö»×ö FUTEX_WAKE »á¶ª»½ĞÑ¡±µÄ¾ºÌ¬¡£
- * ÓÃ·¨£ºregress_notify <topic> <case> [daemon_path]
- *       singleton ÓÃÀı±ØĞë´«Èë²âÊÔ daemon Â·¾¶¡£
- * ÍË³öÂë£º0 Í¨¹ı£¬1 Ê§°Ü£¬2 ÓÃ·¨´íÎó¡£
- * ÀúÊ·:
- *   2026-12-22 ĞÂÔöÍ¨ÖªÃæ»Ø¹é²âÊÔ¡£
- *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»½á¹¹Ìå±êÇ©¡¢¾²Ì¬È«¾Ö s_ Ç°×ºÓë×¢ÊÍ¡£
+ * æ–‡ä»¶ï¼šregress_notify.c
+ * åˆ›å»ºæ—¥æœŸï¼š2026-12-22
+ * åŠŸèƒ½ï¼šé€šçŸ¥é¢å›å½’ï¼ˆæ¼å”¤é†’ã€ç»Ÿè®¡ä¸è™šå¢ã€æ— è®¢é˜…è¯­ä¹‰ã€ä¸šåŠ¡é”™è¯¯åä»å¯ç”¨ï¼‰ã€‚
+ * è¯´æ˜ï¼šä¾èµ–ä»…æµ‹è¯•æ„å»ºå¯ç”¨çš„åœé¡¿é’©å­ï¼›pre-wait é’©å­æŠŠè¯»è€…åœåœ¨â€œå·²äºŒæ¬¡æ‰«æã€
+ *       å°šæœªè¿›å…¥ futexâ€ï¼Œç”¨äºç¡®å®šæ€§å¤ç°â€œåªåš FUTEX_WAKE ä¼šä¸¢å”¤é†’â€çš„ç«æ€ã€‚
+ * ç”¨æ³•ï¼šregress_notify <topic> <case> [daemon_path]
+ *       singleton ç”¨ä¾‹å¿…é¡»ä¼ å…¥æµ‹è¯• daemon è·¯å¾„ã€‚
+ * é€€å‡ºç ï¼š0 é€šè¿‡ï¼Œ1 å¤±è´¥ï¼Œ2 ç”¨æ³•é”™è¯¯ã€‚
+ * å†å²:
+ *   2026-12-22 æ–°å¢é€šçŸ¥é¢å›å½’æµ‹è¯•ã€‚
+ *   2026-12-28 æŒ‰æ–°ç‰ˆ doc/coding-standards.md ç»Ÿä¸€ç»“æ„ä½“æ ‡ç­¾ã€é™æ€å…¨å±€ s_ å‰ç¼€ä¸æ³¨é‡Šã€‚
  */
 #define _GNU_SOURCE
 #include "internal.h"
@@ -78,7 +78,7 @@ static void test_hook(int stage, uint64_t position)
 {
     struct timespec ts;
 
-    (void)position; /* ¹³×ÓÇ©ÃûÒªÇó´«ÈëÎ»ÖÃ£¬±¾ÓÃÀı½ö°´½×¶ÎÍ£¶Ù¡£ */
+    (void)position; /* é’©å­ç­¾åè¦æ±‚ä¼ å…¥ä½ç½®ï¼Œæœ¬ç”¨ä¾‹ä»…æŒ‰é˜¶æ®µåœé¡¿ã€‚ */
     if (s_shared == NULL || !s_shared->armed || stage != s_shared->stage) {
         return;
     }
@@ -161,7 +161,7 @@ static int wait_flag(volatile int *flag, long timeout_ms)
     return 0;
 }
 
-/* ×Ó½ø³ÌĞ´Õß£ºÔÚ¡°ÒÑÇĞ»» active_idx¡¢ÉĞÎ´µİÔöÃÅÁå¡±´¦ÔİÍ££¬µÈ´ı±»É±ËÀ¡£ */
+/* å­è¿›ç¨‹å†™è€…ï¼šåœ¨â€œå·²åˆ‡æ¢ active_idxã€å°šæœªé€’å¢é—¨é“ƒâ€å¤„æš‚åœï¼Œç­‰å¾…è¢«æ€æ­»ã€‚ */
 static void child_writer(const char *topic)
 {
     plx_ctx_t *plx = plx_open(NULL);
@@ -176,14 +176,14 @@ static void child_writer(const char *topic)
 
 static void *reader_thread(void *arg)
 {
-    (void)arg; /* Ïß³ÌÈë¿ÚÇ©ÃûÒªÇó²ÎÊı£¬±¾Ïß³ÌÊ¹ÓÃ¾²Ì¬ÉÏÏÂÎÄ¡£ */
+    (void)arg; /* çº¿ç¨‹å…¥å£ç­¾åè¦æ±‚å‚æ•°ï¼Œæœ¬çº¿ç¨‹ä½¿ç”¨é™æ€ä¸Šä¸‹æ–‡ã€‚ */
     s_reader_rv = plx_poll(s_reader_ctx, -1);
     return NULL;
 }
 
 /*
- * ¶ÁÕßÍ£ÔÚ pre-wait£»Ğ´ÕßËÀÔÚ¡°ÒÑÌá½»¡¢Î´ÇÃÃÅÁå¡±£»daemon ´¦ÀíÍê¶ÏÁ¬ºó·ÅĞĞ¶ÁÕß£¬
- * ¼´Ê¹Ã»ÓĞÏÂÒ»´Î·¢²¼Ò²±ØĞëÊÕµ½£¬ÇÒ publishes Í³¼Æ²»µÃ±»¶µµ×»½ĞÑÎÛÈ¾¡£
+ * è¯»è€…åœåœ¨ pre-waitï¼›å†™è€…æ­»åœ¨â€œå·²æäº¤ã€æœªæ•²é—¨é“ƒâ€ï¼›daemon å¤„ç†å®Œæ–­è¿åæ”¾è¡Œè¯»è€…ï¼Œ
+ * å³ä½¿æ²¡æœ‰ä¸‹ä¸€æ¬¡å‘å¸ƒä¹Ÿå¿…é¡»æ”¶åˆ°ï¼Œä¸” publishes ç»Ÿè®¡ä¸å¾—è¢«å…œåº•å”¤é†’æ±¡æŸ“ã€‚
  */
 static int case_missed_wake(const char *topic)
 {
@@ -216,7 +216,7 @@ static int case_missed_wake(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("reader did not reach pre-wait pause");
     }
-    /* Ğ´Õß·¢²¼²¢ÔÚÍÆ½øºóÔİÍ££»´ËÊ±¶ÁÕßÒÑÉ¨Ãè¹ıÇÒÉĞÎ´ÈëË¯¡£ */
+    /* å†™è€…å‘å¸ƒå¹¶åœ¨æ¨è¿›åæš‚åœï¼›æ­¤æ—¶è¯»è€…å·²æ‰«æè¿‡ä¸”å°šæœªå…¥ç¡ã€‚ */
     s_shared->armed_once = 0;
     s_shared->paused = 0;
     s_shared->stage = PLX_TEST_STAGE_COMMITTED;
@@ -227,12 +227,12 @@ static int case_missed_wake(const char *topic)
     if (!wait_flag(&s_shared->paused, 5000)) {
         return fail("writer did not reach committed pause");
     }
-    (void)kill(child, SIGKILL); /* ÇåÀí×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÓÃÀıÅĞ¶¨¡£ */
-    (void)waitpid(child, &status, 0); /* »ØÊÕ×Ó½ø³Ì£¬²»¸²¸ÇÖ÷ÓÃÀıÅĞ¶¨¡£ */
-    /* ¸ø daemon ×ã¹»Ê±¼ä´¦Àí¶ÏÁ¬²¢Íê³É¶µµ×»½ĞÑ¡£ */
+    (void)kill(child, SIGKILL); /* æ¸…ç†å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»ç”¨ä¾‹åˆ¤å®šã€‚ */
+    (void)waitpid(child, &status, 0); /* å›æ”¶å­è¿›ç¨‹ï¼Œä¸è¦†ç›–ä¸»ç”¨ä¾‹åˆ¤å®šã€‚ */
+    /* ç»™ daemon è¶³å¤Ÿæ—¶é—´å¤„ç†æ–­è¿å¹¶å®Œæˆå…œåº•å”¤é†’ã€‚ */
     sleep_ms(800);
     __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
-    (void)pthread_join(thread, NULL); /* Ïß³ÌÊÕÎ²²»¸Ä±äÒÑ»ñµÃµÄ²âÊÔ½á¹û¡£ */
+    (void)pthread_join(thread, NULL); /* çº¿ç¨‹æ”¶å°¾ä¸æ”¹å˜å·²è·å¾—çš„æµ‹è¯•ç»“æœã€‚ */
     if (s_reader_rv != 1 || !rx.got || !rx.integrity_ok) {
         fprintf(stderr, "rv=%d got=%d integrity=%d\n", s_reader_rv, rx.got,
                 rx.integrity_ok);
@@ -254,7 +254,7 @@ static int case_missed_wake(const char *topic)
     return rc;
 }
 
-/* ÎŞ¶©ÔÄÊ± poll µÄ´íÎóÓïÒå£¬ÒÔ¼°¶©ÔÄÎ´³õÊ¼»¯ topic µÄ´íÎóÓïÒå¡£ */
+/* æ— è®¢é˜…æ—¶ poll çš„é”™è¯¯è¯­ä¹‰ï¼Œä»¥åŠè®¢é˜…æœªåˆå§‹åŒ– topic çš„é”™è¯¯è¯­ä¹‰ã€‚ */
 static int case_no_topic(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -285,7 +285,7 @@ static int case_no_topic(const char *topic)
     return 0;
 }
 
-/* ÒµÎñ´íÎóĞëÓÉ daemon ·µ»Ø£»Ê¹ÓÃÁ½¸ö¿Í»§¶Ë£¬±ÜÃâÃüÖĞ±¾µØ topic »º´æ¡£ */
+/* ä¸šåŠ¡é”™è¯¯é¡»ç”± daemon è¿”å›ï¼›ä½¿ç”¨ä¸¤ä¸ªå®¢æˆ·ç«¯ï¼Œé¿å…å‘½ä¸­æœ¬åœ° topic ç¼“å­˜ã€‚ */
 static int case_business_error(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -360,7 +360,7 @@ static int case_business_error(const char *topic)
     return rc;
 }
 
-/* Ö±½Ó·¢¿ØÖÆÖ¡£¬È·±£Í¬Ò»Á¬½ÓµÄÖØ¸´ÇëÇó²»»á±»¿âµÄ±¾µØ»º´æÎüÊÕ¡£ */
+/* ç›´æ¥å‘æ§åˆ¶å¸§ï¼Œç¡®ä¿åŒä¸€è¿æ¥çš„é‡å¤è¯·æ±‚ä¸ä¼šè¢«åº“çš„æœ¬åœ°ç¼“å­˜å¸æ”¶ã€‚ */
 static int open_control_socket(void)
 {
     struct sockaddr_un address;
@@ -381,7 +381,7 @@ static int open_control_socket(void)
     }
     rv = connect(fd, (struct sockaddr *)&address, sizeof(address));
     if (rv != 0) {
-        (void)close(fd); /* ±£ÁôÁ¬½ÓÊ§°Ü¡£ */
+        (void)close(fd); /* ä¿ç•™è¿æ¥å¤±è´¥ã€‚ */
         fd = -1;
     }
 out:
@@ -415,7 +415,7 @@ out:
     return received;
 }
 
-/* ÔÚĞ­Òé²ã²âÊÔÖØ¸´µÇ¼Ç¡¢Á¬½ÓÏŞ¶îºÍ»ØÊÕ£¬±ÜÃâ±¾µØ»º´æÕÚ×¡ÒıÓÃ¼ÆÊı´íÎó¡£ */
+/* åœ¨åè®®å±‚æµ‹è¯•é‡å¤ç™»è®°ã€è¿æ¥é™é¢å’Œå›æ”¶ï¼Œé¿å…æœ¬åœ°ç¼“å­˜é®ä½å¼•ç”¨è®¡æ•°é”™è¯¯ã€‚ */
 static int case_topic_registration(const char *topic)
 {
     enum { SESSION_TOPICS = 1024, RETRY_LIMIT = 100 };
@@ -468,7 +468,7 @@ static int case_topic_registration(const char *topic)
     if (!received || response.status != PLX_ERR_LIMIT) {
         goto out;
     }
-    (void)close(owner); /* µÈ´ı daemon ´®ĞĞ´¦Àí¶ÏÁ¬£¬¼ûÏÂ·½ÇëÇóÖØÊÔ¡£ */
+    (void)close(owner); /* ç­‰å¾… daemon ä¸²è¡Œå¤„ç†æ–­è¿ï¼Œè§ä¸‹æ–¹è¯·æ±‚é‡è¯•ã€‚ */
     owner = -1;
     for (index = 0u; index < RETRY_LIMIT; index++) {
         received = request_control_topic(observer, topic, bytes + 1u, &response);
@@ -485,10 +485,10 @@ static int case_topic_registration(const char *topic)
 
 out:
     if (owner >= 0) {
-        (void)close(owner); /* ÇåÀí²»¸²¸Ç¶ÏÑÔ½á¹û¡£ */
+        (void)close(owner); /* æ¸…ç†ä¸è¦†ç›–æ–­è¨€ç»“æœã€‚ */
     }
     if (observer >= 0) {
-        (void)close(observer); /* ÇåÀí²»¸²¸Ç¶ÏÑÔ½á¹û¡£ */
+        (void)close(observer); /* æ¸…ç†ä¸è¦†ç›–æ–­è¨€ç»“æœã€‚ */
     }
     if (result != 0) {
         (void)fail("topic registration contract");
@@ -496,7 +496,7 @@ out:
     return result;
 }
 
-/* ³¬Ê±»½ĞÑ£º300 ms ³¬Ê±·µ»Ø 0 ÇÒÈ·ÊµµÈ´ı£»·¢²¼ºóÁ¢¼´±»»½ĞÑ£»µÈ´ıÎ»¹éÁã¡£ */
+/* è¶…æ—¶å”¤é†’ï¼š300 ms è¶…æ—¶è¿”å› 0 ä¸”ç¡®å®ç­‰å¾…ï¼›å‘å¸ƒåç«‹å³è¢«å”¤é†’ï¼›ç­‰å¾…ä½å½’é›¶ã€‚ */
 static int case_timeout(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -551,7 +551,7 @@ static int case_timeout(const char *topic)
     return 0;
 }
 
-/* ½»¸¶ºó±ØĞëÁ¢¼´·µ»Ø£ºplx_poll(-1) ÔÚÒÑ½»¸¶Ò»Ìõºó²»µÃ¼ÌĞø×èÈû¡£ */
+/* äº¤ä»˜åå¿…é¡»ç«‹å³è¿”å›ï¼šplx_poll(-1) åœ¨å·²äº¤ä»˜ä¸€æ¡åä¸å¾—ç»§ç»­é˜»å¡ã€‚ */
 static int case_poll_return(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -586,7 +586,7 @@ static int case_poll_return(const char *topic)
     return 0;
 }
 
-/* Í¬ topic ¶à¶©ÔÄµÄ cursor ¶ÀÁ¢£»ÍË¶©Ö»ÊÍ·ÅÖ¸¶¨½Úµã¡£ */
+/* åŒ topic å¤šè®¢é˜…çš„ cursor ç‹¬ç«‹ï¼›é€€è®¢åªé‡Šæ”¾æŒ‡å®šèŠ‚ç‚¹ã€‚ */
 static int case_subscription_siblings(const char *topic)
 {
     plx_ctx_t *ctx = NULL;
@@ -638,11 +638,11 @@ static int case_subscription_siblings(const char *topic)
     result = 0;
 
 out:
-    plx_close(ctx); /* ³É¹¦Â·¾¶±£ÁôÁ½¸ö¶©ÔÄ£¬¸²¸Ç close ÅúÁ¿ÊÍ·Å¡£ */
+    plx_close(ctx); /* æˆåŠŸè·¯å¾„ä¿ç•™ä¸¤ä¸ªè®¢é˜…ï¼Œè¦†ç›– close æ‰¹é‡é‡Šæ”¾ã€‚ */
     return result;
 }
 
-/* Âı¶Á¿ç¹ı¶à´Î²ÛÂÖ»»£¬ÍË¶©ÖØ¶©Ê±²»¶ÁÀúÊ·¡£ */
+/* æ…¢è¯»è·¨è¿‡å¤šæ¬¡æ§½è½®æ¢ï¼Œé€€è®¢é‡è®¢æ—¶ä¸è¯»å†å²ã€‚ */
 static int case_slow_resubscribe(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -703,7 +703,7 @@ static int case_slow_resubscribe(const char *topic)
     return 0;
 }
 
-/* ÖØ¸´Æô¶¯±ØĞë¾Ü¾ø£¬²¢±£Áôµ±Ç° daemon µÄ×ÊÔ´¡£ */
+/* é‡å¤å¯åŠ¨å¿…é¡»æ‹’ç»ï¼Œå¹¶ä¿ç•™å½“å‰ daemon çš„èµ„æºã€‚ */
 static int case_singleton(const char *topic, const char *daemon_path)
 {
     char lock_path[128];
@@ -734,7 +734,7 @@ static int case_singleton(const char *topic, const char *daemon_path)
         before.st_ino != after.st_ino) {
         return fail("second daemon removed or replaced the running lock");
     }
-    /* ĞÂ¿Í»§¶ËÈÔÓ¦ÄÜÁ¬½Ó¡¢Ó³Éä arena£¬²¢Ê¹ÓÃĞÂ topic¡£ */
+    /* æ–°å®¢æˆ·ç«¯ä»åº”èƒ½è¿æ¥ã€æ˜ å°„ arenaï¼Œå¹¶ä½¿ç”¨æ–° topicã€‚ */
     if (case_poll_return(topic) != 0) {
         return fail("first daemon must remain available after duplicate startup");
     }
@@ -779,7 +779,7 @@ static void *direct_writer(void *arg)
     return NULL;
 }
 
-/* µÚÒ»´Î·¢²¼ÒÑ¾­µİÔöÃÅÁå£»¶ÁÕßÔÚÁ½´Î·¢²¼Ö®¼äµÇ¼Ç£¬²¢±£³ÖÔÚ futex Èë¿Ú¡£ */
+/* ç¬¬ä¸€æ¬¡å‘å¸ƒå·²ç»é€’å¢é—¨é“ƒï¼›è¯»è€…åœ¨ä¸¤æ¬¡å‘å¸ƒä¹‹é—´ç™»è®°ï¼Œå¹¶ä¿æŒåœ¨ futex å…¥å£ã€‚ */
 static int case_direct_waiter(const char *topic)
 {
     shared_t *reader_gate = NULL;
@@ -806,7 +806,7 @@ static int case_direct_waiter(const char *topic)
     reader = fork();
     if (reader == 0) {
         s_shared = reader_gate;
-        /* ÔÚµÚÒ»¸öÑù±¾³ÉÎª active ºó²Å¶©ÔÄ£¬±ÜÃâÊÕµ½µÚÒ»¸öÑù±¾¡£ */
+        /* åœ¨ç¬¬ä¸€ä¸ªæ ·æœ¬æˆä¸º active åæ‰è®¢é˜…ï¼Œé¿å…æ”¶åˆ°ç¬¬ä¸€ä¸ªæ ·æœ¬ã€‚ */
         if (!wait_flag(&s_shared->initialized, 5000)) {
             _exit(3);
         }
@@ -884,10 +884,10 @@ out:
 }
 
 /*
- * ¹¦ÄÜ£ºÍ¨ÖªÃæ»Ø¹é²âÊÔÈë¿Ú¡£
- * Èë²Î argc£ºÃüÁîĞĞ²ÎÊı¸öÊı¡£
- * Èë²Î argv£ºÃüÁîĞĞ²ÎÊıÊı×é£¬°üº¬ topic ÓëÓÃÀıÃû¡£
- * ·µ»ØÖµ£º0 ±íÊ¾Í¨¹ı£»1 ±íÊ¾¶ÏÑÔÊ§°Ü£»2 ±íÊ¾ÓÃ·¨´íÎó¡£
+ * åŠŸèƒ½ï¼šé€šçŸ¥é¢å›å½’æµ‹è¯•å…¥å£ã€‚
+ * å…¥å‚ argcï¼šå‘½ä»¤è¡Œå‚æ•°ä¸ªæ•°ã€‚
+ * å…¥å‚ argvï¼šå‘½ä»¤è¡Œå‚æ•°æ•°ç»„ï¼ŒåŒ…å« topic ä¸ç”¨ä¾‹åã€‚
+ * è¿”å›å€¼ï¼š0 è¡¨ç¤ºé€šè¿‡ï¼›1 è¡¨ç¤ºæ–­è¨€å¤±è´¥ï¼›2 è¡¨ç¤ºç”¨æ³•é”™è¯¯ã€‚
  */
 int main(int argc, char **argv)
 {

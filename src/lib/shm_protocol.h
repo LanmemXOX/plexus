@@ -1,18 +1,18 @@
 /*
- * ÎÄ¼ş£ºshm_protocol.h
- * ´´½¨ÈÕÆÚ£º2026-11-13
- * ¹¦ÄÜ£ºplexusd È«¾Ö¹²ÏíÄÚ´æ²¼¾ÖÓë topic ³õÊ¼»¯¿ØÖÆĞ­Òé¡£
- * ÀúÊ·£º
- *   2026-11-16 ¸ÄÎªÖ»ÊÜ arena ´óĞ¡Ô¼Êø£¬²»ÔÙÏŞÖÆÈ«¾Ö topic ÊıÁ¿¡£
- *   2026-11-24 v3 ²ğ·ÖÈÈµã cache line£¬°´µÈ´ı×´Ì¬»½ĞÑ²¢Ö»±£´æ payload¡£
- *   2026-12-03 v4 ¿ØÖÆÃæ¸ÄÎª½ø³Ì¼¶³¤Á¬½Ó£¬ÒıÈë topic ÒıÓÃ¼ÆÊı¡£
- *   2026-12-03 v5 Ôö¼Ó topic ¼¶ doorbell£¬ÏûÏ¢²ÛÔö¼ÓĞ´ÈëÖĞ±ê¼Ç¡£
- *   2026-12-03 v6 Ôö¼Ó topic Í¨ÖªÍ³¼Æ£¬daemon ×ÔÊÊÓ¦Í¨Öª´°¿Ú¡£
- *   2026-12-09 v7~v9 Ôö¼Ó´ú¼ÊÓë·ÖÆ¬Ëø¡£
- *   2026-12-22 v10~v12 no-slot ¼Ü¹¹¡¢Á¬½ÓÎ»Í¼¡¢¶ÀÁ¢ doorbell futex µÈ´ı×Ö¡£
- *   2026-12-25 v13 4 ²Û SeqLock ³Ø + ctrl µ¥Ô­×Ó×Ö + ÑÏ¸ñ cache line ¸ôÀë +
- *               Ä¬ÈÏ direct ÃÅÁåÖ±»½£¨±£Áô daemon ºÏ²¢Í¨ÖªÄ£Ê½¿ÉÑ¡£©¡£
- *   2026-12-28 v14 ½ö±£Áô·¢²¼ÕßÖ±»½£¬ÒÆ³ıºÏ²¢Í¨Öª×Ö¶Î¡£
+ * æ–‡ä»¶ï¼šshm_protocol.h
+ * åˆ›å»ºæ—¥æœŸï¼š2026-11-13
+ * åŠŸèƒ½ï¼šplexusd å…¨å±€å…±äº«å†…å­˜å¸ƒå±€ä¸ topic åˆå§‹åŒ–æ§åˆ¶åè®®ã€‚
+ * å†å²ï¼š
+ *   2026-11-16 æ”¹ä¸ºåªå— arena å¤§å°çº¦æŸï¼Œä¸å†é™åˆ¶å…¨å±€ topic æ•°é‡ã€‚
+ *   2026-11-24 v3 æ‹†åˆ†çƒ­ç‚¹ cache lineï¼ŒæŒ‰ç­‰å¾…çŠ¶æ€å”¤é†’å¹¶åªä¿å­˜ payloadã€‚
+ *   2026-12-03 v4 æ§åˆ¶é¢æ”¹ä¸ºè¿›ç¨‹çº§é•¿è¿æ¥ï¼Œå¼•å…¥ topic å¼•ç”¨è®¡æ•°ã€‚
+ *   2026-12-03 v5 å¢åŠ  topic çº§ doorbellï¼Œæ¶ˆæ¯æ§½å¢åŠ å†™å…¥ä¸­æ ‡è®°ã€‚
+ *   2026-12-03 v6 å¢åŠ  topic é€šçŸ¥ç»Ÿè®¡ï¼Œdaemon è‡ªé€‚åº”é€šçŸ¥çª—å£ã€‚
+ *   2026-12-09 v7~v9 å¢åŠ ä»£é™…ä¸åˆ†ç‰‡é”ã€‚
+ *   2026-12-22 v10~v12 no-slot æ¶æ„ã€è¿æ¥ä½å›¾ã€ç‹¬ç«‹ doorbell futex ç­‰å¾…å­—ã€‚
+ *   2026-12-25 v13 4 æ§½ SeqLock æ±  + ctrl å•åŸå­å­— + ä¸¥æ ¼ cache line éš”ç¦» +
+ *               é»˜è®¤ direct é—¨é“ƒç›´å”¤ï¼ˆä¿ç•™ daemon åˆå¹¶é€šçŸ¥æ¨¡å¼å¯é€‰ï¼‰ã€‚
+ *   2026-12-28 v14 ä»…ä¿ç•™å‘å¸ƒè€…ç›´å”¤ï¼Œç§»é™¤åˆå¹¶é€šçŸ¥å­—æ®µã€‚
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -30,18 +30,18 @@
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
 
-/* Á¬½ÓÉÏÏŞÓëµÈ´ıÎ»Í¼£ºÃ¿¸ö¿ØÖÆÁ¬½ÓÒ»¸ö bit£¬¸²¸Ç daemon µÄ 256 ¸öÁ¬½Ó²Û¡£ */
+/* è¿æ¥ä¸Šé™ä¸ç­‰å¾…ä½å›¾ï¼šæ¯ä¸ªæ§åˆ¶è¿æ¥ä¸€ä¸ª bitï¼Œè¦†ç›– daemon çš„ 256 ä¸ªè¿æ¥æ§½ã€‚ */
 #define PLX_SHM_MAX_CONNECTIONS 256u
 #define PLX_SHM_WAITER_WORDS (PLX_SHM_MAX_CONNECTIONS / 64u)
 
 /*
- * ctrl 64-bit Î»Óò£º
- *   bit 0..1    active_idx      µ±Ç°×îĞÂÒÑÌá½»¡¢ÊÜ±£»¤½ûÖ¹¸²¸ÇµÄ²Û (0..3)
- *   bit 2..10   slot_owner[0]   0=¿ÕÏĞ£¬1..256=connection_id+1 (¶ÀÕ¼Ğ´ÈëÖĞ)
+ * ctrl 64-bit ä½åŸŸï¼š
+ *   bit 0..1    active_idx      å½“å‰æœ€æ–°å·²æäº¤ã€å—ä¿æŠ¤ç¦æ­¢è¦†ç›–çš„æ§½ (0..3)
+ *   bit 2..10   slot_owner[0]   0=ç©ºé—²ï¼Œ1..256=connection_id+1 (ç‹¬å å†™å…¥ä¸­)
  *   bit 11..19  slot_owner[1]
  *   bit 20..28  slot_owner[2]
  *   bit 29..37  slot_owner[3]
- *   bit 38..63  ctrl_gen        26 Î»µ¥µ÷µİÔö´úÊı£¬ÓÃÓÚ·À CAS ABA
+ *   bit 38..63  ctrl_gen        26 ä½å•è°ƒé€’å¢ä»£æ•°ï¼Œç”¨äºé˜² CAS ABA
  */
 #define PLX_TB_ACTIVE_MASK UINT64_C(0x3)
 #define PLX_TB_OWNER_SHIFT(i) (2u + (unsigned int)(i) * 9u)
@@ -70,7 +70,7 @@ enum {
     PLX_SHM_RING_READY = 1
 };
 
-/* È«¾Ö arena ±£ÁôµÚÒ»Ò³×÷ÎªÍ·£¬topic ÇøÓò´ÓºóĞøÒ³±ß½ç¿ªÊ¼¡£ */
+/* å…¨å±€ arena ä¿ç•™ç¬¬ä¸€é¡µä½œä¸ºå¤´ï¼Œtopic åŒºåŸŸä»åç»­é¡µè¾¹ç•Œå¼€å§‹ã€‚ */
 typedef struct plxd_arena_header_s {
     uint32_t magic;
     uint32_t version;
@@ -102,19 +102,19 @@ typedef struct plxd_init_response_s {
     uint64_t connection_id;
 } plxd_init_response_t;
 
-/* Ã¿¸ö²ÛÑÏ¸ñ 64B ¶ÔÆë£¬Í· 64B + payload 4096B = 4160B (65 * 64B)£¬Ïû³ı¿ç²Û¼Ù¹²Ïí¡£ */
+/* æ¯ä¸ªæ§½ä¸¥æ ¼ 64B å¯¹é½ï¼Œå¤´ 64B + payload 4096B = 4160B (65 * 64B)ï¼Œæ¶ˆé™¤è·¨æ§½å‡å…±äº«ã€‚ */
 typedef struct plx_shm_slot_s {
-    _Alignas(64) _Atomic uint64_t seq;     /* bit0=1 Ğ´ÈëÖĞ(ÆæÊı)£¬bit0=0 ¿É¶Á(Å¼Êı) */
-    _Atomic uint64_t version;              /* ±¾²ÛĞ´ÈëµÄ pub_seq */
+    _Alignas(64) _Atomic uint64_t seq;     /* bit0=1 å†™å…¥ä¸­(å¥‡æ•°)ï¼Œbit0=0 å¯è¯»(å¶æ•°) */
+    _Atomic uint64_t version;              /* æœ¬æ§½å†™å…¥çš„ pub_seq */
     _Atomic uint32_t payload_len;
     uint32_t reserved;
     uint8_t pad[40];
     _Atomic uint64_t payload[PLX_SHM_PAYLOAD_WORDS];
 } plx_shm_slot_t;
 
-/* ÑÏ¸ñ°´ cache line ¸ôÀëÃ¿Ò»ÀàÈÈµã£¬±ÜÃâ¶ÁĞ´/Í¨Öª/Í³¼ÆÖ®¼äµÄ¼Ù¹²Ïí¡£ */
+/* ä¸¥æ ¼æŒ‰ cache line éš”ç¦»æ¯ä¸€ç±»çƒ­ç‚¹ï¼Œé¿å…è¯»å†™/é€šçŸ¥/ç»Ÿè®¡ä¹‹é—´çš„å‡å…±äº«ã€‚ */
 typedef struct plx_shm_ring_s {
-    /* Ö»¶ÁÔªÊı¾İÇø£¨³õÊ¼»¯Íê³Éºó³ı state/generation Íâ²»±ä£©¡£ */
+    /* åªè¯»å…ƒæ•°æ®åŒºï¼ˆåˆå§‹åŒ–å®Œæˆåé™¤ state/generation å¤–ä¸å˜ï¼‰ã€‚ */
     uint32_t magic;
     uint32_t version;
     uint32_t header_size;
@@ -128,24 +128,24 @@ typedef struct plx_shm_ring_s {
     char topic[PLX_MAX_TOPIC + 1u];
     uint8_t reserved_meta[7];
 
-    /* µ¥Ô­×Ó¿ØÖÆ×Ö£ºactive_idx + 4 ¸ö owner + gen¡£ */
+    /* å•åŸå­æ§åˆ¶å­—ï¼šactive_idx + 4 ä¸ª owner + genã€‚ */
     _Alignas(64) _Atomic uint64_t ctrl;
     uint8_t reserved_ctrl[56];
 
-    /* È«¾Öµ¥µ÷·¢²¼°æ±¾ºÅ£¨¶ÁÕßÓÎ±êÓë·ÀÂıĞ´Õß»ØĞ´£©¡£ */
+    /* å…¨å±€å•è°ƒå‘å¸ƒç‰ˆæœ¬å·ï¼ˆè¯»è€…æ¸¸æ ‡ä¸é˜²æ…¢å†™è€…å›å†™ï¼‰ã€‚ */
     _Alignas(64) _Atomic uint64_t pub_seq;
     uint8_t reserved_seq[56];
 
-    /* Í¨ÖªÃÅÁåĞĞ£ºÓë ctrl / pub_seq / stats ³¹µ×¸ôÀë¡£ */
+    /* é€šçŸ¥é—¨é“ƒè¡Œï¼šä¸ ctrl / pub_seq / stats å½»åº•éš”ç¦»ã€‚ */
     _Alignas(64) _Atomic uint32_t doorbell;
     uint8_t reserved_bell[60];
 
-    /* Í³¼ÆĞĞ£º¹Û²â¼ÆÊı²»ÎÛÈ¾ÃÅÁåĞĞ¡£ */
+    /* ç»Ÿè®¡è¡Œï¼šè§‚æµ‹è®¡æ•°ä¸æ±¡æŸ“é—¨é“ƒè¡Œã€‚ */
     _Alignas(64) _Atomic uint64_t publish_count;
     _Atomic uint64_t wake_calls;
     uint8_t reserved_stats[48];
 
-    /* µÈ´ıÕßÁ¬½ÓÎ»Í¼£¨256 bit£©¡£ */
+    /* ç­‰å¾…è€…è¿æ¥ä½å›¾ï¼ˆ256 bitï¼‰ã€‚ */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
     uint8_t reserved_wait[32];
 } plx_shm_ring_t;
@@ -153,7 +153,7 @@ typedef struct plx_shm_ring_s {
 #define PLX_SHM_MIN_REGION_SIZE \
     (sizeof(plx_shm_ring_t) + (size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))
 
-/* µ÷ÓÃ·½ÏÈÒÔ seq_cst µİÔöÃÅÁå£¬ÔÙ¼ì²éÊÇ·ñ´æÔÚÒÑµÇ¼ÇµÄµÈ´ıÕß¡£ */
+/* è°ƒç”¨æ–¹å…ˆä»¥ seq_cst é€’å¢é—¨é“ƒï¼Œå†æ£€æŸ¥æ˜¯å¦å­˜åœ¨å·²ç™»è®°çš„ç­‰å¾…è€…ã€‚ */
 static inline bool plx_shm_has_waiters(const plx_shm_ring_t *ring)
 {
     size_t index = 0u;

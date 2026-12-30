@@ -1,19 +1,19 @@
 /*
- * ´´½¨ÈÕÆÚ: 2026-11-09
- * ¹¦ÄÜ: plexusd È«¾Ö¹²Ïí arena Óë¹Ì¶¨ topic ÇøÓò¹ÜÀíÆ÷¡£
- * ÀúÊ·:
- *   2026-11-10 °´ doc/coding-standards.md Í³Ò»µ¥Ò»³ö¿ÚºÍ·µ»ØÖµ¼ì²é¡£
- *   2026-11-13 ÊµÏÖ°´Ò³·ÖÅä¡¢topic_init ¿ØÖÆĞ­ÒéºÍ ring ³õÊ¼»¯¡£
- *   2026-11-16 ÒÆ³ıÈ«¾Ö topic ÊıÁ¿ÉÏÏŞ£¬¸ÄÎª¶¯Ì¬¼ÇÂ¼Óë¹şÏ£Ë÷Òı¡£
- *   2026-11-26 ¸´ÓÃ¿âÄÚ topic ¹şÏ££¬Í³Ò»ĞÅºÅºÍ×ÊÔ´Ãû¸¨Öúº¯Êı²¢¹æ·¶·µ»ØÖµÅĞ¶Ï¡£
- *   2026-12-03 v4 ¿ØÖÆÃæ¸ÄÎª¶à³Ö¾ÃÁ¬½Ó£¬ÒıÈë topic ÒıÓÃ¼ÆÊıºÍÂß¼­Ïú»Ù¡£
- *   2026-12-03 v0.1.4 Ôö¼Ó¿ÕÏĞÇøÓòÁ´±í£¬Âß¼­Ïú»ÙºóÎïÀí¸´ÓÃ topic ÇøÓò¡£
- *   2026-12-09 ÒÆ³ıËÀ¶©ÔÄÕß /proc Ó²É¨Ãè»ØÊÕ£¬±£ÁôÏÔÊ½ÊÍ·ÅÂ·¾¶¡£
- *   2026-12-22 Ğ­Òé v10£º¹²Ïí¶©ÔÄ²Û±íÒÆ³ı£¬¸ÄÎª°´´æ»îÁ¬½ÓÊıÊÕÁ²²ĞÁôµÈ´ıÕß¼ÆÊı¡£
- *   2026-12-22 Ğ­Òé v10~v12£ºno-slot ¼Ü¹¹¡¢Á¬½ÓÎ»Í¼¡¢¶ÀÁ¢ doorbell µÈ´ı×Ö¡£
- *   2026-12-25 Ğ­Òé v13£º¹Ì¶¨ 4 ²Û SeqLock ³Ø£¬Ä¬ÈÏ direct Ö±»½£¬±£Áô daemon ¿ÉÑ¡Ä£Ê½¡£
- *   2026-12-28 °´ĞÂ°æ doc/coding-standards.md Í³Ò»µ¥Ò»³ö¿Ú¡¢ÊÍ·ÅÖÃ¿Õ¡¢±äÁ¿ÉùÃ÷Óë·µ»ØÖµ¼ì²é¡£
- *   2026-12-28 Ğ­Òé v14£ºÉ¾³ıºÏ²¢Í¨Öª£¬±£Áô¶ÏÁ¬¶µµ×»½ĞÑ¡£
+ * åˆ›å»ºæ—¥æœŸ: 2026-11-09
+ * åŠŸèƒ½: plexusd å…¨å±€å…±äº« arena ä¸å›ºå®š topic åŒºåŸŸç®¡ç†å™¨ã€‚
+ * å†å²:
+ *   2026-11-10 æŒ‰ doc/coding-standards.md ç»Ÿä¸€å•ä¸€å‡ºå£å’Œè¿”å›å€¼æ£€æŸ¥ã€‚
+ *   2026-11-13 å®ç°æŒ‰é¡µåˆ†é…ã€topic_init æ§åˆ¶åè®®å’Œ ring åˆå§‹åŒ–ã€‚
+ *   2026-11-16 ç§»é™¤å…¨å±€ topic æ•°é‡ä¸Šé™ï¼Œæ”¹ä¸ºåŠ¨æ€è®°å½•ä¸å“ˆå¸Œç´¢å¼•ã€‚
+ *   2026-11-26 å¤ç”¨åº“å†… topic å“ˆå¸Œï¼Œç»Ÿä¸€ä¿¡å·å’Œèµ„æºåè¾…åŠ©å‡½æ•°å¹¶è§„èŒƒè¿”å›å€¼åˆ¤æ–­ã€‚
+ *   2026-12-03 v4 æ§åˆ¶é¢æ”¹ä¸ºå¤šæŒä¹…è¿æ¥ï¼Œå¼•å…¥ topic å¼•ç”¨è®¡æ•°å’Œé€»è¾‘é”€æ¯ã€‚
+ *   2026-12-03 v0.1.4 å¢åŠ ç©ºé—²åŒºåŸŸé“¾è¡¨ï¼Œé€»è¾‘é”€æ¯åç‰©ç†å¤ç”¨ topic åŒºåŸŸã€‚
+ *   2026-12-09 ç§»é™¤æ­»è®¢é˜…è€… /proc ç¡¬æ‰«æå›æ”¶ï¼Œä¿ç•™æ˜¾å¼é‡Šæ”¾è·¯å¾„ã€‚
+ *   2026-12-22 åè®® v10ï¼šå…±äº«è®¢é˜…æ§½è¡¨ç§»é™¤ï¼Œæ”¹ä¸ºæŒ‰å­˜æ´»è¿æ¥æ•°æ”¶æ•›æ®‹ç•™ç­‰å¾…è€…è®¡æ•°ã€‚
+ *   2026-12-22 åè®® v10~v12ï¼šno-slot æ¶æ„ã€è¿æ¥ä½å›¾ã€ç‹¬ç«‹ doorbell ç­‰å¾…å­—ã€‚
+ *   2026-12-25 åè®® v13ï¼šå›ºå®š 4 æ§½ SeqLock æ± ï¼Œé»˜è®¤ direct ç›´å”¤ï¼Œä¿ç•™ daemon å¯é€‰æ¨¡å¼ã€‚
+ *   2026-12-28 æŒ‰æ–°ç‰ˆ doc/coding-standards.md ç»Ÿä¸€å•ä¸€å‡ºå£ã€é‡Šæ”¾ç½®ç©ºã€å˜é‡å£°æ˜ä¸è¿”å›å€¼æ£€æŸ¥ã€‚
+ *   2026-12-28 åè®® v14ï¼šåˆ é™¤åˆå¹¶é€šçŸ¥ï¼Œä¿ç•™æ–­è¿å…œåº•å”¤é†’ã€‚
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -68,7 +68,7 @@ typedef struct plxd_topic_record_s {
 
 typedef struct plxd_client_s {
     int fd;
-    uint32_t connection_id; /* ¿Í»§¶Ë²ÛÏÂ±ê£¬¼´¹²ÏíÄÚ´æµÈ´ıÎ»Í¼Óë²Û owner Ê¹ÓÃµÄÁ¬½Ó ID */
+    uint32_t connection_id; /* å®¢æˆ·ç«¯æ§½ä¸‹æ ‡ï¼Œå³å…±äº«å†…å­˜ç­‰å¾…ä½å›¾ä¸æ§½ owner ä½¿ç”¨çš„è¿æ¥ ID */
     size_t topic_count;
     size_t topics[PLXD_MAX_CLIENT_TOPICS];
 } plxd_client_t;
@@ -97,14 +97,14 @@ typedef struct plxd_state_s {
 
 static volatile sig_atomic_t s_plxd_stop = 0;
 
-/* ĞÅºÅ´¦Àíº¯ÊıÖ»ÉèÖÃÍË³ö±êÖ¾¡£ */
+/* ä¿¡å·å¤„ç†å‡½æ•°åªè®¾ç½®é€€å‡ºæ ‡å¿—ã€‚ */
 static void plxd_handle_signal(int signal_number)
 {
     (void)signal_number;
     s_plxd_stop = 1;
 }
 
-/* °´¸ø¶¨¸ñÊ½Éú³Éµ±Ç°ÓÃ»§µÄ daemon ×ÊÔ´Ãû¡£ */
+/* æŒ‰ç»™å®šæ ¼å¼ç”Ÿæˆå½“å‰ç”¨æˆ·çš„ daemon èµ„æºåã€‚ */
 static int plxd_format_name(char *buf, size_t size, const char *format)
 {
     unsigned long uid = (unsigned long)getuid();
@@ -118,7 +118,7 @@ static int plxd_format_name(char *buf, size_t size, const char *format)
     return result;
 }
 
-/* ¸ñÊ½»¯µ±Ç°ÓÃ»§µÄ daemon ×ÊÔ´Ãû³Æ¡£ */
+/* æ ¼å¼åŒ–å½“å‰ç”¨æˆ·çš„ daemon èµ„æºåç§°ã€‚ */
 static int plxd_format_paths(plxd_state_t *state)
 {
     int result = PLX_OK;
@@ -140,7 +140,7 @@ out:
     return result;
 }
 
-/* ¼ÆËã¹Ì¶¨ 4 ²Û topic ÇøÓòµÄÒ³¶ÔÆë´óĞ¡¡£ */
+/* è®¡ç®—å›ºå®š 4 æ§½ topic åŒºåŸŸçš„é¡µå¯¹é½å¤§å°ã€‚ */
 static int plxd_region_layout(size_t max_size, size_t page_size,
                               uint64_t *region_size, uint64_t *capacity)
 {
@@ -172,7 +172,7 @@ out:
     return result;
 }
 
-/* ÔÚ¿ª·ÅÑ°Ö·Ë÷ÒıÖĞ²éÕÒ topic ¼ÇÂ¼±àºÅ£»·µ»ØÖµ 0 ±íÊ¾Î´ÕÒµ½¡£ */
+/* åœ¨å¼€æ”¾å¯»å€ç´¢å¼•ä¸­æŸ¥æ‰¾ topic è®°å½•ç¼–å·ï¼›è¿”å›å€¼ 0 è¡¨ç¤ºæœªæ‰¾åˆ°ã€‚ */
 static size_t plxd_topic_index_lookup(const plxd_state_t *state,
                                       const char *topic, uint64_t hash)
 {
@@ -203,7 +203,7 @@ out:
     return result;
 }
 
-/* °Ñ topic ¼ÇÂ¼±àºÅĞ´Èë¿ª·ÅÑ°Ö·Ë÷Òı£¬ÓÅÏÈ¸´ÓÃÄ¹±®¡£ */
+/* æŠŠ topic è®°å½•ç¼–å·å†™å…¥å¼€æ”¾å¯»å€ç´¢å¼•ï¼Œä¼˜å…ˆå¤ç”¨å¢“ç¢‘ã€‚ */
 static void plxd_topic_index_insert(plxd_state_t *state, size_t record_index,
                                     uint64_t hash)
 {
@@ -230,7 +230,7 @@ static void plxd_topic_index_insert(plxd_state_t *state, size_t record_index,
     state->topic_index[bucket] = record_index + 1u;
 }
 
-/* ´ÓË÷ÒıÖĞÉ¾³ı topic£¬ÁôÏÂÄ¹±®¹©ºóĞø²åÈë¸´ÓÃ¡£ */
+/* ä»ç´¢å¼•ä¸­åˆ é™¤ topicï¼Œç•™ä¸‹å¢“ç¢‘ä¾›åç»­æ’å…¥å¤ç”¨ã€‚ */
 static void plxd_topic_index_delete(plxd_state_t *state, const char *topic,
                                     uint64_t hash)
 {
@@ -260,7 +260,7 @@ out:
     return;
 }
 
-/* ÖØ½¨ topic Ë÷Òı£¬¾ÉË÷ÒıÔÚÈ«²¿¼ÇÂ¼Ç¨ÒÆºóÊÍ·Å¡£ */
+/* é‡å»º topic ç´¢å¼•ï¼Œæ—§ç´¢å¼•åœ¨å…¨éƒ¨è®°å½•è¿ç§»åé‡Šæ”¾ã€‚ */
 static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
 {
     size_t *index = NULL;
@@ -290,7 +290,7 @@ static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
     }
     free(old_index);
     old_index = NULL;
-    index = NULL; /* Ë÷ÒıËùÓĞÈ¨ÒÑ×ªÒÆ¸ø state£¬±ÜÃâ out ¶ÎÖØ¸´ÊÍ·Å¡£ */
+    index = NULL; /* ç´¢å¼•æ‰€æœ‰æƒå·²è½¬ç§»ç»™ stateï¼Œé¿å… out æ®µé‡å¤é‡Šæ”¾ã€‚ */
 
 out:
     free(index);
@@ -298,7 +298,7 @@ out:
     return result;
 }
 
-/* ÔÚ×·¼ÓĞÂ¼ÇÂ¼Ç°±£Ö¤Ë÷Òı¸ºÔØ£¨º¬Ä¹±®£©µÍÓÚ 75%¡£ */
+/* åœ¨è¿½åŠ æ–°è®°å½•å‰ä¿è¯ç´¢å¼•è´Ÿè½½ï¼ˆå«å¢“ç¢‘ï¼‰ä½äº 75%ã€‚ */
 static int plxd_topic_index_prepare(plxd_state_t *state)
 {
     size_t capacity = 0u;
@@ -327,7 +327,7 @@ out:
     return result;
 }
 
-/* °´¼ÇÂ¼ÈİÁ¿À©Èİ¶¯Ì¬Êı×é£»Ë÷ÒıÓë¼ÇÂ¼Êı×éÏà»¥¶ÀÁ¢¡£ */
+/* æŒ‰è®°å½•å®¹é‡æ‰©å®¹åŠ¨æ€æ•°ç»„ï¼›ç´¢å¼•ä¸è®°å½•æ•°ç»„ç›¸äº’ç‹¬ç«‹ã€‚ */
 static int plxd_topics_reserve(plxd_state_t *state)
 {
     plxd_topic_record_t *grown = NULL;
@@ -362,7 +362,7 @@ out:
     return result;
 }
 
-/* °Ñ topic ¼ÇÂ¼¼ÓÈë¿Í»§¶Ë»á»°£¬²¢ÎªÃ¿¸ö»á»°Ö»Ôö¼ÓÒ»´ÎÒıÓÃ¡£ */
+/* æŠŠ topic è®°å½•åŠ å…¥å®¢æˆ·ç«¯ä¼šè¯ï¼Œå¹¶ä¸ºæ¯ä¸ªä¼šè¯åªå¢åŠ ä¸€æ¬¡å¼•ç”¨ã€‚ */
 static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
                                    size_t record_index)
 {
@@ -370,7 +370,7 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
     size_t index = 0u;
     int result = PLX_OK;
 
-    /* ÁãÒıÓÃµÄ¼ÇÂ¼ÉĞÎ´±»ÈÎºÎ»á»°³ÖÓĞ¡£ */
+    /* é›¶å¼•ç”¨çš„è®°å½•å°šæœªè¢«ä»»ä½•ä¼šè¯æŒæœ‰ã€‚ */
     if (record->refcount != 0u) {
         for (index = 0u; index < client->topic_count; index++) {
             if (client->topics[index] == record_index) {
@@ -390,7 +390,7 @@ out:
     return result;
 }
 
-/* °´ offset Ë³Ğò²åÈë¿ÕÏĞ¿é²¢ºÏ²¢ÏàÁÚ¿é¡£ */
+/* æŒ‰ offset é¡ºåºæ’å…¥ç©ºé—²å—å¹¶åˆå¹¶ç›¸é‚»å—ã€‚ */
 static void plxd_free_list_insert(plxd_state_t *state, plxd_free_block_t *block)
 {
     plxd_free_block_t *previous = NULL;
@@ -421,7 +421,7 @@ static void plxd_free_list_insert(plxd_state_t *state, plxd_free_block_t *block)
     }
 }
 
-/* °ÑÒ»¸ö topic ÇøÓò¼ÓÈë¿ÕÏĞÁ´±í¡£ */
+/* æŠŠä¸€ä¸ª topic åŒºåŸŸåŠ å…¥ç©ºé—²é“¾è¡¨ã€‚ */
 static int plxd_free_region(plxd_state_t *state, uint64_t offset, uint64_t size)
 {
     plxd_free_block_t *block = NULL;
@@ -446,7 +446,7 @@ out:
     return result;
 }
 
-/* Âß¼­Ïú»Ù topic£ºÒÆ³ıË÷ÒıºÍ¼ÇÂ¼£¬²¢°ÑÇøÓò¼ÓÈë¿ÕÏĞÁ´±í¡£ */
+/* é€»è¾‘é”€æ¯ topicï¼šç§»é™¤ç´¢å¼•å’Œè®°å½•ï¼Œå¹¶æŠŠåŒºåŸŸåŠ å…¥ç©ºé—²é“¾è¡¨ã€‚ */
 static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
 {
     plxd_topic_record_t *record = NULL;
@@ -479,10 +479,10 @@ out:
 }
 
 /*
- * »ØÊÕÖ¸¶¨Á¬½ÓÔÚ¸Ã topic ÉÏÒÅÁôµÄ²Û¹éÊô¡£
- * - ÇåÀí slot_owner == connection_id + 1u µÄ²ÛÎ»¹éÊô£»
- * - ÆæÊı seq µÄ°ëĞ´²Û¾ø²»ÌáÉıÎª active£»
- * - Å¼Êı seq ÇÒ version ´óÓÚµ±Ç° active °æ±¾µÄ²Û£¬²¹ÍÆ½øÎª active£¬±ÜÃâÏûÏ¢Ğ¹Â©¡£
+ * å›æ”¶æŒ‡å®šè¿æ¥åœ¨è¯¥ topic ä¸Šé—ç•™çš„æ§½å½’å±ã€‚
+ * - æ¸…ç† slot_owner == connection_id + 1u çš„æ§½ä½å½’å±ï¼›
+ * - å¥‡æ•° seq çš„åŠå†™æ§½ç»ä¸æå‡ä¸º activeï¼›
+ * - å¶æ•° seq ä¸” version å¤§äºå½“å‰ active ç‰ˆæœ¬çš„æ§½ï¼Œè¡¥æ¨è¿›ä¸º activeï¼Œé¿å…æ¶ˆæ¯æ³„æ¼ã€‚
  */
 static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
 {
@@ -548,7 +548,7 @@ out:
     return;
 }
 
-/* ¹Ø±Õ²¢Çå¿ÕÒ»¸ö¿Í»§¶Ë»á»°¡£ */
+/* å…³é—­å¹¶æ¸…ç©ºä¸€ä¸ªå®¢æˆ·ç«¯ä¼šè¯ã€‚ */
 static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
 {
     plxd_topic_record_t *record = NULL;
@@ -565,7 +565,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         goto out;
     }
 
-    /* ³É¹¦ÏìÓ¦Ç°ÒÑ¼ÇÂ¼ topic ÒıÓÃ£»Ö»Ğè´¦Àí»á»°³ÖÓĞµÄÇøÓò¡£ */
+    /* æˆåŠŸå“åº”å‰å·²è®°å½• topic å¼•ç”¨ï¼›åªéœ€å¤„ç†ä¼šè¯æŒæœ‰çš„åŒºåŸŸã€‚ */
     for (index = 0u; index < client->topic_count; index++) {
         record_index = client->topics[index];
         if (record_index >= state->topic_count) {
@@ -583,13 +583,13 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
                                             memory_order_acq_rel);
         }
 
-        /* ¼´Ê¹Î´»ØÊÕ²ÛÎ»£¬Ğ´ÕßÈÔ¿ÉÄÜÔÚÇĞ»» active_idx ºó¡¢µİÔöÃÅÁåÇ°ÍË³ö¡£ */
-        /* ÏÈµİÔöÃÅÁåÔÙ¼ì²éÊ£ÓàµÈ´ıÕß£¬Óë¶ÁÕßÈëË¯Â·¾¶±£³Ö seq_cst Åä¶Ô¡£ */
+        /* å³ä½¿æœªå›æ”¶æ§½ä½ï¼Œå†™è€…ä»å¯èƒ½åœ¨åˆ‡æ¢ active_idx åã€é€’å¢é—¨é“ƒå‰é€€å‡ºã€‚ */
+        /* å…ˆé€’å¢é—¨é“ƒå†æ£€æŸ¥å‰©ä½™ç­‰å¾…è€…ï¼Œä¸è¯»è€…å…¥ç¡è·¯å¾„ä¿æŒ seq_cst é…å¯¹ã€‚ */
         (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
         if (plx_shm_has_waiters(ring)) {
             wake_rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
                               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-            (void)wake_rv; /* Ã»ÓĞµÈ´ıÕßÊ±»½ĞÑÊıÎª 0£¬²»×÷Îª´íÎó¡£ */
+            (void)wake_rv; /* æ²¡æœ‰ç­‰å¾…è€…æ—¶å”¤é†’æ•°ä¸º 0ï¼Œä¸ä½œä¸ºé”™è¯¯ã€‚ */
         }
 
         if (record->refcount > 0u) {
@@ -602,7 +602,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
     do {
         rv = close(client->fd);
     } while (rv < 0 && errno == EINTR);
-    (void)rv; /* ¹Ø±ÕÊ§°ÜÒ²±ØĞëÇå¿Õ²ÛÎ»¡£ */
+    (void)rv; /* å…³é—­å¤±è´¥ä¹Ÿå¿…é¡»æ¸…ç©ºæ§½ä½ã€‚ */
     client->fd = -1;
     client->topic_count = 0u;
 
@@ -610,7 +610,7 @@ out:
     return;
 }
 
-/* À©Õ¹ daemon µÄÈ«¾ÖÓ³Éä£»ftruncate »ò mmap Ê§°ÜÊ±±£Áô¾ÉÓ³Éä¡£ */
+/* æ‰©å±• daemon çš„å…¨å±€æ˜ å°„ï¼›ftruncate æˆ– mmap å¤±è´¥æ—¶ä¿ç•™æ—§æ˜ å°„ã€‚ */
 static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
 {
     off_t file_size = 0;
@@ -652,14 +652,14 @@ static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
     state->mapping->mapped_size = new_size;
     if (old_mapping != NULL) {
         rv = munmap(old_mapping, (size_t)old_size);
-        (void)rv; /* ĞÂÓ³ÉäÒÑÉúĞ§£¬²»¸²¸Ç³É¹¦½á¹û¡£ */
+        (void)rv; /* æ–°æ˜ å°„å·²ç”Ÿæ•ˆï¼Œä¸è¦†ç›–æˆåŠŸç»“æœã€‚ */
     }
 
 out:
     return result;
 }
 
-/* ´Ó¿ÕÏĞÁ´±í»ò arena Î²²¿·ÖÅäÒ»¸öÒ³¶ÔÆë topic ÇøÓò¡£ */
+/* ä»ç©ºé—²é“¾è¡¨æˆ– arena å°¾éƒ¨åˆ†é…ä¸€ä¸ªé¡µå¯¹é½ topic åŒºåŸŸã€‚ */
 static int plxd_alloc_region(plxd_state_t *state, uint64_t size,
                              uint64_t *offset)
 {
@@ -709,7 +709,7 @@ out:
     return result;
 }
 
-/* ÔÚĞÂ·ÖÅäÇøÓò³õÊ¼»¯ ring ÔªÊı¾İ£¬²»½Ó´¥¼ÈÓĞ topic¡£ */
+/* åœ¨æ–°åˆ†é…åŒºåŸŸåˆå§‹åŒ– ring å…ƒæ•°æ®ï¼Œä¸æ¥è§¦æ—¢æœ‰ topicã€‚ */
 static void plxd_initialize_ring(plxd_state_t *state,
                                  const plxd_topic_record_t *record)
 {
@@ -754,7 +754,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
 }
 
-/* Ğ£ÑéÇëÇó²¢Ö´ĞĞÃİµÈ topic ·ÖÅä¡£ */
+/* æ ¡éªŒè¯·æ±‚å¹¶æ‰§è¡Œå¹‚ç­‰ topic åˆ†é…ã€‚ */
 static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                                const plxd_init_request_t *request,
                                plxd_init_response_t *response)
@@ -811,7 +811,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
     } else {
-        /* ÉĞÎŞ¼ÇÂ¼£¬²»¿ÉÄÜÖØ¸´ÒıÓÃ£»ÏÈ¼ì²é»á»°ÊÇ·ñ»¹ÓĞ¿Õ¼ä¡£ */
+        /* å°šæ— è®°å½•ï¼Œä¸å¯èƒ½é‡å¤å¼•ç”¨ï¼›å…ˆæ£€æŸ¥ä¼šè¯æ˜¯å¦è¿˜æœ‰ç©ºé—´ã€‚ */
         if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
             result = PLX_ERR_LIMIT;
             goto out;
@@ -869,7 +869,7 @@ out:
     return result;
 }
 
-/* ´¦Àíµ¥¸öÇëÇó£»ÒµÎñ´íÎóÖ»Ğ´ÈëÏìÓ¦£¬·µ»ØÖµ±íÊ¾ÊÇ·ñ±£Áô´ËÁ¬½Ó¡£ */
+/* å¤„ç†å•ä¸ªè¯·æ±‚ï¼›ä¸šåŠ¡é”™è¯¯åªå†™å…¥å“åº”ï¼Œè¿”å›å€¼è¡¨ç¤ºæ˜¯å¦ä¿ç•™æ­¤è¿æ¥ã€‚ */
 static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
 {
     plxd_init_request_t request;
@@ -915,7 +915,7 @@ out:
     return keep;
 }
 
-/* ²éÕÒ¿ÕÏĞ¿Í»§¶Ë²Û¡£ */
+/* æŸ¥æ‰¾ç©ºé—²å®¢æˆ·ç«¯æ§½ã€‚ */
 static plxd_client_t *plxd_client_find_free(plxd_state_t *state)
 {
     plxd_client_t *client = NULL;
@@ -930,7 +930,7 @@ static plxd_client_t *plxd_client_find_free(plxd_state_t *state)
     return client;
 }
 
-/* ½ÓÊÜÒ»¸öĞÂ¿ØÖÆÁ¬½Ó²¢µÇ¼Ç peer credentials¡£ */
+/* æ¥å—ä¸€ä¸ªæ–°æ§åˆ¶è¿æ¥å¹¶ç™»è®° peer credentialsã€‚ */
 static int plxd_client_accept(plxd_state_t *state, int fd)
 {
     struct ucred cred;
@@ -969,12 +969,12 @@ close_fail:
     do {
         rv = close(fd);
     } while (rv < 0 && errno == EINTR);
-    (void)rv; /* ¾Ü¾øÂ·¾¶²»ÔÙ±¨¸æ¹Ø±Õ´íÎó¡£ */
+    (void)rv; /* æ‹’ç»è·¯å¾„ä¸å†æŠ¥å‘Šå…³é—­é”™è¯¯ã€‚ */
 out:
     return result;
 }
 
-/* ¶ÁÈ¡µ¥µ÷Ê±ÖÓ£¬Ê§°Ü·µ»Ø 0£¬µ÷ÓÃ·½Ìø¹ı±¾ÂÖ¡£ */
+/* è¯»å–å•è°ƒæ—¶é’Ÿï¼Œå¤±è´¥è¿”å› 0ï¼Œè°ƒç”¨æ–¹è·³è¿‡æœ¬è½®ã€‚ */
 static uint64_t plxd_monotonic_ns(void)
 {
     struct timespec now;
@@ -989,7 +989,7 @@ static uint64_t plxd_monotonic_ns(void)
     return result;
 }
 
-/* ÖÜÆÚÊä³ö daemon ²àÖ¸±ê£»Ã¿ 5 ÃëÒ»´Î£¬±ÜÃâÑ¹²âÈÕÖ¾¹ı´ó¡£ */
+/* å‘¨æœŸè¾“å‡º daemon ä¾§æŒ‡æ ‡ï¼›æ¯ 5 ç§’ä¸€æ¬¡ï¼Œé¿å…å‹æµ‹æ—¥å¿—è¿‡å¤§ã€‚ */
 static void plxd_log_stats(plxd_state_t *state)
 {
     plxd_free_block_t *block = NULL;
@@ -1018,7 +1018,7 @@ out:
     return;
 }
 
-/* ´¦Àí³Ö¾Ã¿ØÖÆÁ¬½Ó£¬Ö±µ½ÊÕµ½ÍË³öĞÅºÅ¡£ */
+/* å¤„ç†æŒä¹…æ§åˆ¶è¿æ¥ï¼Œç›´åˆ°æ”¶åˆ°é€€å‡ºä¿¡å·ã€‚ */
 static int plxd_serve(plxd_state_t *state)
 {
     struct pollfd pfds[1u + PLXD_MAX_CLIENTS];
@@ -1069,7 +1069,7 @@ static int plxd_serve(plxd_state_t *state)
                     goto out;
                 }
             } else {
-                /* µ¥¸ö¿Í»§¶Ë½ÓÈëÊ§°ÜÊ±º¯ÊıÄÚÒÑ¹Ø±Õ fd£¬daemon ¼ÌĞø·şÎñÆäËûÁ¬½Ó¡£ */
+                /* å•ä¸ªå®¢æˆ·ç«¯æ¥å…¥å¤±è´¥æ—¶å‡½æ•°å†…å·²å…³é—­ fdï¼Œdaemon ç»§ç»­æœåŠ¡å…¶ä»–è¿æ¥ã€‚ */
                 (void)plxd_client_accept(state, client_fd);
                 client_fd = -1;
             }
@@ -1108,10 +1108,10 @@ out:
 }
 
 /*
- * ¹¦ÄÜ£º´´½¨²¢ÔËĞĞÎ¨Ò»µÄÈ«¾Ö¹²ÏíÄÚ´æ¹ÜÀí daemon¡£
- * Èë²Î£ºÎŞ¡£
- * ·µ»ØÖµ£ºÕı³£ÔËĞĞ²¢½ÓÊÕÍË³öĞÅºÅ·µ»Ø 0£»³õÊ¼»¯»ò¿ØÖÆÑ­»·Ê§°Ü·µ»Ø 1¡£
- * ±¸×¢£ºÖ»·ÖÅäºÍ³õÊ¼»¯ÄÚ´æ£¬²»¶ÁÈ¡¡¢Ğ´Èë»ò×ª·¢ÒµÎñ payload¡£
+ * åŠŸèƒ½ï¼šåˆ›å»ºå¹¶è¿è¡Œå”¯ä¸€çš„å…¨å±€å…±äº«å†…å­˜ç®¡ç† daemonã€‚
+ * å…¥å‚ï¼šæ— ã€‚
+ * è¿”å›å€¼ï¼šæ­£å¸¸è¿è¡Œå¹¶æ¥æ”¶é€€å‡ºä¿¡å·è¿”å› 0ï¼›åˆå§‹åŒ–æˆ–æ§åˆ¶å¾ªç¯å¤±è´¥è¿”å› 1ã€‚
+ * å¤‡æ³¨ï¼šåªåˆ†é…å’Œåˆå§‹åŒ–å†…å­˜ï¼Œä¸è¯»å–ã€å†™å…¥æˆ–è½¬å‘ä¸šåŠ¡ payloadã€‚
  */
 int main(void)
 {
@@ -1133,7 +1133,7 @@ int main(void)
     for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
         state.clients[index].fd = -1;
     }
-    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* ĞĞ»º³å¹©½Å±¾¹Û²ì¾ÍĞ÷×´Ì¬¡£ */
+    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* è¡Œç¼“å†²ä¾›è„šæœ¬è§‚å¯Ÿå°±ç»ªçŠ¶æ€ã€‚ */
     sig_prev = signal(SIGINT, plxd_handle_signal);
     if (sig_prev == SIG_ERR) {
         fprintf(stderr, "plexusd: failed to install SIGINT handler\n");
@@ -1214,7 +1214,7 @@ int main(void)
     }
     address.sun_family = AF_UNIX;
     memcpy(address.sun_path, state.socket_path,
-                 strlen(state.socket_path) + 1u); /* ·µ»ØÖµ½öÎªÄ¿±êµØÖ·¡£ */
+                 strlen(state.socket_path) + 1u); /* è¿”å›å€¼ä»…ä¸ºç›®æ ‡åœ°å€ã€‚ */
     rv = bind(state.listen_fd, (struct sockaddr *)&address, sizeof(address));
     if (rv < 0) {
         fprintf(stderr, "plexusd: failed to bind control socket\n");
@@ -1238,29 +1238,29 @@ int main(void)
 out:
     if (state.listen_fd >= 0) {
         rv = close(state.listen_fd);
-        (void)rv; /* ÇåÀí½×¶Î²»¸²¸ÇÍË³ö½á¹û¡£ */
+        (void)rv; /* æ¸…ç†é˜¶æ®µä¸è¦†ç›–é€€å‡ºç»“æœã€‚ */
         state.listen_fd = -1;
     }
     if (socket_bound) {
         rv = unlink(state.socket_path);
-        (void)rv; /* ²»´æÔÚµÄ socket ²»Ó°ÏìÇåÀí¡£ */
+        (void)rv; /* ä¸å­˜åœ¨çš„ socket ä¸å½±å“æ¸…ç†ã€‚ */
     }
     if (state.mapping != NULL) {
         rv = munmap(state.mapping, (size_t)state.mapped_size);
-        (void)rv; /* ¼ÌĞø¹Ø±Õ arena¡£ */
+        (void)rv; /* ç»§ç»­å…³é—­ arenaã€‚ */
         state.mapping = NULL;
     }
     if (state.arena_fd >= 0) {
         rv = shm_unlink(state.arena_name);
-        (void)rv; /* ÏÂ´ÎÆô¶¯Ò²»áÇåÀíÒÅÁôÃû³Æ¡£ */
+        (void)rv; /* ä¸‹æ¬¡å¯åŠ¨ä¹Ÿä¼šæ¸…ç†é—ç•™åç§°ã€‚ */
         rv = close(state.arena_fd);
-        (void)rv; /* ÍË³öÇåÀí½×¶Î²»ÔÙÖĞ¶ÏÊÍ·ÅÁ÷³Ì¡£ */
+        (void)rv; /* é€€å‡ºæ¸…ç†é˜¶æ®µä¸å†ä¸­æ–­é‡Šæ”¾æµç¨‹ã€‚ */
         state.arena_fd = -1;
     }
     if (state.lock_fd >= 0) {
-        /* ¹Ø±ÕÃèÊö·ûÊÍ·ÅËø£¬±£ÁôËøÎÄ¼ş£¬±£Ö¤ËùÓĞÊµÀıÕùÓÃÍ¬Ò» inode¡£ */
+        /* å…³é—­æè¿°ç¬¦é‡Šæ”¾é”ï¼Œä¿ç•™é”æ–‡ä»¶ï¼Œä¿è¯æ‰€æœ‰å®ä¾‹äº‰ç”¨åŒä¸€ inodeã€‚ */
         rv = close(state.lock_fd);
-        (void)rv; /* ÍË³öÇåÀí½×¶Î²»ÔÙÖĞ¶ÏÊÍ·ÅÁ÷³Ì¡£ */
+        (void)rv; /* é€€å‡ºæ¸…ç†é˜¶æ®µä¸å†ä¸­æ–­é‡Šæ”¾æµç¨‹ã€‚ */
         state.lock_fd = -1;
     }
     free(state.topics);

@@ -1,13 +1,13 @@
 /*
- * ��������: 2026-11-10
- * ����: perfTX �� perfRX ���ò���������������ʱ�����߹��ߡ�
- * ��ʷ:
- *   2026-11-10 ���� perf �ӳ������¶Ա� demo �Ĺ���ʵ�֡�
- *   2026-11-24 ���� --print-topic-size-min���������ű���ѯ�����Ƶ������ޡ�
- *   2026-12-28 ���°� doc/coding-standards.md �������� (void)������ע���뷵��ֵ��顣
+ * 创建日期: 2026-11-10
+ * 功能: perfTX 与 perfRX 共用参数解析、单调计时和休眠工具。
+ * 历史:
+ *   2026-11-10 新增 perf 延迟与吞吐对比 demo 的公共实现。
+ *   2026-11-24 新增 --print-topic-size-min，供启动脚本查询布局推导的下限。
+ *   2026-12-28 按新版 doc/coding-standards.md 清理多余 (void)、补齐注释与返回值检查。
  */
 
-#define _GNU_SOURCE 1 /* CPU_ZERO/CPU_SET �� sched_setaffinity ��Ҫ GNU ��չ */
+#define _GNU_SOURCE 1 /* CPU_ZERO/CPU_SET 与 sched_setaffinity 需要 GNU 扩展 */
 
 #include "perf_common.h"
 
@@ -22,10 +22,10 @@
 #include <unistd.h>
 
 /*
- * ���ܣ��Ѳ����ṹ�ָ�ΪĬ��ֵ��
- * ��� args������ʼ���Ĳ����ṹ��Ϊ��ʱֱ�ӷ��ء�
- * ����ֵ���ޡ�
- * ��ע�����÷������ڽ���������ǰ����һ�Ρ�
+ * 功能：把参数结构恢复为默认值。
+ * 入参 args：待初始化的参数结构；为空时直接返回。
+ * 返回值：无。
+ * 备注：调用方必须在解析命令行前调用一次。
  */
 void perf_args_init(perf_args_t *args)
 {
@@ -64,11 +64,11 @@ out:
 }
 
 /*
- * ���ܣ���ʮ�����ַ�������Ϊ�޶���Χ�� uint32_t��
- * ��� text��ʮ�����ַ�����min_value/max_value��������Χ��
- * ��� value������������������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ��ʽ��Χ�Ƿ���
- * ��ע�������ܸ��š��մ���β���ַ���
+ * 功能：把十进制字符串解析为限定范围的 uint32_t。
+ * 入参 text：十进制字符串；min_value/max_value：允许范围。
+ * 入参 value：解析结果输出，不得为空。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示格式或范围非法。
+ * 备注：不接受负号、空串、尾随字符。
  */
 int perf_parse_u32(const char *text, uint32_t min_value, uint32_t max_value,
                    uint32_t *value)
@@ -108,14 +108,14 @@ out:
 }
 
 /*
- * ���ܣ��Ѷ��ŷָ��� topic �б��зֵ����÷��ṩ��˽�д洢��
- * ��� text������ "a,b,c" ���б�������Ϊ�ա�
- * ��� storage���洢�����Ļ�������storage_size Ϊ���ֽ�����
- * ��� topics�����ָ�����飻max_topics Ϊ�����ɵ�Ԫ�ظ�����
- * ��� count�����ʵ�� topic ����������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ��ʽ�Ƿ����ظ��򳬳����ޡ�
- * ��ע���ɹ�ʱ topics Ԫ��ָ�� storage �ڲ������÷��豣֤ storage ��������
- *       ���� topics ��ʹ���ڣ�ʧ��ʱ���޸� count��
+ * 功能：把逗号分隔的 topic 列表切分到调用方提供的私有存储。
+ * 入参 text：形如 "a,b,c" 的列表，不得为空。
+ * 入参 storage：存储副本的缓冲区；storage_size 为其字节数。
+ * 入参 topics：输出指针数组；max_topics 为可容纳的元素个数。
+ * 入参 count：输出实际 topic 个数，不得为空。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示格式非法、重复或超出上限。
+ * 备注：成功时 topics 元素指向 storage 内部，调用方需保证 storage 生命周期
+ *       覆盖 topics 的使用期；失败时不修改 count。
  */
 int perf_topics_parse(const char *text, char *storage, size_t storage_size,
                       const char **topics, uint32_t max_topics,
@@ -152,9 +152,9 @@ int perf_topics_parse(const char *text, char *storage, size_t storage_size,
     }
     memcpy(storage, text, text_len + 1u);
 
-    /* �͵��зָ����������滻Ϊ���������������
-     * ע���α���밴ԭʼ�� token �����ƽ������ָ�����������д��Ľ�����
-     * ����α걾�����ǵ�������ʣ�� topic ȫ���������Ѵ����� */
+    /* 就地切分副本：逗号替换为结束符，跳过空项。
+     * 注意游标必须按原始的 token 长度推进（含分隔符），否则写入的结束符
+     * 会把游标本身覆盖掉，导致剩余 topic 全部被当成已处理。 */
     cursor = storage;
     write_at = storage;
     while ((*cursor != '\0') && (parsed < max_topics)) {
@@ -183,7 +183,7 @@ int perf_topics_parse(const char *text, char *storage, size_t storage_size,
     }
 
     if (*cursor != '\0') {
-        /* ����δ�з����ݣ�˵����Ŀ������ max_topics�� */
+        /* 仍有未切分内容，说明条目数超过 max_topics。 */
         result = PERF_ERR;
         goto out;
     }
@@ -199,14 +199,14 @@ out:
 }
 
 /*
- * ���ܣ����� perfTX/perfRX ���������в�����
- * ��� argc������������argv���������顣
- * ��� args����������ṹ������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_HELP ��ʾ���������
- *         PERF_PRINT_TOPIC_SIZE_MIN ��ʾ�����ӡ topic �������ޣ�
- *         PERF_ERR ��ʾ�����Ƿ���
- * ��ע��--rate �� RX ��ֻ��Ϊ����չʾ������������߼���--topic �� --topics
- *       ͬʱ����ʱ�����һ��Ϊ׼��
+ * 功能：解析 perfTX/perfRX 共用命令行参数。
+ * 入参 argc：参数个数；argv：参数数组。
+ * 入参 args：输出参数结构，不得为空。
+ * 返回值：PERF_OK 表示成功；PERF_HELP 表示请求帮助；
+ *         PERF_PRINT_TOPIC_SIZE_MIN 表示请求打印 topic 区域下限；
+ *         PERF_ERR 表示参数非法。
+ * 备注：--rate 在 RX 中只作为配置展示，不参与接收逻辑；--topic 与 --topics
+ *       同时出现时以最后一个为准。
  */
 int perf_args_parse(int argc, char **argv, perf_args_t *args)
 {
@@ -246,7 +246,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -255,7 +255,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             if ((topic_len == 0u) || (topic_len > PLX_MAX_TOPIC)) {
                 fprintf(stderr, "perf: topic must be 1..%u bytes\n",
                               (unsigned int)PLX_MAX_TOPIC);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -269,7 +269,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -284,7 +284,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                               " unique topics of 1..%u bytes)\n",
                               (unsigned int)PERF_TOPICS_MAX,
                               (unsigned int)PLX_MAX_TOPIC);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -297,7 +297,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -306,7 +306,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --spin-us\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -319,7 +319,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -328,7 +328,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --warmup-ms\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -340,7 +340,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -356,7 +356,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 continue;
             }
             fprintf(stderr, "perf: --rx-idle-mode must be spin or block\n");
-            /* �������ʧ�ܲ��ı����������� */
+            /* 错误输出失败不改变参数解析结果 */
             result = PERF_ERR;
             goto out;
         }
@@ -365,7 +365,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -381,7 +381,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 continue;
             }
             fprintf(stderr, "perf: --again-mode must be stall or drop\n");
-            /* �������ʧ�ܲ��ı����������� */
+            /* 错误输出失败不改变参数解析结果 */
             result = PERF_ERR;
             goto out;
         }
@@ -390,7 +390,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -399,7 +399,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --rate\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -411,7 +411,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -420,7 +420,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PLX_MAX_PAYLOAD, &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --size\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -432,7 +432,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -441,7 +441,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PERF_TOPIC_SIZE_MAX, &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --topic-size\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -453,7 +453,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -462,7 +462,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --duration\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -474,7 +474,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -483,7 +483,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           PERF_TIMEOUT_MAX_MS, &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --timeout-ms\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -495,7 +495,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -504,7 +504,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                            PERF_CPUS_MAX, &args->cpu_count);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --cpus %s\n", argv[index]);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -515,7 +515,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -525,7 +525,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: --writers must be 1..%u\n",
                               (unsigned int)PERF_WRITERS_MAX);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -537,7 +537,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -547,7 +547,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: --subscribers must be 1..%u\n",
                               (unsigned int)PERF_SUBSCRIBERS_MAX);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -559,7 +559,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -569,7 +569,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: --writer-id must be 0..%u\n",
                               (unsigned int)(PERF_WRITERS_MAX - 1u));
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -581,7 +581,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -592,7 +592,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: --subscriber-id must be 0..%u\n",
                               (unsigned int)(PERF_SUBSCRIBERS_MAX - 1u));
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -604,7 +604,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -613,7 +613,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --cpu\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -625,7 +625,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -641,7 +641,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                 continue;
             }
             fprintf(stderr, "perf: --pin must be round-robin or none\n");
-            /* �������ʧ�ܲ��ı����������� */
+            /* 错误输出失败不改变参数解析结果 */
             result = PERF_ERR;
             goto out;
         }
@@ -650,7 +650,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -663,7 +663,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -676,7 +676,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -686,7 +686,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --barrier-expect\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -698,7 +698,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         if (compare_status == 0) {
             if ((index + 1) >= argc) {
                 fprintf(stderr, "perf: missing value for %s\n", value);
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -708,7 +708,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
                                           &parsed_value);
             if (parse_status != PERF_OK) {
                 fprintf(stderr, "perf: invalid --barrier-lead-ms\n");
-                /* �������ʧ�ܲ��ı����������� */
+                /* 错误输出失败不改变参数解析结果 */
                 result = PERF_ERR;
                 goto out;
             }
@@ -717,7 +717,7 @@ int perf_args_parse(int argc, char **argv, perf_args_t *args)
         }
 
         fprintf(stderr, "perf: unknown option %s\n", value);
-        /* �������ʧ�ܲ��ı����������� */
+        /* 错误输出失败不改变参数解析结果 */
         result = PERF_ERR;
         goto out;
     }
@@ -727,10 +727,10 @@ out:
 }
 
 /*
- * ���ܣ���ӡ�������÷���
- * ��� program������������Ϊ�ա�
- * ����ֵ���ޡ�
- * ��ע�����ʧ�ܲ��ı�����˳�״̬��
+ * 功能：打印命令行用法。
+ * 入参 program：程序名，可为空。
+ * 返回值：无。
+ * 备注：输出失败不改变程序退出状态。
  */
 void perf_args_print_usage(const char *program)
 {
@@ -805,10 +805,10 @@ void perf_args_print_usage(const char *program)
 }
 
 /*
- * ���ܣ���ȡ����ʱ�ӵ�ǰ����ֵ��
- * ��Σ��ޡ�
- * ����ֵ���ɹ���������ֵ��ʱ�Ӷ�ȡʧ�ܷ��� 0��
- * ��ע��ͬһ�����ϵ����н��̹��� CLOCK_MONOTONIC�������ڵ��������ӳ١�
+ * 功能：读取单调时钟当前纳秒值。
+ * 入参：无。
+ * 返回值：成功返回纳秒值；时钟读取失败返回 0。
+ * 备注：同一主机上的所有进程共享 CLOCK_MONOTONIC，可用于单机单向延迟。
  */
 uint64_t perf_clock_now_ns(void)
 {
@@ -827,10 +827,10 @@ uint64_t perf_clock_now_ns(void)
 }
 
 /*
- * ���ܣ����ߵ�ָ���ĵ���ʱ�Ӿ���ʱ�̡�
- * ��� deadline_ns��Ŀ��ʱ�̣���λ���롣
- * ����ֵ��PERF_OK ��ʾ�ѵ��PERF_ERR ��ʾ����ʧ�ܻ��жϡ�
- * ��ע��ʹ�þ���ʱ�ӱ�������ۻ�������
+ * 功能：休眠到指定的单调时钟绝对时刻。
+ * 入参 deadline_ns：目标时刻，单位纳秒。
+ * 返回值：PERF_OK 表示已到达；PERF_ERR 表示休眠失败或被中断。
+ * 备注：使用绝对时钟避免逐包累积调度误差。
  */
 int perf_sleep_until_ns(uint64_t deadline_ns)
 {
@@ -855,10 +855,10 @@ int perf_sleep_until_ns(uint64_t deadline_ns)
 }
 
 /*
- * ���ܣ�������ָ���ĵ���ʱ�Ӿ���ʱ�̡�
- * ��� deadline_ns��Ŀ��ʱ�̣���λ���롣
- * ����ֵ��PERF_OK ��ʾ�ѵ��PERF_ERR ��ʾʱ�Ӷ�ȡʧ�ܡ�
- * ��ע����������ռ��һ�� CPU�����ʺϺ������µĶ̴��ڡ�
+ * 功能：自旋到指定的单调时钟绝对时刻。
+ * 入参 deadline_ns：目标时刻，单位纳秒。
+ * 返回值：PERF_OK 表示已到达；PERF_ERR 表示时钟读取失败。
+ * 备注：纯自旋会占满一个 CPU，仅适合毫秒以下的短窗口。
  */
 int perf_spin_until_ns(uint64_t deadline_ns)
 {
@@ -881,10 +881,10 @@ out:
 }
 
 /*
- * ���ܣ��������ߵ�����������������Ļ�ϲ��Եȴ���Ŀ��ʱ�̡�
- * ��� deadline_ns��Ŀ��ʱ�̣���λ���룻spin_ns��ĩ���������ڳ��ȡ�
- * ����ֵ��PERF_OK ��ʾ�ѵ��PERF_ERR ��ʾ���߻�ʱ�Ӷ�ȡʧ�ܡ�
- * ��ע��spin_ns Ϊ 0 ʱ�˻�Ϊ�����ߣ����ڴ���ʣ��ʱ��ʱ��������������
+ * 功能：按“休眠到窗口起点再自旋”的混合策略等待到目标时刻。
+ * 入参 deadline_ns：目标时刻，单位纳秒；spin_ns：末段自旋窗口长度。
+ * 返回值：PERF_OK 表示已到达；PERF_ERR 表示休眠或时钟读取失败。
+ * 备注：spin_ns 为 0 时退化为纯休眠；窗口大于剩余时间时立即进入自旋。
  */
 int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
 {
@@ -900,7 +900,7 @@ int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
         goto out;
     }
     if (deadline_ns <= now_ns) {
-        /* Ŀ��ʱ���ѹ�������ȴ����˴����������߷�֧֮ǰ�жϡ� */
+        /* 目标时刻已过，无需等待；此处必须在休眠分支之前判断。 */
         goto out;
     }
     if (spin_ns == 0ull) {
@@ -910,7 +910,7 @@ int perf_wait_until_ns(uint64_t deadline_ns, uint64_t spin_ns)
 
     remaining_ns = deadline_ns - now_ns;
     if (spin_ns >= remaining_ns) {
-        /* ʣ��ʱ�����������������ڣ�ֱ��������β�� */
+        /* 剩余时间已落在自旋窗口内，直接自旋收尾。 */
         result = perf_spin_until_ns(deadline_ns);
         goto out;
     }
@@ -931,12 +931,12 @@ out:
 }
 
 /*
- * ���ܣ��궨���� clock_nanosleep �Ļ��ѹ��壬����������������ڡ�
- * ��� samples��Ҫ�ɼ���˯�ߴ��������� 16 �βž߱�ͳ�����塣
- * ����ֵ���ɹ����ؽ�����������ڣ���λ΢�룩��ʱ�Ӷ�ȡʧ�ܷ���Ĭ��ֵ��
- * ��ע���� 1 ms ˯�߲�����ȡ 99 ��λ���壬���ϸ� 25% ��Ϊ���������ǯ�Ƶ�
- *       PERF_SPIN_MIN_US..PERF_SPIN_MAX_US���������ֱ�Ӿ�����ϵȴ��Ĵ��ڣ�
- *       ���ÿ���������ܲ��Զ��ᷴӳ������������ʵ�ʻ������ԡ�
+ * 功能：标定本机 clock_nanosleep 的唤醒过冲，给出建议的自旋窗口。
+ * 入参 samples：要采集的睡眠次数；至少 16 次才具备统计意义。
+ * 返回值：成功返回建议的自旋窗口（单位微秒）；时钟读取失败返回默认值。
+ * 备注：按 1 ms 睡眠采样并取 99 分位过冲，再上浮 25% 作为余量，最后钳制到
+ *       PERF_SPIN_MIN_US..PERF_SPIN_MAX_US；测量结果直接决定混合等待的窗口，
+ *       因此每次运行性能测试都会反映当下宿主机的实际唤醒特性。
  */
 uint32_t perf_spin_calibrate(uint32_t samples)
 {
@@ -964,7 +964,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
     for (index = 0u; index < effective; index++) {
         deadline_ns = perf_clock_now_ns() + PERF_SPIN_CALIB_SLEEP_NS;
         if (deadline_ns <= PERF_SPIN_CALIB_SLEEP_NS) {
-            /* ʱ�Ӳ�����ʱ��������ֵ�� */
+            /* 时钟不可用时保留兜底值。 */
             goto out;
         }
         sleep_status = perf_sleep_until_ns(deadline_ns);
@@ -979,7 +979,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
         overrun[index] = overrun_ns;
     }
 
-    /* ȡ 99 ��λ��������������������ֻ�����٣������ɺ��ԡ� */
+    /* 取 99 分位：先做插入排序，样本量只有数百，开销可忽略。 */
     for (index = 1u; index < effective; index++) {
         overrun_ns = overrun[index];
         sorted_index = index;
@@ -990,7 +990,7 @@ uint32_t perf_spin_calibrate(uint32_t samples)
         overrun[sorted_index] = overrun_ns;
     }
     overrun_ns = overrun[(effective * 99u) / 100u];
-    /* �ϸ� 25% �������ٰ����뻻��Ϊ΢�롣 */
+    /* 上浮 25% 余量，再把纳秒换算为微秒。 */
     overrun_ns = overrun_ns + (overrun_ns / 4u);
     suggested = (uint32_t)(overrun_ns / 1000ull);
     if (suggested < PERF_SPIN_MIN_US) {
@@ -1006,11 +1006,11 @@ out:
 }
 
 /*
- * ���ܣ���ȡ�������ۼ����ĵ� CPU ʱ�䡣
- * ��Σ��ޡ�
- * ����ֵ���ɹ������ۼ� CPU ʱ�䣨��λ΢�룩����ȡʧ�ܷ��� 0��
- * ��ע������ CLOCK_PROCESS_CPUTIME_ID�����ڼ���ý�����ͳ�������ڵ� CPU
- *       ռ���ʡ�
+ * 功能：读取本进程累计消耗的 CPU 时间。
+ * 入参：无。
+ * 返回值：成功返回累计 CPU 时间（单位微秒）；读取失败返回 0。
+ * 备注：基于 CLOCK_PROCESS_CPUTIME_ID，用于计算该进程在统计区间内的 CPU
+ *       占用率。
  */
 uint64_t perf_process_cpu_us(void)
 {
@@ -1029,11 +1029,11 @@ uint64_t perf_process_cpu_us(void)
 }
 
 /*
- * ���ܣ�����һ�� CPU Ƭ�Σ��� "3" �� "0-3"��
- * ��� text��Ƭ���ı������ɵ��÷������Žضϣ�����Ϊ�ա�
- * ��� range_start/range_end���������˵㣬���˶�����
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ��ʽ�Ƿ������䷴��
- * ��ע��ֻ����ʮ��������������һ�����ַ������������ɵ��÷�������顣
+ * 功能：解析一个 CPU 片段，如 "3" 或 "0-3"。
+ * 入参 text：片段文本，已由调用方按逗号截断，不得为空。
+ * 入参 range_start/range_end：输出区间端点，两端都含。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示格式非法或区间反向。
+ * 备注：只接受十进制数字与至多一个连字符；区间上限由调用方继续检查。
  */
 static int perf_cpus_parse_range(const char *text, unsigned long *range_start,
                                  unsigned long *range_end)
@@ -1109,12 +1109,12 @@ out:
 }
 
 /*
- * ���ܣ����� CPU �б��ı����� "0"��"0,1"��"0-3"��"0-1,4,6-7"��
- * ��� text�����ŷָ����б�������Ϊ�ա�
- * ��� cpus��������飻max_cpus Ϊ������ɵ�Ԫ�ظ�����
- * ��� count������������� CPU ����������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ��ʽ�Ƿ������䷴��򳬳����ޡ�
- * ��ע���������˺��˵㣻�ظ� CPU ��Ϊ�Ƿ�����������ӳ��������塣
+ * 功能：解析 CPU 列表文本，如 "0"、"0,1"、"0-3"、"0-1,4,6-7"。
+ * 入参 text：逗号分隔的列表，不得为空。
+ * 入参 cpus：输出数组；max_cpus 为其可容纳的元素个数。
+ * 入参 count：输出解析出的 CPU 个数，不得为空。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示格式非法、区间反向或超出上限。
+ * 备注：区间两端含端点；重复 CPU 视为非法，避免拓扑映射出现歧义。
  */
 int perf_cpus_parse(const char *text, int *cpus, uint32_t max_cpus,
                     uint32_t *count)
@@ -1155,7 +1155,7 @@ int perf_cpus_parse(const char *text, int *cpus, uint32_t max_cpus,
 
     cursor = buffer;
     while (*cursor != '\0') {
-        /* ȡ��һ�����ŷָ���Ƭ�Σ����͵ؽضϡ� */
+        /* 取下一个逗号分隔的片段，并就地截断。 */
         token_end = strchr(cursor, ',');
         if (token_end != NULL) {
             *token_end = '\0';
@@ -1205,10 +1205,10 @@ out:
 }
 
 /*
- * ���ܣ��ѵ�ǰ�̰߳󶨵�ָ�� CPU��
- * ��� cpu��Ŀ�� CPU ��ţ�PERF_CPU_NONE ��ʾ�����󶨡�
- * ����ֵ��PERF_OK ��ʾ�ɹ�������󶨣�PERF_ERR ��ʾ sched_setaffinity ʧ�ܡ�
- * ��ע��ֻӰ������̣߳�ʧ��ʱ��ӡ errno ���ڶ�λ���� CPU ���ơ�
+ * 功能：把当前线程绑定到指定 CPU。
+ * 入参 cpu：目标 CPU 编号；PERF_CPU_NONE 表示不做绑定。
+ * 返回值：PERF_OK 表示成功或无需绑定；PERF_ERR 表示 sched_setaffinity 失败。
+ * 备注：只影响调用线程；失败时打印 errno 便于定位容器 CPU 限制。
  */
 int perf_cpu_bind(int cpu)
 {
@@ -1233,7 +1233,7 @@ int perf_cpu_bind(int cpu)
         saved_errno = errno;
         fprintf(stderr, "perf: sched_setaffinity cpu=%d failed: %s\n",
                       cpu, strerror(saved_errno));
-        /* �������ʧ�ܲ��ı��˳�״̬ */
+        /* 错误输出失败不改变退出状态 */
         result = PERF_ERR;
     }
 
@@ -1242,11 +1242,11 @@ out:
 }
 
 /*
- * ���ܣ���ȡ��ǰ��������ʹ�õ� CPU ���ϡ�
- * ��� cpus��������飻max_cpus Ϊ��������
- * ��� count����� CPU ����������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ sched_getaffinity ʧ�ܻ򼯺�Ϊ�ա�
- * ��ע������� CPU ����������У�Ĭ�� --cpus ��ȡ�ü��ϡ�
+ * 功能：读取当前进程允许使用的 CPU 集合。
+ * 入参 cpus：输出数组；max_cpus 为其容量。
+ * 入参 count：输出 CPU 个数，不得为空。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示 sched_getaffinity 失败或集合为空。
+ * 备注：结果按 CPU 编号升序排列，默认 --cpus 即取该集合。
  */
 int perf_cpus_current(int *cpus, uint32_t max_cpus, uint32_t *count)
 {
@@ -1277,7 +1277,7 @@ int perf_cpus_current(int *cpus, uint32_t max_cpus, uint32_t *count)
         saved_errno = errno;
         fprintf(stderr, "perf: sched_getaffinity failed: %s\n",
                       strerror(saved_errno));
-        /* �������ʧ�ܲ��ı��˳�״̬ */
+        /* 错误输出失败不改变退出状态 */
         result = PERF_ERR;
         goto out;
     }
@@ -1305,11 +1305,11 @@ out:
 }
 
 /*
- * ���ܣ��� CPU �����ʽ��Ϊ "0,1" ��ʽ���ı���
- * ��� cpus��CPU ���飻count��Ԫ�ظ�����
- * ��� text�������������text_size Ϊ���ֽ�����
- * ����ֵ��PERF_OK ��ʾ�ɹ���PERF_ERR ��ʾ���������㡣
- * ��ע�����ʧ�ܲ��ı�����˳�״̬�����÷������顣
+ * 功能：把 CPU 数组格式化为 "0,1" 形式的文本。
+ * 入参 cpus：CPU 数组；count：元素个数。
+ * 入参 text：输出缓冲区；text_size 为其字节数。
+ * 返回值：PERF_OK 表示成功；PERF_ERR 表示缓冲区不足。
+ * 备注：输出失败不改变程序退出状态，调用方按需检查。
  */
 int perf_cpus_format(const int *cpus, uint32_t count, char *text,
                      size_t text_size)
@@ -1349,20 +1349,20 @@ out:
 }
 
 /*
- * ���ܣ��ļ�դ�������ڶ�� perf ����֮��ͬ���������ڡ�
- * ��� path��դ���ļ�·�������÷�������ÿ�ֿ�ʼǰɾ�����ļ���
- * ��� tag��������д��ı�ʶ�У��� "rx0"��"tx1"��
- * ��� expected����Ҫ����ı�ʶ���������������ӷ�����������
- * ��� timeout_ms����ȴ���������
- * ��� lead_ns����������������̽������ѭ������ǰ����
- * ��� start_ns�����ͳһ������㣨����ʱ�����룩������Ϊ�ա�
- * ����ֵ��PERF_OK ��ʾ�Ѽ��벢ȡ��ͳһ��㣻PERF_ERR ��ʾ��ʱ��д���
- *         ʱ��ʧ�ܡ�
- * ��ע�����н����� O_APPEND ׷��һ�к���ѯ������������ɵ�һ���ɹ���ռ
- *       ���� "<path>.start" �Ľ������ͳһ�������д��ȥ��������̶�ȡ
- *       ͬһ��ֵ����ȹ̶� sleep��դ����֤ TX һ���ȵ�ȫ�� RX ע����ɣ�
- *       ���� plx_shm_reserve �� active_subscribers==0 ʱ��Ĭ�����׶ΰ���
- *       ͬʱ�����н��̵ļ�ʱ��������ͬһʱ�̡�
+ * 功能：文件栅栏，用于多个 perf 进程之间同步启动窗口。
+ * 入参 path：栅栏文件路径，调用方负责在每轮开始前删除旧文件。
+ * 入参 tag：本进程写入的标识行，如 "rx0"、"tx1"。
+ * 入参 expected：需要集齐的标识行数（订阅者数加发布者数）。
+ * 入参 timeout_ms：最长等待毫秒数。
+ * 入参 lead_ns：集齐后留给各进程进入测量循环的提前量。
+ * 入参 start_ns：输出统一窗口起点（单调时钟纳秒），不得为空。
+ * 返回值：PERF_OK 表示已集齐并取得统一起点；PERF_ERR 表示超时、写入或
+ *         时钟失败。
+ * 备注：所有进程以 O_APPEND 追加一行后轮询行数；集齐后由第一个成功独占
+ *       创建 "<path>.start" 的进程算出统一窗口起点写进去，其余进程读取
+ *       同一数值。相比固定 sleep，栅栏保证 TX 一定等到全部 RX 注册完成，
+ *       避免 plx_shm_reserve 在 active_subscribers==0 时静默丢弃首段包，
+ *       同时让所有进程的计时窗口落在同一时刻。
  */
 int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
                       uint32_t timeout_ms, uint64_t lead_ns, uint64_t *start_ns)
@@ -1412,10 +1412,10 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
         result = PERF_ERR;
         goto out;
     }
-    (void)close(fd); /* ���ϵǼ�д����ɣ�����ͨ������ֻ������ѯ�� */
+    (void)close(fd); /* 屏障登记写入完成，后续通过独立只读打开轮询。 */
     fd = -1;
 
-    /* �׶�һ����ѯ����ֱ�����룻ÿ 1 ms һ�Σ�����æ��ռ�� CPU�� */
+    /* 阶段一：轮询行数直到集齐；每 1 ms 一次，避免忙等占满 CPU。 */
     for (;;) {
         poll_fd = open(path, O_RDONLY | O_CLOEXEC);
         if (poll_fd < 0) {
@@ -1423,7 +1423,7 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
             goto out;
         }
         read_size = read(poll_fd, buffer, sizeof(buffer) - 1u);
-        (void)close(poll_fd); /* ֻ����ѯ����ر�ʧ�ܲ�Ӱ���Ѷ��ֽ����жϡ� */
+        (void)close(poll_fd); /* 只读轮询句柄关闭失败不影响已读字节数判断。 */
         poll_fd = -1;
         if (read_size < 0) {
             result = PERF_ERR;
@@ -1447,7 +1447,7 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
                           "perf: barrier timeout at %s (need %u entries, "
                           "have %u)\n",
                           path, (unsigned int)expected, (unsigned int)lines);
-            /* �������ʧ�ܲ��ı�ͬ����� */
+            /* 错误输出失败不改变同步结果 */
             result = PERF_ERR;
             goto out;
         }
@@ -1458,7 +1458,7 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
         }
     }
 
-    /* �׶ζ����ȵ��߶�ռ���������ļ���д��ͳһ��㡣 */
+    /* 阶段二：先到者独占创建派生文件并写入统一起点。 */
     written = (ssize_t)snprintf(start_path, sizeof(start_path), "%s.start", path);
     if ((written <= 0) || ((size_t)written >= sizeof(start_path))) {
         result = PERF_ERR;
@@ -1484,17 +1484,17 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
             result = PERF_ERR;
             goto out;
         }
-        (void)close(fd); /* ͳһ����ļ���д�룬�رս�����ı� leader ��㡣 */
+        (void)close(fd); /* 统一起点文件已写入，关闭结果不改变 leader 起点。 */
         fd = -1;
         *start_ns = proposed_ns;
     }
 
-    /* �׶������� leader ��ѯ�����ļ���ֱ�������Ϸ���㡣 */
+    /* 阶段三：非 leader 轮询派生文件，直到读到合法起点。 */
     while ((leader == false) && (*start_ns == 0ull)) {
         poll_fd = open(start_path, O_RDONLY | O_CLOEXEC);
         if (poll_fd >= 0) {
             read_size = read(poll_fd, start_text, sizeof(start_text) - 1u);
-            (void)close(poll_fd); /* ֻ����ѯ����ر�ʧ�ܲ�Ӱ���Ѷ����ݡ� */
+            (void)close(poll_fd); /* 只读轮询句柄关闭失败不影响已读内容。 */
             poll_fd = -1;
             if (read_size > 0) {
                 start_text[read_size] = '\0';
@@ -1510,7 +1510,7 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
             fprintf(stderr,
                           "perf: barrier start timestamp timeout at %s\n",
                           start_path);
-            /* �������ʧ�ܲ��ı�ͬ����� */
+            /* 错误输出失败不改变同步结果 */
             result = PERF_ERR;
             goto out;
         }
@@ -1523,10 +1523,10 @@ int perf_barrier_sync(const char *path, const char *tag, uint32_t expected,
 
 out:
     if (fd >= 0) {
-        (void)close(fd); /* ����·�������������̷����롣 */
+        (void)close(fd); /* 清理路径不覆盖主流程返回码。 */
     }
     if (poll_fd >= 0) {
-        (void)close(poll_fd); /* ����·�������������̷����롣 */
+        (void)close(poll_fd); /* 清理路径不覆盖主流程返回码。 */
     }
     return result;
 }

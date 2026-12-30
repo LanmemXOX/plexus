@@ -1,13 +1,13 @@
 /*
- * �ļ���internal.h
- * �������ڣ�2026-11-06
- * ���ܣ����� API ���빲���ڴ���֮�����С�ڲ���Լ��
- * ��ʷ��
- *   2026-11-12 �� socket ���ͺͶ˵㻺��������������ˡ�
- *   2026-11-26 �ü�Ϊֻ���������ڴ��ˣ�ɾ�������ں��ѡ�������ݱ�֡������
- *   2026-11-26 ������������˵��������ͷ�ļ�����βע�͡�
- *   2026-12-03 �����ĸ�Ϊ�����б���ÿ�����Ķ������лص��ͺ�˰󶨡�
- *   2026-12-28 ���°� doc/coding-standards.md ͳһͷ�ļ�����������롣
+ * 文件：internal.h
+ * 创建日期：2026-11-06
+ * 功能：公共 API 层与共享内存后端之间的最小内部契约。
+ * 历史：
+ *   2026-11-12 将 socket 类型和端点缓存完整移入具体后端。
+ *   2026-11-26 裁剪为只保留共享内存后端，删除编译期后端选择与数据报帧解析。
+ *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
+ *   2026-12-03 上下文改为订阅列表，每个订阅独立持有回调和后端绑定。
+ *   2026-12-28 按新版 doc/coding-standards.md 统一头文件保护宏与编码。
  */
 #ifndef PLEXUS_INTERNAL_H_
 #define PLEXUS_INTERNAL_H_
@@ -28,11 +28,11 @@ typedef struct plx_subscription_s plx_subscription_t;
 typedef struct plx_shm_state_s {
     int arena_fd;
     int control_fd;
-    uint32_t connection_id;      /* daemon ����Ŀ������� ID (0..255) */
-    bool connection_known;       /* �Ƿ��Ѵӿ�����Ӧȡ������ ID */
-    bool invalid;                /* ������ʧ�ܺ�������ʧЧ���������� plx_open */
-    bool waitv_supported;        /* futex_waitv �����Գ־û��� */
-    plx_shm_topic_t *last_topic; /* 1-entry topic ���һ��� */
+    uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
+    bool connection_known;       /* 是否已从控制响应取得连接 ID */
+    bool invalid;                /* 控制面失败后上下文失效，必须重新 plx_open */
+    bool waitv_supported;        /* futex_waitv 可用性持久缓存 */
+    plx_shm_topic_t *last_topic; /* 1-entry topic 查找缓存 */
     plx_shm_topic_t *topics;
 } plx_shm_state_t;
 
@@ -41,8 +41,8 @@ struct plx_subscription_s {
     char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
     void *user_data;
-    plx_shm_topic_t *topic_entry; /* ���������ĳ��е� topic ӳ�䡣 */
-    uint64_t cursor;              /* �����ѵ������汾�� */
+    plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
+    uint64_t cursor;              /* 已消费的样本版本。 */
     plx_subscription_t *next;
 };
 
@@ -51,43 +51,43 @@ struct plx_ctx_s {
     plx_subscription_t *subscriptions;
     plx_sub_id_t next_sub_id;
     size_t subscription_count;
-    size_t poll_start;        /* ��һ�� poll ɨ����㣬��֤�ඩ����ת��ƽ */
-    _Atomic int poll_guard;   /* �ܾ������벢�� poll */
+    size_t poll_start;        /* 下一轮 poll 扫描起点，保证多订阅轮转公平 */
+    _Atomic int poll_guard;   /* 拒绝重入与并发 poll */
 };
 
 /*
- * ���ܣ������ȶ��� FNV-1a 64 λ topic ��ϣ��
- * ��� topic���Ѿ�У��ķǿ��ַ�����
- * ����ֵ�����ڱ�����Դ������ 64 λ��ϣ��
- * ��ע����ϣֻ�������ɱ�����Դ�������ղ�������ȷ�ַ���ƥ�䡣
+ * 功能：计算稳定的 FNV-1a 64 位 topic 哈希。
+ * 入参 topic：已经校验的非空字符串。
+ * 返回值：用于本机资源命名的 64 位哈希。
+ * 备注：哈希只用于生成本机资源名，接收侧仍做精确字符串匹配。
  */
 uint64_t plx_internal_topic_hash(const char *topic);
 
 /*
- * ���ܣ�У�� topic �ǿ��ҳ��Ȳ����� PLX_MAX_TOPIC��
- * ��� topic����У���ַ���������Ϊ��ָ�롣
- * ���� topic_len����ѡ��ʵ�ʳ��ȡ�
- * ����ֵ���Ϸ����� true�����򷵻� false��
- * ��ע��ʹ���н� strnlen������ȡ PLX_MAX_TOPIC+1 �ֽ��������ݡ�
+ * 功能：校验 topic 非空且长度不超过 PLX_MAX_TOPIC。
+ * 入参 topic：待校验字符串，允许为空指针。
+ * 出参 topic_len：可选的实际长度。
+ * 返回值：合法返回 true，否则返回 false。
+ * 备注：使用有界 strnlen，不读取 PLX_MAX_TOPIC+1 字节以外内容。
  */
 bool plx_internal_valid_topic(const char *topic, size_t *topic_len);
 
-/* ����ͣ�ٹ��ӽ׶Σ����� PLX_TEST_HOOKS ��������Ч�� */
-#define PLX_TEST_STAGE_RESERVED 1        /* ��ռ��׼��д��SeqLock ���ݱ����� */
-#define PLX_TEST_STAGE_CLAIMED 2         /* �Ѷ�ռ��λ����δд payload */
-#define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* ��λ SeqLock �ѱ�ż����δ�л� active_idx */
-#define PLX_TEST_STAGE_COMMITTED 4       /* ���л� active_idx����δ��������/���� */
-#define PLX_TEST_STAGE_PRE_WAIT 5        /* �Ѷ���ɨ�裬��δ���� futex �ȴ� */
-#define PLX_TEST_STAGE_ACTIVE_READ 6     /* ��ѡ�� active �±꣬��δ��ȡ�� */
-#define PLX_TEST_STAGE_DIRECT_DOORBELL 7 /* ֱ���Ѹ������壬��δ���ȴ�λ */
+/* 测试停顿钩子阶段；仅在 PLX_TEST_HOOKS 构建中有效。 */
+#define PLX_TEST_STAGE_RESERVED 1        /* 已占槽准备写（SeqLock 兼容别名） */
+#define PLX_TEST_STAGE_CLAIMED 2         /* 已独占槽位，尚未写 payload */
+#define PLX_TEST_STAGE_SLOT_COMMITTED 3  /* 槽位 SeqLock 已变偶，尚未切换 active_idx */
+#define PLX_TEST_STAGE_COMMITTED 4       /* 已切换 active_idx，尚未递增门铃/唤醒 */
+#define PLX_TEST_STAGE_PRE_WAIT 5        /* 已二次扫描，尚未进入 futex 等待 */
+#define PLX_TEST_STAGE_ACTIVE_READ 6     /* 已选定 active 下标，尚未读取槽 */
+#define PLX_TEST_STAGE_DIRECT_DOORBELL 7 /* 直唤已更新门铃，尚未检查等待位 */
 
 #ifdef PLX_TEST_HOOKS
-/* �ɲ��Գ���ֵ��stage ȡ����ĺ꣬position ���׶α�ʾ���±��汾�š� */
+/* 由测试程序赋值；stage 取上面的宏，position 按阶段表示槽下标或版本号。 */
 extern void (*plx_test_hook)(int stage, uint64_t position);
 #endif
 
-/* ����Ϊ���ʵ�ֹ��ӣ������빫��ͷ�ļ�һ�£�
- * ǰ����������Ƕ״̬����������ӳ�䡢�շ���ͳ�ơ� */
+/* 以下为后端实现钩子，语义与公共头文件一致：
+ * 前两个管理内嵌状态，其余用于映射、收发及统计。 */
 void plx_backend_init(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
