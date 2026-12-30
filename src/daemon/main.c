@@ -14,6 +14,7 @@
  *   2026-12-25 协议 v13：固定 4 槽 SeqLock 池，默认 direct 直唤，保留 daemon 可选模式。
  *   2026-12-28 按新版 doc/coding-standards.md 统一单一出口、释放置空、变量声明与返回值检查。
  *   2026-12-28 协议 v14：删除合并通知，保留断连兜底唤醒。
+ *   2026-12-30 v15 支持传递描述符、容量限制和分离的通知表。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -62,6 +63,7 @@ typedef struct plxd_topic_record_s {
     uint64_t offset;
     uint64_t region_size;
     uint64_t capacity;
+    int large_fd;
     size_t refcount;
     bool active;
 } plxd_topic_record_t;
@@ -71,11 +73,17 @@ typedef struct plxd_client_s {
     uint32_t connection_id; /* 客户端槽下标，即共享内存等待位图与槽 owner 使用的连接 ID */
     size_t topic_count;
     size_t topics[PLXD_MAX_CLIENT_TOPICS];
+    pid_t pid;
+    uint64_t bytes;
 } plxd_client_t;
 
 typedef struct plxd_state_s {
     int lock_fd;
     int arena_fd;
+    int meta_fd;
+    plx_meta_t *meta;
+    uint64_t arena_limit;
+    uint64_t client_limit;
     int listen_fd;
     size_t page_size;
     uint64_t arena_used;
@@ -96,26 +104,16 @@ typedef struct plxd_state_s {
 } plxd_state_t;
 
 static volatile sig_atomic_t s_plxd_stop = 0;
+static volatile sig_atomic_t s_plxd_detail = 0;
 
 /* 信号处理函数只设置退出标志。 */
 static void plxd_handle_signal(int signal_number)
 {
-    (void)signal_number;
-    s_plxd_stop = 1;
-}
-
-/* 按给定格式生成当前用户的 daemon 资源名。 */
-static int plxd_format_name(char *buf, size_t size, const char *format)
-{
-    unsigned long uid = (unsigned long)getuid();
-    int written = 0;
-    int result = PLX_OK;
-
-    written = snprintf(buf, size, format, uid);
-    if (written < 0 || (size_t)written >= size) {
-        result = PLX_ERR_IO;
+    if (signal_number == SIGUSR1) {
+        s_plxd_detail = 1;
+    } else {
+        s_plxd_stop = 1;
     }
-    return result;
 }
 
 /* 格式化当前用户的 daemon 资源名称。 */
@@ -123,17 +121,17 @@ static int plxd_format_paths(plxd_state_t *state)
 {
     int result = PLX_OK;
 
-    result = plxd_format_name(state->arena_name, sizeof(state->arena_name),
+    result = plx_internal_name(state->arena_name, sizeof(state->arena_name),
                               PLXD_SHM_NAME_FORMAT);
     if (result != PLX_OK) {
         goto out;
     }
-    result = plxd_format_name(state->socket_path, sizeof(state->socket_path),
+    result = plx_internal_name(state->socket_path, sizeof(state->socket_path),
                               PLXD_SOCKET_PATH_FORMAT);
     if (result != PLX_OK) {
         goto out;
     }
-    result = plxd_format_name(state->lock_path, sizeof(state->lock_path),
+    result = plx_internal_name(state->lock_path, sizeof(state->lock_path),
                               PLXD_LOCK_PATH_FORMAT);
 
 out:
@@ -382,6 +380,11 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
         result = PLX_ERR_LIMIT;
         goto out;
     }
+    if (record->requested_size > state->client_limit - client->bytes) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    client->bytes += record->requested_size;
     client->topics[client->topic_count] = record_index;
     client->topic_count++;
     record->refcount++;
@@ -462,6 +465,12 @@ static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
     }
     hash = plx_internal_topic_hash(record->topic);
     plxd_topic_index_delete(state, record->topic, hash);
+    atomic_store(&((plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset))->state, 0u);
+    atomic_store(&state->meta[record_index].generation, 0u);
+    if (record->large_fd >= 0) {
+        (void)close(record->large_fd);
+        record->large_fd = -1;
+    }
     record->active = false;
     record->refcount = 0u;
     record->topic[0] = '\0';
@@ -478,74 +487,26 @@ out:
     return;
 }
 
-/*
- * 回收指定连接在该 topic 上遗留的槽归属。
- * - 清理 slot_owner == connection_id + 1u 的槽位归属；
- * - 奇数 seq 的半写槽绝不提升为 active；
- * - 偶数 seq 且 version 大于当前 active 版本的槽，补推进为 active，避免消息泄漏。
- */
+/* Connection IDs cannot be reused until this single-threaded cleanup ends. */
 static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
 {
-    plx_shm_slot_t *slots = NULL;
-    uint64_t ctrl = 0u;
-    uint64_t next_ctrl = 0u;
-    uint64_t seq = 0u;
-    uint64_t ver = 0u;
-    uint64_t active_ver = 0u;
-    uint64_t best_ver = 0u;
-    uint32_t owner_token = connection_id + 1u;
-    uint32_t active = 0u;
-    uint32_t best_idx = 0u;
-    uint32_t index = 0u;
-    uint32_t reclaimed = 0u;
-    bool has_best = false;
-    bool swapped = false;
+    plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
+    uint32_t index;
+    uint64_t seq, version;
 
-    slots = (plx_shm_slot_t *)(ring + 1);
-    ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
-    for (;;) {
-        active = PLX_TB_ACTIVE(ctrl);
-        active_ver = atomic_load_explicit(&slots[active].version,
-                                          memory_order_acquire);
-        next_ctrl = ctrl;
-        best_ver = active_ver;
-        best_idx = active;
-        has_best = false;
-        reclaimed = 0u;
-        for (index = 0u; index < PLX_SHM_SLOT_COUNT; index++) {
-            if (PLX_TB_OWNER(ctrl, index) != owner_token) {
-                continue;
-            }
-            seq = atomic_load_explicit(&slots[index].seq, memory_order_acquire);
-            if ((seq & 1u) == 0u) {
-                ver = atomic_load_explicit(&slots[index].version,
-                                           memory_order_acquire);
-                if (ver > best_ver) {
-                    best_ver = ver;
-                    best_idx = index;
-                    has_best = true;
-                }
-            }
-            next_ctrl = PLX_TB_SET_OWNER(next_ctrl, index, 0u);
-            reclaimed++;
+    for (index = 0u; index < PLX_SHM_SLOT_COUNT; ++index) {
+        if (atomic_load_explicit(&ring->owner[index], memory_order_acquire)
+                != connection_id + 1u) {
+            continue;
         }
-        if (reclaimed == 0u) {
-            goto out;
+        seq = atomic_load_explicit(&slots[index].seq, memory_order_acquire);
+        if ((seq & 1u) == 0u) {
+            version = atomic_load_explicit(&slots[index].version, memory_order_acquire);
+            plx_shm_advance(ring, index, version);
         }
-        if (has_best) {
-            next_ctrl = PLX_TB_SET_ACTIVE(next_ctrl, best_idx);
-        }
-        next_ctrl = PLX_TB_BUMP_GEN(next_ctrl);
-        swapped = atomic_compare_exchange_weak_explicit(&ring->ctrl, &ctrl, next_ctrl,
-                memory_order_acq_rel, memory_order_acquire);
-        if (swapped == true) {
-            s_plxd_reclaimed_slots += (uint64_t)reclaimed;
-            goto out;
-        }
+        atomic_store_explicit(&ring->owner[index], 0u, memory_order_release);
+        s_plxd_reclaimed_slots++;
     }
-
-out:
-    return;
 }
 
 /* 关闭并清空一个客户端会话。 */
@@ -558,6 +519,8 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
     size_t word_index = connection_id / 64u;
     size_t index = 0u;
     size_t record_index = 0u;
+    plx_meta_t *meta = NULL;
+    size_t slot = 0u;
     long wake_rv = 0;
     int rv = 0;
 
@@ -577,17 +540,22 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         }
         ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
         plxd_reclaim_slots(ring, connection_id);
-        if ((atomic_load_explicit(&ring->waiter_bitmap[word_index],
+        meta = &state->meta[record_index];
+        (void)atomic_fetch_and(&meta->subscribers[word_index], ~mask);
+        for (slot = 0u; slot < PLX_SHM_SLOT_COUNT; slot++) {
+            (void)atomic_fetch_and(&meta->readers[slot][word_index], ~mask);
+        }
+        if ((atomic_load_explicit(&meta->waiter_bitmap[word_index],
                                   memory_order_acquire) & mask) != 0u) {
-            (void)atomic_fetch_and_explicit(&ring->waiter_bitmap[word_index], ~mask,
+            (void)atomic_fetch_and_explicit(&meta->waiter_bitmap[word_index], ~mask,
                                             memory_order_acq_rel);
         }
 
         /* 即使未回收槽位，写者仍可能在切换 active_idx 后、递增门铃前退出。 */
         /* 先递增门铃再检查剩余等待者，与读者入睡路径保持 seq_cst 配对。 */
-        (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
-        if (plx_shm_has_waiters(ring)) {
-            wake_rv = syscall(SYS_futex, (uint32_t *)(void *)&ring->doorbell,
+        (void)atomic_fetch_add_explicit(&meta->doorbell, 1u, memory_order_seq_cst);
+        if (plx_shm_has_waiters(meta)) {
+            wake_rv = syscall(SYS_futex, (uint32_t *)(void *)&meta->doorbell,
                               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
             (void)wake_rv; /* 没有等待者时唤醒数为 0，不作为错误。 */
         }
@@ -694,7 +662,7 @@ static int plxd_alloc_region(plxd_state_t *state, uint64_t size,
         goto out;
     }
     end = state->arena_used + size;
-    if (end > PLXD_MAX_ARENA_BYTES) {
+    if (end > state->arena_limit) {
         result = PLX_ERR_NOMEM;
         goto out;
     }
@@ -717,6 +685,11 @@ static void plxd_initialize_ring(plxd_state_t *state,
     plx_shm_slot_t *slots = NULL;
     size_t index = 0u;
     size_t word = 0u;
+    plx_meta_t *meta = &state->meta[record - state->topics];
+
+    memset(meta, 0, sizeof(*meta));
+    memcpy(meta->topic, record->topic, sizeof(meta->topic));
+    atomic_init(&meta->busy, 0u);
 
     ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
     memset(ring, 0, sizeof(*ring));
@@ -731,22 +704,31 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->state, 0u);
     atomic_init(&ring->ctrl, 0u);
     atomic_init(&ring->pub_seq, 0u);
-    atomic_init(&ring->doorbell, 0u);
-    atomic_init(&ring->publish_count, 0u);
-    atomic_init(&ring->wake_calls, 0u);
+    atomic_init(&meta->doorbell, 0u);
+    atomic_init(&meta->publish_count, 0u);
+    atomic_init(&meta->wake_calls, 0u);
     for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
-        atomic_init(&ring->waiter_bitmap[index], 0u);
+        atomic_init(&meta->waiter_bitmap[index], 0u);
+        atomic_init(&meta->subscribers[index], 0u);
+        for (word = 0u; word < PLX_SHM_SLOT_COUNT; word++) {
+            atomic_init(&meta->readers[word][index], 0u);
+        }
     }
     s_plxd_generation++;
     if (s_plxd_generation == 0u) {
         s_plxd_generation++;
     }
+    atomic_init(&meta->generation, s_plxd_generation);
     atomic_init(&ring->generation, s_plxd_generation);
     slots = (plx_shm_slot_t *)(ring + 1);
     for (index = 0u; index < PLX_SHM_SLOT_COUNT; index++) {
+        atomic_init(&ring->owner[index], 0u);
         atomic_init(&slots[index].seq, 0u);
         atomic_init(&slots[index].version, 0u);
         atomic_init(&slots[index].payload_len, 0u);
+        atomic_init(&slots[index].age_ns, 0u);
+        atomic_init(&slots[index].stamp_ns, 0u);
+        atomic_init(&slots[index].source_version, 0u);
         for (word = 0u; word < PLX_SHM_PAYLOAD_WORDS; word++) {
             atomic_init(&slots[index].payload[word], 0u);
         }
@@ -795,7 +777,13 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
     }
-    result = plxd_region_layout((size_t)request->max_size, state->page_size,
+    if (request->max_size > PLX_LARGE_MAX || request->max_size > SIZE_MAX / PLX_SHM_SLOT_COUNT ||
+        request->max_size > state->client_limit) {
+        result = PLX_ERR_LIMIT;
+        goto out;
+    }
+    result = plxd_region_layout(request->max_size >= PLX_LARGE_THRESHOLD ?
+                                PLX_SHM_MIN_REGION_SIZE : (size_t)request->max_size, state->page_size,
                                 &region_size, &capacity);
     if (result != PLX_OK) {
         goto out;
@@ -812,7 +800,8 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
     } else {
         /* 尚无记录，不可能重复引用；先检查会话是否还有空间。 */
-        if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
+        if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS ||
+            request->max_size > state->client_limit - client->bytes) {
             result = PLX_ERR_LIMIT;
             goto out;
         }
@@ -837,9 +826,30 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         if (result != PLX_OK) {
             goto out;
         }
+        /* Reserve only pages we touch, even when /dev/shm is nearly full. */
+        if (posix_fallocate(state->arena_fd, (off_t)offset, PLX_SHM_MIN_REGION_SIZE) != 0 ||
+            posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
+            (void)plxd_free_region(state, offset, region_size);
+            result = PLX_ERR_NOMEM;
+            goto out;
+        }
         record = &state->topics[record_index];
         memset(record, 0, sizeof(*record));
         memcpy(record->topic, request->topic, topic_len + 1u);
+        record->large_fd = -1;
+        if (request->max_size >= PLX_LARGE_THRESHOLD) {
+            record->large_fd = memfd_create("plx-large", MFD_CLOEXEC);
+            if (record->large_fd < 0 ||
+                ftruncate(record->large_fd, (off_t)(request->max_size * PLX_SHM_SLOT_COUNT)) < 0) {
+                if (record->large_fd >= 0) {
+                    (void)close(record->large_fd);
+                    record->large_fd = -1;
+                }
+                (void)plxd_free_region(state, offset, region_size);
+                result = PLX_ERR_NOMEM;
+                goto out;
+            }
+        }
         record->requested_size = request->max_size;
         record->offset = offset;
         record->region_size = region_size;
@@ -861,12 +871,40 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         goto out;
     }
+    response->meta_index = record_index;
     response->offset = record->offset;
     response->region_size = record->region_size;
     response->capacity = record->capacity;
 
 out:
     return result;
+}
+
+/* 使用同一条控制消息传递数据区、通知表和可选的大对象描述符。 */
+static ssize_t plxd_reply(plxd_state_t *state, int fd, plxd_init_response_t *response)
+{
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(3u * sizeof(int))]; } control;
+    struct iovec iov = {response, sizeof(*response)};
+    struct msghdr msg = {0};
+    struct cmsghdr *cmsg = NULL;
+    int fds[3] = {state->arena_fd, state->meta_fd, -1};
+    size_t bytes = 0u;
+
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1u;
+    if (response->status == PLX_OK) {
+        fds[2] = state->topics[response->meta_index].large_fd;
+        bytes = (fds[2] < 0 ? 2u : 3u) * sizeof(int);
+        memset(&control, 0, sizeof(control));
+        msg.msg_control = control.bytes;
+        msg.msg_controllen = CMSG_SPACE(bytes);
+        cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(bytes);
+        memcpy(CMSG_DATA(cmsg), fds, bytes);
+    }
+    return sendmsg(fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
 /* 处理单个请求；业务错误只写入响应，返回值表示是否保留此连接。 */
@@ -904,7 +942,7 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
         response.status = plxd_allocate_topic(state, client, &request, &response);
     }
     do {
-        io_size = send(client->fd, &response, sizeof(response), MSG_NOSIGNAL);
+        io_size = plxd_reply(state, client->fd, &response);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size != (ssize_t)sizeof(response)) {
         fprintf(stderr, "plexusd: failed to send control response\n");
@@ -935,14 +973,12 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
 {
     struct ucred cred;
     uid_t my_uid = 0;
-    struct timeval timeout;
     socklen_t cred_len = sizeof(cred);
     plxd_client_t *client = NULL;
     int rv = 0;
     int result = PLX_OK;
 
     memset(&cred, 0, sizeof(cred));
-    memset(&timeout, 0, sizeof(timeout));
     rv = getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len);
     my_uid = getuid();
     if (rv < 0 || cred_len != sizeof(cred) || cred.uid != my_uid) {
@@ -954,13 +990,9 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
         result = PLX_ERR_LIMIT;
         goto close_fail;
     }
-    timeout.tv_sec = PLXD_CONTROL_TIMEOUT_SEC;
-    rv = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    if (rv < 0) {
-        result = PLX_ERR_IO;
-        goto close_fail;
-    }
     client->fd = fd;
+    client->bytes = 0u;
+    client->pid = cred.pid;
     client->connection_id = (uint32_t)(client - state->clients);
     client->topic_count = 0u;
     goto out;
@@ -995,12 +1027,14 @@ static void plxd_log_stats(plxd_state_t *state)
     plxd_free_block_t *block = NULL;
     uint64_t now = 0u;
     size_t free_blocks = 0u;
+    size_t i, j;
+    uint64_t busy = 0u, wakes = 0u, subs = 0u, requested = 0u;
 
     now = plxd_monotonic_ns();
     if (now == 0u) {
         goto out;
     }
-    if (s_plxd_last_stats_ns != 0u &&
+    if (!s_plxd_detail && s_plxd_last_stats_ns != 0u &&
         now - s_plxd_last_stats_ns < (uint64_t)PLXD_STATS_INTERVAL_NS) {
         goto out;
     }
@@ -1008,6 +1042,36 @@ static void plxd_log_stats(plxd_state_t *state)
     for (block = state->free_blocks; block != NULL; block = block->next) {
         free_blocks++;
     }
+    for (i = 0u; i < state->topic_count; i++) {
+        if (!state->topics[i].active) {
+            continue;
+        }
+        requested += state->topics[i].requested_size;
+        if (s_plxd_detail) {
+            fprintf(stderr, "plexusd: local_topic=%s bytes=%llu ring=%llu refs=%zu pubs=%llu busy=%llu wakes=%llu\n",
+                    state->topics[i].topic, (unsigned long long)state->topics[i].requested_size,
+                    (unsigned long long)state->topics[i].region_size, state->topics[i].refcount,
+                    (unsigned long long)atomic_load(&state->meta[i].publish_count),
+                    (unsigned long long)atomic_load(&state->meta[i].busy),
+                    (unsigned long long)atomic_load(&state->meta[i].wake_calls));
+        }
+        busy += atomic_load(&state->meta[i].busy);
+        wakes += atomic_load(&state->meta[i].wake_calls);
+        for (j = 0u; j < PLX_SHM_WAITER_WORDS; j++) {
+            subs += __builtin_popcountll(atomic_load(&state->meta[i].subscribers[j]));
+        }
+    }
+    for (i = 0u; i < PLXD_MAX_CLIENTS; i++) {
+        if (state->clients[i].fd >= 0) {
+            fprintf(stderr, "plexusd: client pid=%d topics=%zu requested=%llu\n",
+                    state->clients[i].pid, state->clients[i].topic_count,
+                    (unsigned long long)state->clients[i].bytes);
+        }
+    }
+    s_plxd_detail = 0;
+    fprintf(stderr, "plexusd: arena=%llu requested=%llu interests=%llu busy=%llu wakes=%llu\n",
+            (unsigned long long)state->arena_used, (unsigned long long)requested,
+            (unsigned long long)subs, (unsigned long long)busy, (unsigned long long)wakes);
     fprintf(stderr,
                   "plexusd: stats topics=%zu active_topics=%zu free_blocks=%zu"
                   " reclaimed_slots=%llu\n",
@@ -1049,7 +1113,7 @@ static int plxd_serve(plxd_state_t *state)
             nfds++;
         }
         plxd_log_stats(state);
-        rv = poll(pfds, nfds, PLXD_STATS_INTERVAL_MS);
+        rv = poll(pfds, nfds, 250);
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1109,13 +1173,15 @@ out:
 
 /*
  * 功能：创建并运行唯一的全局共享内存管理 daemon。
- * 入参：无。
+ * 入参：可选的进程、arena 字节配额。
  * 返回值：正常运行并接收退出信号返回 0；初始化或控制循环失败返回 1。
- * 备注：只分配和初始化内存，不读取、写入或转发业务 payload。
  */
-int main(void)
+int main(int argc, char **argv)
 {
-    plxd_state_t state;
+    static plxd_state_t state;
+    char *end = NULL;
+    int arg;
+    uint64_t value;
     plxd_free_block_t *block = NULL;
     struct sockaddr_un address;
     long page_size = 0;
@@ -1129,7 +1195,28 @@ int main(void)
     memset(&address, 0, sizeof(address));
     state.lock_fd = -1;
     state.arena_fd = -1;
+    state.meta_fd = -1;
+    state.arena_limit = PLXD_MAX_ARENA_BYTES;
+    state.client_limit = UINT64_MAX;
     state.listen_fd = -1;
+    for (arg = 1; arg < argc; arg += 2) {
+        if (arg + 1 >= argc) {
+            fprintf(stderr, "usage: plexusd [--client-bytes n] [--arena-bytes n]\n");
+            goto out;
+        }
+        errno = 0;
+        value = strtoull(argv[arg + 1], &end, 10);
+        if (*end || errno || !value || argv[arg + 1][0] == '-') {
+            goto out;
+        }
+        if (!strcmp(argv[arg], "--client-bytes")) {
+            state.client_limit = value;
+        } else if (!strcmp(argv[arg], "--arena-bytes") && value <= PLXD_MAX_ARENA_BYTES) {
+            state.arena_limit = value;
+        } else {
+            goto out;
+        }
+    }
     for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
         state.clients[index].fd = -1;
     }
@@ -1144,13 +1231,16 @@ int main(void)
         fprintf(stderr, "plexusd: failed to install SIGTERM handler\n");
         goto out;
     }
+    if (signal(SIGUSR1, plxd_handle_signal) == SIG_ERR) {
+        goto out;
+    }
     sig_prev = signal(SIGPIPE, SIG_IGN);
     if (sig_prev == SIG_ERR) {
         fprintf(stderr, "plexusd: failed to ignore SIGPIPE\n");
         goto out;
     }
     page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0) {
+    if (page_size <= 0 || (uint64_t)page_size > state.arena_limit) {
         fprintf(stderr, "plexusd: invalid page size\n");
         goto out;
     }
@@ -1186,8 +1276,8 @@ int main(void)
         fprintf(stderr, "plexusd: failed to create arena\n");
         goto out;
     }
-    rv = ftruncate(state.arena_fd, (off_t)state.page_size);
-    if (rv < 0) {
+    rv = posix_fallocate(state.arena_fd, 0, (off_t)state.page_size);
+    if (rv != 0) {
         fprintf(stderr, "plexusd: failed to reserve arena header page\n");
         goto out;
     }
@@ -1205,7 +1295,18 @@ int main(void)
     state.mapping->header_size = sizeof(*state.mapping);
     state.mapping->page_size = (uint32_t)state.page_size;
     state.mapping->mapped_size = state.mapped_size;
-    state.mapping->max_size = PLXD_MAX_ARENA_BYTES;
+    state.mapping->max_size = state.arena_limit;
+    state.meta_fd = memfd_create("plx-meta", MFD_CLOEXEC);
+    if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0) {
+        fprintf(stderr, "plexusd: cannot create notification table\n");
+        goto out;
+    }
+    state.meta = mmap(NULL, PLXD_META_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, state.meta_fd, 0);
+    if (state.meta == MAP_FAILED) {
+        state.meta = NULL;
+        fprintf(stderr, "plexusd: cannot map notification table\n");
+        goto out;
+    }
     state.arena_used = state.page_size;
     state.listen_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (state.listen_fd < 0) {
@@ -1244,6 +1345,12 @@ out:
     if (socket_bound) {
         rv = unlink(state.socket_path);
         (void)rv; /* 不存在的 socket 不影响清理。 */
+    }
+    if (state.meta != NULL) {
+        (void)munmap(state.meta, PLXD_META_BYTES);
+    }
+    if (state.meta_fd >= 0) {
+        (void)close(state.meta_fd);
     }
     if (state.mapping != NULL) {
         rv = munmap(state.mapping, (size_t)state.mapped_size);

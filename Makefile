@@ -1,6 +1,6 @@
 # Plexus build entry point.
 #
-#   make debug    build libplexus.so, plexusd, procTX and procRX
+#   make debug    build library, daemon and demos
 #   make release  build libplexus.so and plexusd (no demos)
 #   make clean    remove the complete build tree
 #
@@ -24,7 +24,7 @@ PLEXUS_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
 PLEXUS_MODE_CPPFLAGS :=
 PLEXUS_MODE_CFLAGS :=
 
-PLEXUS_VERSION := 0.3.1
+PLEXUS_VERSION := 0.4.0
 LIB_MAJOR := 0
 LIB_NAME := libplexus.so
 LIB_SONAME := $(LIB_NAME).$(LIB_MAJOR)
@@ -51,9 +51,10 @@ RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
 LIB_LINK := -L$(LIB_DIR) -lplexus
 COMMON_LIBS := $(LIB_LINK) -pthread -lrt
 
-.PHONY: all debug release clean
+.PHONY: all debug release clean check
 .DELETE_ON_ERROR:
 
+.DEFAULT_GOAL := all
 all: debug
 
 debug: PLEXUS_MODE_CFLAGS += -O0 -g3
@@ -107,6 +108,12 @@ $(OBJ_DIR)/%.o: %.c
 
 $(LIB_DIR) $(BIN_DIR):
 	@mkdir -p $@
+
+check: debug
+	python3 tests/encoding.py
+	sh script/run_demo.sh
+	sh tests/run_regress.sh
+	python3 tests/cluster.py
 
 clean:
 	rm -rf -- $(BUILD_DIR)

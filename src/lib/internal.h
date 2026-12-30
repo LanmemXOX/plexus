@@ -8,6 +8,7 @@
  *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
  *   2026-12-03 上下文改为订阅列表，每个订阅独立持有回调和后端绑定。
  *   2026-12-28 按新版 doc/coding-standards.md 统一头文件保护宏与编码。
+ *   2026-12-30 增加订阅兴趣位操作。
  */
 #ifndef PLEXUS_INTERNAL_H_
 #define PLEXUS_INTERNAL_H_
@@ -26,7 +27,7 @@ typedef struct plx_shm_topic_s plx_shm_topic_t;
 typedef struct plx_subscription_s plx_subscription_t;
 
 typedef struct plx_shm_state_s {
-    int arena_fd;
+    struct plx_meta_s *meta;
     int control_fd;
     uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
     bool connection_known;       /* 是否已从控制响应取得连接 ID */
@@ -59,7 +60,7 @@ struct plx_ctx_s {
  * 功能：计算稳定的 FNV-1a 64 位 topic 哈希。
  * 入参 topic：已经校验的非空字符串。
  * 返回值：用于本机资源命名的 64 位哈希。
- * 备注：哈希只用于生成本机资源名，接收侧仍做精确字符串匹配。
+ * 备注：用于本机索引和网络配置一致性检查，不提供认证。
  */
 uint64_t plx_internal_topic_hash(const char *topic);
 
@@ -94,6 +95,8 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+void plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
                             plx_topic_stats_t *stats);

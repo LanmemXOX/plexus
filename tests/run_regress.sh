@@ -2,6 +2,7 @@
 # 一键回归入口：构建带停顿钩子的测试库与 daemon，逐个运行回归用例。
 # 任何用例失败、daemon 异常退出或回收计数缺失，都以非零状态退出。
 set -u
+export PLX_INSTANCE="regress_$$"
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TESTS_DIR="$ROOT/tests"
@@ -56,6 +57,7 @@ run_case() {
     fi
 }
 
+run_case baseline "$BIN/regress_baseline"
 run_case writers_reserved_pause "$BIN/regress_writers" "rg.w.reserved" reserved_pause
 run_case writers_out_of_order "$BIN/regress_writers" "rg.w.order" out_of_order
 run_case writers_kill "$BIN/regress_writers" "rg.w.kill" kill_writer

@@ -33,6 +33,7 @@
  *               发布与断连兜底都递增该字，避免只做 FUTEX_WAKE 造成漏唤醒。
  *   2026-12-22 发布 v0.3.0：no-slot 架构落地（协议 v12）。
  *   2026-12-25 发布 v0.3.1：固定 4 槽 SeqLock 池（协议 v13），默认 direct 门铃直唤。
+ *   2026-12-30 v0.4.0 实验版，新增 plx_snapshot 和大对象容量定义。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -47,13 +48,16 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 3u
-#define PLX_VERSION_PATCH 1u
-#define PLX_VERSION_STRING "0.3.1"
+#define PLX_VERSION_MINOR 4u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.4.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
 #define PLX_MAX_PAYLOAD 4096u
+/* 大对象模式，仅本机。以 max_size 为单个对象的上限。 */
+#define PLX_LARGE_THRESHOLD (1024u * 1024u)
+#define PLX_LARGE_MAX UINT32_C(2147483648)
 
 typedef struct plx_ctx_s plx_ctx_t;
 typedef int plx_sub_id_t;
@@ -118,7 +122,7 @@ void plx_close(plx_ctx_t *plx);
  * 功能：初始化一个 topic 的固定写入区域。
  * 入参 plx：已打开上下文，不得为空。
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
- * 入参 max_size：该 topic 整个 ring 区域的总字节上限，必须大于 0。
+ * 入参 max_size：常规模式为 ring 区域大小，达到 PLX_LARGE_THRESHOLD 后为大对象上限。
  * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
  * 备注：区域由 daemon 按页分配一次，不动态扩容；同一 topic 重复初始化必须
  *       使用相同 max_size，发布和订阅前必须先初始化。
@@ -130,7 +134,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  * 入参 plx：上下文，不得为空。
  * 入参 topic：完整 topic，非空且长度不超过 PLX_MAX_TOPIC。
  * 入参 data：payload 起始地址；len 为 0 时可为 NULL。
- * 入参 len：payload 字节数，不得超过 PLX_MAX_PAYLOAD。
+ * 入参 len：payload 字节数，常规模式上限 PLX_MAX_PAYLOAD，大对象模式上限 max_size。
  * 返回值：成功返回 PLX_OK；参数非法或写入路径失败返回 PLX_ERR_* 负数错误码。
  *         没有可覆盖的槽位时返回 PLX_ERR_BUSY（其余槽被暂停/未回收写者独占，
  *         或只剩最后一个已提交样本），发布不因订阅者慢而阻塞。
@@ -138,6 +142,23 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  *       不保证逐条收到，也不记录 gap。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
+
+/* age_ns 为本机发布后的时间，remote 预留为 0。 */
+typedef struct plx_snapshot_s {
+    uint64_t version;
+    uint64_t source_version;
+    uint64_t age_ns;
+    uint32_t len;
+    uint32_t remote;
+} plx_snapshot_t;
+
+/*
+ * 读取 topic 最新小样本到调用方容量为 capacity 的 data 中，不推进订阅游标。
+ * plx、topic、data 和 info 必须有效。成功返回 PLX_OK 并填写 info。
+ * 尚无样本返回 NOTFOUND，容量不足或大对象返回 LIMIT，争用返回 BUSY。
+ */
+int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
+                 plx_snapshot_t *info);
 
 /*
  * 功能：读取指定 topic 的发布/通知统计。

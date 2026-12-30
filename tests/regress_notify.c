@@ -370,9 +370,8 @@ static int open_control_socket(void)
 
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
-    n = snprintf(address.sun_path, sizeof(address.sun_path), PLXD_SOCKET_PATH_FORMAT,
-                 (unsigned long)getuid());
-    if (n < 0 || (size_t)n >= sizeof(address.sun_path)) {
+    n = plx_internal_name(address.sun_path, sizeof(address.sun_path), PLXD_SOCKET_PATH_FORMAT);
+    if (n != PLX_OK) {
         goto out;
     }
     fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -713,9 +712,8 @@ static int case_singleton(const char *topic, const char *daemon_path)
     int status = 0;
     int n = 0;
 
-    n = snprintf(lock_path, sizeof(lock_path), PLXD_LOCK_PATH_FORMAT,
-                 (unsigned long)getuid());
-    if (n < 0 || (size_t)n >= sizeof(lock_path) || stat(lock_path, &before) != 0) {
+    n = plx_internal_name(lock_path, sizeof(lock_path), PLXD_LOCK_PATH_FORMAT);
+    if (n != PLX_OK || stat(lock_path, &before) != 0) {
         return fail("running daemon lock missing");
     }
     child = fork();

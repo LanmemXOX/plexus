@@ -21,8 +21,9 @@ PERF_LDLIBS := -pthread -lrt
 
 LIB_SRCS := $(wildcard ../src/lib/*.c)
 LIB_OBJS := $(patsubst ../src/lib/%.c,$(OBJ_DIR)/lib/%.o,$(LIB_SRCS))
+DAEMON_OBJ := $(patsubst ../src/daemon/%.c,$(OBJ_DIR)/daemon_%.o,$(wildcard ../src/daemon/*.c))
 PERF_OBJS := $(OBJ_DIR)/perf_common.o $(OBJ_DIR)/perfTX_main.o \
-	$(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/daemon_main.o
+	$(OBJ_DIR)/perfRX_main.o $(DAEMON_OBJ)
 DEPS := $(LIB_OBJS:.o=.d) $(PERF_OBJS:.o=.d)
 DAEMON := $(BIN_DIR)/plexusd
 
@@ -45,8 +46,8 @@ $(BIN_DIR)/perfRX: $(OBJ_DIR)/perfRX_main.o $(OBJ_DIR)/perf_common.o \
 		-L$(LIB_DIR) -lplexus -Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) \
 		$(PERF_LDLIBS)
 
-$(DAEMON): $(OBJ_DIR)/daemon_main.o $(LIB_DIR)/libplexus.so | $(BIN_DIR)
-	$(CC) -o $@ $(OBJ_DIR)/daemon_main.o \
+$(DAEMON): $(DAEMON_OBJ) $(LIB_DIR)/libplexus.so | $(BIN_DIR)
+	$(CC) -o $@ $(DAEMON_OBJ) \
 		-L$(LIB_DIR) -lplexus -Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) \
 		$(PERF_LDLIBS)
 
@@ -72,7 +73,7 @@ $(OBJ_DIR)/perfRX_main.o: perfRX/main.c include/perf_common.h \
 	$(CC) $(PERF_CPPFLAGS) $(CPPFLAGS) $(PERF_CFLAGS) $(CFLAGS) -MMD -MP \
 		-c $< -o $@
 
-$(OBJ_DIR)/daemon_main.o: ../src/daemon/main.c $(LIB_HDRS) | $(OBJ_DIR)
+$(OBJ_DIR)/daemon_%.o: ../src/daemon/%.c $(LIB_HDRS) | $(OBJ_DIR)
 	$(CC) $(PERF_CPPFLAGS) $(CPPFLAGS) $(PERF_CFLAGS) $(CFLAGS) -MMD -MP \
 		-c $< -o $@
 

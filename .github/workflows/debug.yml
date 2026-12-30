@@ -42,12 +42,20 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.3.1
+          test -f build/lib/libplexus.so.0.4.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
           test -x build/bin/procTX
           test -x build/bin/procRX
+
+      - name: Check version and build Release
+        if: steps.trigger.outputs.enabled == 'true'
+        run: |
+          version=$(awk '$1 == "PLEXUS_VERSION" {print $3}' Makefile)
+          grep -Fx "#define PLX_VERSION_STRING \"$version\"" inc/plexus/plexus.h
+          make -j2 release BUILD_DIR=release-build CFLAGS=-Werror
+          test -f "release-build/lib/libplexus.so.$version"
 
       - name: Run demo
         if: steps.trigger.outputs.enabled == 'true'
@@ -69,8 +77,9 @@ jobs:
           test -x perf/build/bin/perfRX
           test -x perf/build/bin/plexusd
 
-      - name: Check UTF-8 and local regressions
+      - name: Check UTF-8, local regressions and memory
         if: steps.trigger.outputs.enabled == 'true'
         run: |
           python3 tests/encoding.py
           sh tests/run_regress.sh
+          timeout 90 python3 tests/cluster.py

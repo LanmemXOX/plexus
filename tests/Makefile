@@ -22,8 +22,8 @@ TEST_LDLIBS := -pthread -lrt
 
 LIB_SRCS := $(sort $(wildcard ../src/lib/*.c))
 LIB_OBJS := $(patsubst ../src/lib/%.c,$(OBJ_DIR)/lib/%.o,$(LIB_SRCS))
-DAEMON_OBJ := $(OBJ_DIR)/daemon_main.o
-TESTS := regress_writers regress_waiters regress_notify regress_fanout
+DAEMON_OBJ := $(patsubst ../src/daemon/%.c,$(OBJ_DIR)/daemon_%.o,$(wildcard ../src/daemon/*.c))
+TESTS := regress_baseline regress_writers regress_waiters regress_notify regress_fanout
 TEST_OBJS := $(patsubst %,$(OBJ_DIR)/%.o,$(TESTS))
 DEPS := $(LIB_OBJS:.o=.d) $(DAEMON_OBJ:.o=.d) $(TEST_OBJS:.o=.d)
 
@@ -50,7 +50,7 @@ $(OBJ_DIR)/lib/%.o: ../src/lib/%.c | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_CPPFLAGS) $(CPPFLAGS) $(TEST_CFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/daemon_main.o: ../src/daemon/main.c | $(OBJ_DIR)
+$(OBJ_DIR)/daemon_%.o: ../src/daemon/%.c | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_CPPFLAGS) $(CPPFLAGS) $(TEST_CFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 

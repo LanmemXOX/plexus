@@ -1,4 +1,5 @@
 #!/bin/sh
+export PLX_INSTANCE="demo_$$"
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

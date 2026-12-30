@@ -1,6 +1,6 @@
 # 回归测试
 
-`tests/` 提供可长期保留的确定性回归用例与一键入口；临时材料、日志和对照树仍在工作区 `tmp/`。
+`make check` 运行 UTF-8、demo、本机回归和 `tests/cluster.py`。逐版用例见 [CI 清单](../doc/ci-checklist.md)。
 
 ```sh
 sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
@@ -11,6 +11,7 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 
 | 用例 | 覆盖 |
 | --- | --- |
+| `regress_baseline` | 公开类型与错误码、内部布局、256 B 发布和快照、单进程吞吐与 p99、PSS 与 arena 实占 |
 | `regress_writers reserved_pause` | 写者占槽后暂停，其他写者绕开该槽继续发布；恢复后不得覆盖新数据 |
 | `regress_writers out_of_order` | 槽位 SeqLock 变偶后暂停的写者晚完成，仅 `version > active_ver` 时推进 `active_idx`，读者保持较新版本 |
 | `regress_writers kill_writer` | 独占槽位期间 `SIGKILL`，daemon 断连回收槽归属后连续发布全部成功 |

@@ -13,6 +13,7 @@
  *   2026-12-25 v13 4 槽 SeqLock 池 + ctrl 单原子字 + 严格 cache line 隔离 +
  *               默认 direct 门铃直唤（保留 daemon 合并通知模式可选）。
  *   2026-12-28 v14 仅保留发布者直唤，移除合并通知字段。
+ *   2026-12-30 v15 拆分 meta 与 data，独立 owner 和大对象描述符。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -25,7 +26,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 14u
+#define PLX_SHM_PROTOCOL_VERSION 15u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -34,37 +35,17 @@
 #define PLX_SHM_MAX_CONNECTIONS 256u
 #define PLX_SHM_WAITER_WORDS (PLX_SHM_MAX_CONNECTIONS / 64u)
 
-/*
- * ctrl 64-bit 位域：
- *   bit 0..1    active_idx      当前最新已提交、受保护禁止覆盖的槽 (0..3)
- *   bit 2..10   slot_owner[0]   0=空闲，1..256=connection_id+1 (独占写入中)
- *   bit 11..19  slot_owner[1]
- *   bit 20..28  slot_owner[2]
- *   bit 29..37  slot_owner[3]
- *   bit 38..63  ctrl_gen        26 位单调递增代数，用于防 CAS ABA
- */
-#define PLX_TB_ACTIVE_MASK UINT64_C(0x3)
-#define PLX_TB_OWNER_SHIFT(i) (2u + (unsigned int)(i) * 9u)
-#define PLX_TB_OWNER_MASK UINT64_C(0x1FF)
-#define PLX_TB_GEN_SHIFT 38u
-#define PLX_TB_GEN_INC (UINT64_C(1) << PLX_TB_GEN_SHIFT)
-
-#define PLX_TB_ACTIVE(ctrl) ((uint32_t)((ctrl) & PLX_TB_ACTIVE_MASK))
-#define PLX_TB_OWNER(ctrl, idx) \
-    ((uint32_t)(((ctrl) >> PLX_TB_OWNER_SHIFT(idx)) & PLX_TB_OWNER_MASK))
-#define PLX_TB_SET_OWNER(ctrl, idx, owner) \
-    (((ctrl) & ~(PLX_TB_OWNER_MASK << PLX_TB_OWNER_SHIFT(idx))) | \
-     (((uint64_t)(owner) & PLX_TB_OWNER_MASK) << PLX_TB_OWNER_SHIFT(idx)))
-#define PLX_TB_SET_ACTIVE(ctrl, idx) \
-    (((ctrl) & ~PLX_TB_ACTIVE_MASK) | ((uint64_t)(idx) & PLX_TB_ACTIVE_MASK))
-#define PLX_TB_BUMP_GEN(ctrl) ((ctrl) + PLX_TB_GEN_INC)
+/* Commit word, separate from slot ownership. */
+#define PLX_TB_ACTIVE(ctrl) ((uint32_t)((ctrl) & UINT64_C(3)))
+#define PLX_TB_VERSION(ctrl) ((ctrl) >> 2u)
+#define PLX_TB_VERSION_MAX (UINT64_MAX >> 2u)
 
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v14"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v14.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v14.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v15"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v15.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v15.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -100,6 +81,7 @@ typedef struct plxd_init_response_s {
     uint64_t region_size;
     uint64_t capacity;
     uint64_t connection_id;
+    uint64_t meta_index;
 } plxd_init_response_t;
 
 /* 每个槽严格 64B 对齐，头 64B + payload 4096B = 4160B (65 * 64B)，消除跨槽假共享。 */
@@ -108,7 +90,10 @@ typedef struct plx_shm_slot_s {
     _Atomic uint64_t version;              /* 本槽写入的 pub_seq */
     _Atomic uint32_t payload_len;
     uint32_t reserved;
-    uint8_t pad[40];
+    _Atomic uint64_t stamp_ns;
+    _Atomic uint64_t age_ns;
+    _Atomic uint64_t source_version;
+    uint8_t pad[16];
     _Atomic uint64_t payload[PLX_SHM_PAYLOAD_WORDS];
 } plx_shm_slot_t;
 
@@ -128,14 +113,20 @@ typedef struct plx_shm_ring_s {
     char topic[PLX_MAX_TOPIC + 1u];
     uint8_t reserved_meta[7];
 
-    /* 单原子控制字：active_idx + 4 个 owner + gen。 */
+    /* 高 62 位为已发布版本，低 2 位为当前槽号。 */
     _Alignas(64) _Atomic uint64_t ctrl;
-    uint8_t reserved_ctrl[56];
+    _Atomic uint32_t owner[PLX_SHM_SLOT_COUNT];
+    uint8_t reserved_ctrl[40];
 
     /* 全局单调发布版本号（读者游标与防慢写者回写）。 */
     _Alignas(64) _Atomic uint64_t pub_seq;
     uint8_t reserved_seq[56];
+} plx_shm_ring_t;
 
+/* memfd 中的独立通知表。索引与 daemon 目录一致。 */
+typedef struct plx_meta_s {
+    _Atomic uint64_t generation;
+    char topic[PLX_MAX_TOPIC + 1u];
     /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
     _Alignas(64) _Atomic uint32_t doorbell;
     uint8_t reserved_bell[60];
@@ -147,14 +138,36 @@ typedef struct plx_shm_ring_s {
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
-    uint8_t reserved_wait[32];
-} plx_shm_ring_t;
+    _Atomic uint64_t subscribers[PLX_SHM_WAITER_WORDS];
+    _Atomic uint64_t readers[PLX_SHM_SLOT_COUNT][PLX_SHM_WAITER_WORDS];
+    _Atomic uint64_t busy;
+} plx_meta_t;
+
+#define PLXD_META_COUNT 65536u
+#define PLXD_META_BYTES (PLXD_META_COUNT * sizeof(plx_meta_t))
+_Static_assert(PLXD_META_COUNT * UINT64_C(17088) > PLXD_MAX_ARENA_BYTES, "meta covers all topics");
+
+/* Caller owns idx and has already committed the slot contents. */
+static inline void plx_shm_advance(plx_shm_ring_t *ring, uint32_t idx, uint64_t my_version)
+{
+    uint64_t ctrl = atomic_load_explicit(&ring->ctrl, memory_order_acquire);
+    uint64_t next_ctrl = (my_version << 2u) | idx;
+
+    while (my_version > PLX_TB_VERSION(ctrl)) {
+        if (atomic_compare_exchange_weak_explicit(&ring->ctrl, &ctrl, next_ctrl,
+                memory_order_seq_cst, memory_order_acquire)) {
+            break;
+        }
+    }
+}
 
 #define PLX_SHM_MIN_REGION_SIZE \
-    (sizeof(plx_shm_ring_t) + (size_t)PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))
+    ((size_t)17088u) /* 保留 v14 调用方的最小申请大小。 */
+_Static_assert(sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) <=
+               PLX_SHM_MIN_REGION_SIZE, "ring fits");
 
 /* 调用方先以 seq_cst 递增门铃，再检查是否存在已登记的等待者。 */
-static inline bool plx_shm_has_waiters(const plx_shm_ring_t *ring)
+static inline bool plx_shm_has_waiters(const plx_meta_t *ring)
 {
     size_t index = 0u;
     bool found = false;
@@ -178,19 +191,12 @@ _Static_assert((offsetof(plx_shm_ring_t, ctrl) % 64u) == 0u,
                "ctrl cache-line alignment");
 _Static_assert((offsetof(plx_shm_ring_t, pub_seq) % 64u) == 0u,
                "pub_seq cache-line alignment");
-_Static_assert((offsetof(plx_shm_ring_t, doorbell) % 64u) == 0u,
+_Static_assert((offsetof(plx_meta_t, doorbell) % 64u) == 0u,
                "doorbell cache-line alignment");
-_Static_assert((offsetof(plx_shm_ring_t, publish_count) % 64u) == 0u,
+_Static_assert((offsetof(plx_meta_t, publish_count) % 64u) == 0u,
                "stats cache-line alignment");
-_Static_assert((offsetof(plx_shm_ring_t, waiter_bitmap) % 64u) == 0u,
+_Static_assert((offsetof(plx_meta_t, waiter_bitmap) % 64u) == 0u,
                "waiter bitmap cache-line alignment");
 _Static_assert(offsetof(plx_shm_ring_t, pub_seq) > offsetof(plx_shm_ring_t, ctrl),
                "ctrl and pub_seq separated");
-_Static_assert(offsetof(plx_shm_ring_t, doorbell) > offsetof(plx_shm_ring_t, pub_seq),
-               "pub_seq and doorbell separated");
-_Static_assert(offsetof(plx_shm_ring_t, publish_count) > offsetof(plx_shm_ring_t, doorbell),
-               "doorbell and stats separated");
-_Static_assert(offsetof(plx_shm_ring_t, waiter_bitmap) > offsetof(plx_shm_ring_t, publish_count),
-               "stats and waiter_bitmap separated");
-
 #endif /* PLEXUS_SHM_PROTOCOL_H_ */

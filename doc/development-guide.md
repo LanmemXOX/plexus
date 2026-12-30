@@ -1,14 +1,8 @@
-# Plexus v0.3.1 开发指南
+# Plexus v0.4.0 开发指南
 
 ## 1. 当前目标
 
-v0.3.1 只有一条本机数据面：
-
-- shared memory 由 daemon 管理全局内存，lib 直接操作固定 topic ring；
-- 不再保留 epoll / io_uring 对照实现，也没有编译期后端选择宏；
-- 公共 API 对 demo 保持统一，不引入 loan、通配符、QoS 或跨节点协议。
-
-daemon 承担全局内存管理和断连回收，不参与消息转发和正常发布通知。
+业务进程始终通过本机共享内存收发。详见 [本机 v15](shared-memory-design.md)。
 
 ## 2. 分层
 
@@ -21,7 +15,7 @@ daemon 承担全局内存管理和断连回收，不参与消息转发和正常�
 文件名与实现一致，负责：
 
 - topic_init 控制请求；
-- 全局 arena fd 和固定 topic 映射缓存；
+- 通过控制连接接收描述符，缓存数据区、meta 和可选大对象映射；
 - 固定 4 槽 SeqLock 抢占/发布、`direct` 直唤与读取；
 - 本地订阅游标绑定、futex 等待/唤醒；
 - 本地映射清理。
@@ -41,11 +35,9 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 - 通过 SEQPACKET 控制 socket 处理进程级长连接；
 - 维护 topic 引用计数，连接关闭时清等待位、回收槽、兜底唤醒，再释放引用并在归零后逻辑销毁记录。
 
-daemon 不读取或转发业务 payload。
-
 ## 3. 必守约束
 
-1. 业务写入只能发生在 daemon 返回的 `[offset, offset + region_size)` 内；
+1. 业务写入限于所分配的 ring 与对应大对象段；
 2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
 4. 发布热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
@@ -105,14 +97,14 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v14.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v15.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 的 `active_idx`、`slot_owner[0..3]` 与槽位 `seq`/`version`（协议 v14 固定 4 槽 SeqLock）；
+- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v15 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 

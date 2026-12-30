@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.3.1（协议 v14）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.4.0（协议 v15）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
@@ -13,6 +13,8 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 int plx_topic_stats(plx_ctx_t *plx, const char *topic,
                     plx_topic_stats_t *stats);
+int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
+                 plx_snapshot_t *info);
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
@@ -22,7 +24,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 约束：
 
 - topic 非空，长度不超过 `PLX_MAX_TOPIC = 64`。
-- payload 不超过 `PLX_MAX_PAYLOAD = 4096`。
+- 常规 payload 不超过 `PLX_MAX_PAYLOAD = 4096`。大对象边界见第 4 节。
 - 同一上下文可以有多个订阅；每个订阅返回唯一 ID。
 - topic 只做完整字符串全等匹配。
 - 回调及 `plx_msg_t` 中指针仅在本次同步回调期间有效。
@@ -32,9 +34,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 3u
-#define PLX_VERSION_PATCH 1u
-#define PLX_VERSION_STRING "0.3.1"
+#define PLX_VERSION_MINOR 4u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.4.0"
 ```
 
 ### 1.1 上限
@@ -42,7 +44,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
 | `PLX_MAX_TOPIC` | 64 | topic 最大字节数（不含结尾 NUL） |
-| `PLX_MAX_PAYLOAD` | 4096 | 单次发布的 payload 最大字节数 |
+| `PLX_MAX_PAYLOAD` | 4096 | 普通 topic 的 payload 最大字节数 |
 | `PLX_MAX_SUBSCRIPTIONS` | 64 | 单进程单上下文的订阅数上限（内部常量，协议 v12 起不再有共享订阅槽位上限） |
 
 ### 1.2 主要类型
@@ -121,29 +123,17 @@ shared memory 进程还需先运行 `plexusd`。
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 ```
 
-`max_size` 是**该 topic 整个 ring 区域的总字节数**，不是 payload 大小。
-它必须同时容纳 ring 头和固定 4 个 SeqLock 消息槽（协议 v14：`sizeof(plx_shm_ring_t)=448 B`，`sizeof(plx_shm_slot_t)=4160 B`，payload 64 B 对齐，不再包含订阅槽）：
-
-```text
-minimum = sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t)
-        = 448 + 4 * 4160 = 17088            （v14 布局的最小值）
-```
-
-daemon 把 `max_size` 按页向上取整，容量固定为 4：
-
-```text
-region_size = round_up_to_page(max_size)
-capacity    = PLX_SHM_SLOT_COUNT  /* 固定 4 槽 */
-```
-
-因此 `17088` 名义值在 4 KiB 页下对齐到 `20480`，仍为 **4 个槽**；传入更大的 `max_size`（如 `65536`）不会增加槽数，但同一 topic 的重复初始化仍必须传入相同原始 `max_size`。
+| `max_size` | 行为 |
+| --- | --- |
+| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v15 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。4 KiB 页上最小区域为 20480 B |
+| 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
 
 规则：
 
 - 第一次申请决定区域，之后不动态扩容。
 - 同一上下文重复初始化同一 topic，大小必须一致。
 - 不同进程重复初始化由 daemon 幂等返回原区域，原始大小不同返回 `PLX_ERR_INVAL`。
-- 区域小于最小值返回 `PLX_ERR_INVAL`，超过 1 GiB 返回 `PLX_ERR_NOMEM`。
+- 区域小于最小值返回 `PLX_ERR_INVAL`，超过 2 GiB 或超出连接配额返回 `PLX_ERR_LIMIT`。
 - 全局 arena 或 topic 记录耗尽返回 `PLX_ERR_NOMEM`。
 - daemon 不存在、协议失败或映射失败返回 `PLX_ERR_IO` / `PLX_ERR_PROTO`。
 
@@ -216,15 +206,15 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
 - `plx` 必须由 `plx_open` 创建。
 - `topic` 非空且长度 1..64 字节，只做普通字符串全等匹配。
-- `len <= PLX_MAX_PAYLOAD`。
+- 普通模式要求 `len <= PLX_MAX_PAYLOAD`，大对象模式要求 `len <= max_size`。
 - `data == NULL` 仅在 `len == 0` 时合法；0 字节 payload 仍会发布一条空消息。
 
 shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
-2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v14 固定 4 槽）。
+2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v15 固定 4 槽）。
 3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
-4. 递增 `seq` 为偶数提交槽位，CAS 清 `owner` 并仅在 `version > active_ver` 时切换 `active_idx`，随后更新发布计数。
+4. 递增 `seq` 为偶数提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
 5. 以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时发布者直接调用 `FUTEX_WAKE(INT_MAX)`。
 
 没有订阅者也返回 `PLX_OK` 并写入 ring；三个非 active 槽均被占用或 CAS 重试耗尽时返回 `PLX_ERR_BUSY`。订阅者只取最新值，不保证逐条收到。
@@ -266,6 +256,18 @@ if (plx_topic_stats(ctx, "demo.basic", &stats) == PLX_OK) {
 ```
 
 `wakes` 不是内核实际唤醒的线程数。`publishes` 与 `wakes` 分别读取，不构成同一时刻的原子快照，两者之差不表示合并次数。
+
+### 读取最新值 plx_snapshot
+
+```c
+uint8_t buf[PLX_MAX_PAYLOAD];
+plx_snapshot_t info;
+int rc = plx_snapshot(ctx, "imu.pose", buf, sizeof(buf), &info);
+```
+
+成功时 `info.len` 给出字节数，`version` 是本机提交版本，`source_version` 与本机版本相同，`remote` 为 0。`age_ns` 是本机发布后经过的纳秒数。数据与元信息经同一次稳定读取获得，`plx_poll` 的游标不变。
+
+`PLX_ERR_NOTFOUND` 表示没有初始化或尚无值。容量不足或当前样本大于 4096 B 返回 `PLX_ERR_LIMIT`。争用返回 `PLX_ERR_BUSY`。失败时不要读取输出缓冲。
 
 ## 6. plx_subscribe
 
@@ -393,7 +395,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - `timeout_ms == 0`：立即检查。
 - `timeout_ms == -1`：持续等待；其他负数返回 `PLX_ERR_INVAL`。
 
-接收路径从 `ctrl.active_idx` 取得槽，读取偶数 `seq` 和 `version`。若 `version > cursor`，复制有效 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。回调拿到的是仅在本次回调内有效的本地副本，topic 来自当前订阅上下文。
+接收路径从 `ctrl.active_idx` 取得槽，读取偶数 `seq` 和 `version`。若 `version > cursor`，复制有效 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。小样本回调拿到本地副本，大对象回调拿到临时固定的共享段。二者只在回调内有效，topic 来自当前订阅上下文。
 空 ring 时订阅者先在每个去重 topic 的等待位图上以 `seq_cst` 置本连接的 bit，记录 `doorbell` 并复查全部订阅；快照竞争时重扫，否则等待 topic 级 `doorbell`；多 topic 使用 `futex_waitv`。发布者在等待位图非空时直接执行 `FUTEX_WAKE(INT_MAX)`；daemon 只在断连时保留兜底唤醒。
 单次调用最多处理内部批量常量 `PLX_POLL_BATCH`（32）条，回调在调用线程逐条执行。
 
@@ -695,7 +697,7 @@ data=hello
   新订阅从当前已提交位置开始。
 - **发布和订阅前必须 init**：两端都要对同一 topic 调用 `plx_topic_init`，
   且 `max_size` 一致；未 init 返回 `PLX_ERR_NOTFOUND`，大小不一致返回 `PLX_ERR_INVAL`。
-- **`max_size` 不是 payload 大小**：它是整个 ring 区域字节数，协议 v14 最小 17088（4 KiB 页对齐 20480），容量固定为 4 个 SeqLock 槽。
+- **按容量选择模式**　普通模式最小 17088 B，达到 1 MiB 时切换到大对象模式。
 - **检查每个返回值**：不要把 `plx_pub` 的 `PLX_OK` 理解成对端已收到；
   它只表示本机发送或写入路径没有报错，当前没有 ACK。
 - **PLX_ERR_BUSY**：发布无法抢槽或订阅无法读取稳定的已提交版本时，调用方可稍后重试；`plx_poll` 重入或并发调用也会返回该错误。旧名 `PLX_ERR_AGAIN` 保留为 deprecated alias。
@@ -717,7 +719,7 @@ data=hello
   也不要在其他线程并发调用 `plx_poll()`，应改为单线程轮询或在回调中设置标志。
   详见 [known-limitations.md](known-limitations.md)。
 - **正常清理**：显式 `plx_unsubscribe` 或直接 `plx_close` 都可以。
-  客户端不回收 topic 区域；协议 v12 起异常退出不会遗留共享订阅状态，等待位由 daemon 在断连时清除，
+  客户端不回收 topic 区域；等待位、订阅兴趣位和大对象固定标记由 daemon 在断连时清除，
   崩溃写者占用的槽同样在断连时回收，详见 [known-limitations.md](known-limitations.md)。
 - **单线程使用**：当前实现没有内部锁，建议一个上下文只在一个线程中使用。
 

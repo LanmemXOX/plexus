@@ -7,18 +7,44 @@
  *   2026-11-26 精简公共层：删除多余局部变量、统一返回值判断和清理段。
  *   2026-12-03 支持单上下文多订阅，按订阅 ID 管理列表。
  *   2026-12-28 按新版 doc/coding-standards.md 补齐函数注释、释放置空与显式返回值检查。
+ *   2026-12-30 支持多实例与大对象，退订同步撤销兴趣位。
  */
 #include "internal.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
+
+/* 按 UID 和可选实例名构造本机资源名。实例名不允许包含路径分隔符。 */
+int plx_internal_name(char *buf, size_t size, const char *format)
+{
+    const char *instance = getenv("PLX_INSTANCE");
+    int n = snprintf(buf, size, format, (unsigned long)getuid());
+    int result = PLX_ERR_INVAL;
+
+    if (n < 0 || (size_t)n >= size) {
+        goto out;
+    }
+    if (instance != NULL && *instance != '\0') {
+        if (strlen(instance) > 24u || strlen(instance) + (size_t)n + 2u > size ||
+            strspn(instance, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(instance)) {
+            goto out;
+        }
+        buf[n] = '-';
+        memcpy(buf + n + 1, instance, strlen(instance) + 1u);
+    }
+    result = PLX_OK;
+out:
+    return result;
+}
 
 /*
  * 功能：计算稳定的 FNV-1a 64 位 topic 哈希。
  * 入参 topic：已经校验的非空字符串。
  * 返回值：用于本机资源命名的 64 位哈希。
- * 备注：哈希只用于生成本机资源名，接收侧仍做精确字符串匹配。
+ * 备注：用于本机索引和网络配置一致性检查，不提供认证。
  */
 uint64_t plx_internal_topic_hash(const char *topic)
 {
@@ -138,7 +164,7 @@ out:
  * 入参 plx：已打开上下文。
  * 入参 topic：1～64 字节精确主题。
  * 入参 data：payload 地址；len 为 0 时允许 NULL。
- * 入参 len：payload 长度，最大 4096 字节。
+ * 入参 len：payload 长度，上限由 topic 的初始化大小决定。
  * 返回值：成功 PLX_OK，参数或写入路径失败返回负数。
  * 备注：公共层只校验参数，不直接接触共享内存或 futex；发布不等订阅者消费。
  */
@@ -148,7 +174,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len)
     int result = PLX_OK;
 
     valid = plx_internal_valid_topic(topic, NULL);
-    if (plx == NULL || !valid || len > PLX_MAX_PAYLOAD ||
+    if (plx == NULL || !valid || len > PLX_LARGE_MAX ||
         (len > 0u && data == NULL)) {
         result = PLX_ERR_INVAL;
         goto out;
@@ -263,6 +289,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
+    plx_backend_unsubscribe(plx, subscription);
     *link = subscription->next;
     plx->subscription_count--;
     free(subscription);
