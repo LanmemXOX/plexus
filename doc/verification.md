@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16。表中的用例逐版累加。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -11,9 +11,14 @@
 | v0.5.0 | [cb4ff7f](https://github.com/LanmemXOX/plexus/commit/cb4ff7f71e8dfbd1ace88c4f3b76a9b9489e86e6) | 独立 UDP 对端检查版本与会话，两个 daemon 断链后重连 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52714762882) |
 | v0.6.0 | [2111603](https://github.com/LanmemXOX/plexus/commit/21116032a77f8b6f64a4a20ee5d7c7bd05c5869c) | 三节点掩码交集、拒绝及重入、暂停应答者后撤权与恢复 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52714891522) |
 | v0.7.0 | [8c3ab25](https://github.com/LanmemXOX/plexus/commit/8c3ab257b7a6c18f8dc4b48b761f433013f5d280) | 双向订阅、聚合限频、样本年龄、失联及重启恢复、故障注入、双机示例 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52715230595) |
-| v0.7.1 | 当前版本 | 本机逐订阅回执、目标 daemon 接管、队列上限、三节点断链与重传去重 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
+| v0.7.1 | [d81be39](https://github.com/LanmemXOX/plexus/commit/d81be392dfafe444f038877b4f69546c56a4d1a1) | 本机逐订阅回执、目标 daemon 接管、队列上限、三节点断链与重传去重 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52718964128) |
+| v0.7.2 | 当前版本 | SET 写前等待、非阻塞提交、末条确认、超时隔离和远端队满重试 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
+
+## v0.7.2 写前等待 · v17
+
+`python3 tests/cluster.py --set` 暂停源 daemon 后验证首次写入立即成功，暂停回调后验证第二条写入等待，超时不覆盖也不撤回第一条。另测发布后关闭、同 topic 双写者、连续交接、自订阅、远端队满后恢复、丢包重试和回执去重。UBSan 构建和 DPDK memif 接管用例在本机单独运行。接口语义见[写前等待](set.md)。
 
 ## v0.7.1 确认投递 · v16
 

@@ -1,8 +1,8 @@
-# Plexus v0.7.1 共享内存设计 · v16
+# Plexus v0.7.2 共享内存设计 · v17
 
 ## 对象和生命周期
 
-`src/lib/shm_protocol.h` 定义本机 v16 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v16`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v16.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
+`src/lib/shm_protocol.h` 定义本机 v17 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v17`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v17.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
 
 `plx_topic_init` 通过进程持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，最多 1024 个 topic，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 
@@ -16,7 +16,9 @@
 
 ## 确认消息
 
-v16 在原门铃行的预留空间加入 256 位 `set_pending`。daemon 串行登记每条连接的订阅槽，保存消息副本和各连接的待确认槽位。回调返回后检查投递 ID 和订阅槽。退订或断连时先清除旧槽的待确认记录再允许复用。`plx_pub` 继续直写共享内存。详见[确认投递](set.md)。
+通知表保持每项 512 B。v17 在门铃行加入 `set_state` 和 `set_members`。发布者用 CAS 将空闲状态换成连接号加一，随后非阻塞提交。daemon 取走请求后将状态改为已接管。确认结束时写回最终结果并唤醒等待写入的进程。等待超时只影响等待者。若发布者在占用后、提交前异常退出，连接清理会回收该占用。已提交的消息继续投递。
+
+`set_members` 原子记录本机订阅数、远端节点数和成员版本。daemon 记录每个订阅槽和远端节点加入时的版本，处理单向提交时排除晚到的订阅。回调返回后按投递 ID 和订阅槽确认。退订或断连时先清除旧槽的待确认记录再允许复用。`plx_pub` 继续直写共享内存。详见[写前等待](set.md)。
 
 ## 发布与快照
 

@@ -16,11 +16,10 @@ typedef struct plxd_set_tx_s {
 plxd_sets_t *plxd_sets_open(plx_meta_t *meta);
 void plxd_sets_close(plxd_sets_t *sets);
 void plxd_sets_leave(plxd_sets_t *sets, unsigned client);
-int plxd_sets_expire(plxd_sets_t *sets);
-void plxd_sets_bind(plxd_sets_t *sets, unsigned route, uint32_t index);
-/* A valid BEGIN transfers ownership of receipt to the queue. */
+void plxd_sets_bind(plxd_sets_t *sets, int route, uint32_t index);
+/* SET_BEGIN is asynchronous. All other requests receive a control reply. */
 bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned client,
-                       int fd, int receipt, int route);
+                       int fd, int route);
 
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_filter(plxd_sets_t *sets, unsigned peer, uint64_t filter, bool offline);

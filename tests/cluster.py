@@ -67,6 +67,7 @@ def client_loop():
     unsub = bind("unsubscribe", I, I)
     pub = bind("pub", I, S, P, Z)
     publish_set = bind("set", I, S, P, Z, I)
+    wait_set = bind("set_wait", I, S, I)
     poll = bind("poll", I, I)
     snap = bind("snapshot", I, S, P, Z, P)
     for line in sys.stdin:
@@ -78,6 +79,8 @@ def client_loop():
             result = sub(ctx, name, record, None)
         elif op == "unsubscribe":
             result = unsub(ctx, topic)
+        elif op == "wait":
+            result = wait_set(ctx, name, args[0])
         elif op == "set":
             payload = bytes([args[0]]) * args[1]
             result = publish_set(ctx, name, payload, len(payload), args[2])
@@ -308,7 +311,7 @@ def mesh(lab):
     a = lab.app(1)
     assert a("init", "z") == 0 and a("subscribe", "z") > 0
     wait(lambda: all(re.search(rf"peer={i} up=1 allowed=1 filter=4 ", lab.log(2)) for i in (1, 3)))
-    assert b("set", "z", 13, 1, 1500) == 0
+    assert b("set", "z", 13, 1, 0) == b("wait", "z", 1500) == 0
     assert a("poll", 500) == d("poll", 500) == [1, [["z", 1, "0d", "0d"]]]
     assert b("publish", "z", 5, 1) == 0
     wait(lambda: d("snapshot", "z")[1] == "05")
@@ -323,7 +326,7 @@ def mesh(lab):
         lab.nodes[1].send_signal(signal.SIGCONT)
     wait(lambda: d("snapshot", "z")[1] == "06")
     wait(lambda: a("snapshot", "z")[1] == "06")
-    assert b("set", "z", 15, 1, 1500) == 0
+    assert b("set", "z", 15, 1, 0) == b("wait", "z", 1500) == 0
     assert a("poll", 500) == d("poll", 500) == [1, [["z", 1, "0f", "0f"]]]
     print("PASS three nodes, SET fanout, deny, grant, partition with peers alive, rejoin")
 
@@ -414,7 +417,9 @@ def faults(lab):
         blocked.add(5)
         time.sleep(0.42)
         blocked.update((18, 19))
-        a.begin("set", "x", 45, 1, 2200)
+        assert a("set", "x", 45, 1, 0) == 0
+        assert a("set", "x", 99, 1, 80) == -13
+        a.begin("wait", "x", 2200)
         wait(lambda: sum(p[5] == 18 for _, p in seen.copy()) >= 2)
         assert not a.ready() and b("poll", 0) == [0, []]
         blocked.remove(18)
@@ -430,7 +435,8 @@ def faults(lab):
         blocked.remove(19)
         assert a.finish() == 0
         blocked.add(19)
-        a.begin("set", "x", 46, 1, 2200)
+        assert a("set", "x", 46, 1, 0) == 0
+        a.begin("wait", "x", 2200)
         assert b("poll", 500)[1][0][2] == "2e"
         deliver(1, receipt)
         deliver(2, command)
@@ -440,7 +446,8 @@ def faults(lab):
         # Before receipt, a disappearing target must fail the current SET.
         blocked.add(18)
         before = len(seen)
-        a.begin("set", "x", 47, 1, 2000)
+        assert a("set", "x", 47, 1, 0) == 0
+        a.begin("wait", "x", 2000)
         wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
         lab.stop(2)
         assert a.finish() == -14
@@ -476,61 +483,115 @@ def admission_only(lab):
 
 def set_local(lab):
     lab.start(1, arena_bytes=67108864)
-    a, b, d = (lab.app(1) for _ in range(3))
-    assert a("set", "cmd", 1, 0, 100) == -5
-    for app in (a, b, d):
+    a, b, d, e = (lab.app(1) for _ in range(4))
+    assert a("set", "cmd", 1, 0, 100) == a("wait", "cmd", 0) == -5
+    for app in (a, b, d, e):
         assert app("init", "cmd") == 0
     assert a("set", "cmd", 1, 0, 100) == -5
-    assert a("set", "cmd", 1, 1, 0) == -1
+    assert a("set", "cmd", 1, 1, -1) == a("wait", "cmd", -1) == -1
     assert a("set", "cmd", 1, 4097, 100) == -7
     first = b("subscribe", "cmd")
     second = b("subscribe", "cmd")
     assert 0 < first < second and d("subscribe", "cmd") > 0
-    assert b("set", "cmd", 1, 1, 100) == -11
-    # Hold a callback open to distinguish delivery from callback completion.
+    assert a("wait", "cmd", 0) == 0
+
+    # Even stopping the daemon cannot delay the initial nonblocking submit.
+    daemon = lab.nodes[1]
+    daemon.send_signal(signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
+        assert a("set", "cmd", 42, 4096, 0) == 0
+        assert a("set", "cmd", 10, 1, 0) == a("wait", "cmd", 0) == -11
+        assert e("set", "cmd", 11, 1, 70) == a("wait", "cmd", 30) == -13
+    finally:
+        daemon.send_signal(signal.SIGCONT)
+
+    # A slow callback keeps the previous message live. Neither the timed-out
+    # value nor the pending second write may overwrite it.
     d.begin("hold", 2000)
-    a.begin("set", "cmd", 42, 4096, 2500)
     assert d.finish() == "in callback"
-    e = lab.app(1)
-    assert e("init", "cmd") == 0
-    assert e("set", "cmd", 2, 1, 200) == -11
+    a.begin("set", "cmd", 43, 1, 2500)
     assert e("publish", "cmd", 99, 1) == 0
     assert b("snapshot", "cmd")[1] == "63"
     assert b("poll", 500) == [1, [["cmd", 4096, "2a" * 32, "2a"]] * 2]
     assert not a.ready()
     d.begin("release")
     assert d.finish()[1][0][1] == 4096
+    # B returns before any subscription consumes B.
     assert a.finish() == 0
+    # Round-trip on the same connection before comparing SET and PUB. The
+    # two independent paths do not impose an order on the daemon and ring.
+    assert a("init", "barrier") == 0
+    assert a("wait", "cmd", 0) == -11
+    assert b("poll", 500)[1] == [["cmd", 1, "2b", "2b"]] * 2
+    assert e("set", "cmd", 12, 1, 60) == -13
+    assert d("poll", 500)[1] == [["cmd", 1, "2b", "2b"]]
+    assert a("wait", "cmd", 500) == 0
     assert b("poll", 0)[1] == [["cmd", 1, "63", "63"]] * 2
     assert d("poll", 0)[1] == [["cmd", 1, "63", "63"]]
-    assert a("set", "cmd", 17, 1, 80) == -13
     assert b("poll", 0) == d("poll", 0) == [0, []]
-    # A callback finishing after timeout must never acknowledge a new message.
-    b.begin("hold", 1000)
-    a.begin("set", "cmd", 55, 1, 250)
-    assert b.finish() == "in callback"
-    assert a.finish() == -13
-    a.begin("set", "cmd", 56, 1, 2200)
-    assert d("poll", 1000)[1][0][2] == "38"
-    b.begin("release")
-    assert b.finish() == "in callback"
-    b.begin("release")
-    assert [row[2] for row in b.finish()[1]] == ["37", "38"]
-    assert not a.ready()
-    assert b("poll", 200)[1] == [["cmd", 1, "38", "38"]]
-    assert a.finish() == 0
-    a.begin("set", "cmd", 1, 0, 1500)
+
+    assert a("set", "cmd", 1, 0, 0) == 0
     assert d("poll", 500)[1] == [["cmd", 0, "", ""]]
     assert b("unsubscribe", first) == 0
     assert b("subscribe", "cmd") > second
     assert b("poll", 100)[1] == [["cmd", 0, "", ""]]
-    assert a.finish() == -14
-    a.begin("set", "cmd", 3, 1, 1500)
+    assert a("wait", "cmd", 500) == -14
+    assert a("set", "cmd", 3, 1, 0) == 0
     assert len(b("poll", 500)[1]) == 2
     d.process.kill()
     d.process.wait()
-    assert a.finish() == -14
-    print("PASS SET exact callbacks, timeout, late ACK, PUB isolation, unsubscribe and crash")
+    assert a("wait", "cmd", 1500) == -14
+
+    # The publisher can close immediately. Drain queued SETs before POLLHUP.
+    daemon.send_signal(signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
+        assert e("set", "cmd", 10, 1, 0) == 0
+        e.process.stdin.close()
+        assert e.process.wait(timeout=2) == 0
+    finally:
+        daemon.send_signal(signal.SIGCONT)
+    assert b("poll", 500)[1] == [["cmd", 1, "0a", "0a"]] * 2
+    assert a("wait", "cmd", 500) == 0
+    print("PASS SET nonblocking submit, write-side backpressure, timeout isolation, close and crash")
+
+
+def set_writers(lab):
+    lab.start(1, arena_bytes=67108864)
+    a, b, c = (lab.app(1) for _ in range(3))
+    for app in (a, b, c):
+        assert app("init", "x") == app("init", "y") == 0
+    assert c("subscribe", "x") > 0 and c("subscribe", "y") > 0
+    # Two publishers waiting on one topic must not both acquire it.
+    assert a("set", "x", 1, 1, 0) == a("set", "y", 4, 1, 0) == 0
+    assert a("init", "barrier") == 0
+    a.begin("set", "x", 2, 1, 2000)
+    b.begin("set", "x", 3, 1, 2000)
+    assert not a.ready() and not b.ready()
+    assert sorted(row[2] for row in c("poll", 500)[1]) == ["01", "04"]
+    wait(lambda: a.ready() or b.ready())
+    early, late = (a, b) if a.ready() else (b, a)
+    assert early.finish() == 0 and not late.ready()
+    one = c("poll", 500)[1][0][2]
+    assert late.finish() == 0
+    two = c("poll", 500)[1][0][2]
+    assert sorted([one, two]) == ["02", "03"]
+    assert a("wait", "x", 500) == 0
+    # Exercise many consecutive wakeups. The value in flight survives
+    # exactly until the reader returns, independent of the next timeout.
+    assert a("set", "x", 0, 1, 0) == 0
+    for value in range(1, 65):
+        a.begin("set", "x", value, 1, 1500)
+        assert c("poll", 500)[1][0][2] == f"{value - 1:02x}"
+        assert a.finish() == 0
+    assert c("poll", 500)[1][0][2] == "40"
+    assert a("wait", "x", 500) == 0
+    # A self-subscriber can now submit first, then poll its own copy.
+    assert c("set", "x", 9, 1, 0) == 0
+    assert c("poll", 500)[1] == [["x", 1, "09", "09"]]
+    assert c("wait", "x", 500) == 0
+    print("PASS SET independent topics, competing writers, self subscription and explicit drain")
 
 
 def set_bridge(lab):
@@ -551,26 +612,34 @@ def set_bridge(lab):
         assert a("set", "x", i, size, 1000) == 0
         row = b("poll", 500)[1][0]
         assert row[1:] == [size, f"{i:02x}" * min(size, 32), f"{i:02x}"]
-    assert a("set", "x", 77, 1, 1000) == -11
-    assert b("snapshot", "x")[0] == -5
-    for i in range(16):
+    # The 17th message is in flight at the source. It must survive the
+    # caller's timeout on the 18th and retry once the target has space.
+    assert a("set", "x", 77, 1, 1000) == 0
+    assert a("wait", "x", 90) == a("set", "x", 78, 1, 90) == -13
+    assert b("snapshot", "x")[0] == -5 and b("poll", 0) == [0, []]
+    assert d("poll", 200)[1][0][3] == "00"
+    assert a("wait", "x", 1500) == 0
+    assert b("poll", 500)[1][0][2] == "4d"
+    for i in range(1, 16):
         assert d("poll", 200)[1][0][3] == f"{i:02x}"
-    assert a("set", "x", 5, 0, 1000) == 0
+    assert d("poll", 200)[1][0][3] == "4d"
+    assert a("set", "x", 5, 0, 0) == a("wait", "x", 1000) == 0
     assert b("poll", 200) == d("poll", 200) == [1, [["x", 0, "", ""]]]
     local = lab.app(1)
     assert local("init", "x") == 0 and local("subscribe", "x") > 0
-    a.begin("set", "x", 89, 1, 1800)
+    assert a("set", "x", 89, 1, 0) == 0
     assert d("poll", 500)[1][0][2] == "59"
+    a.begin("set", "x", 90, 1, 1800)
     assert not a.ready()
     assert local("poll", 500)[1][0][2] == "59" and a.finish() == 0
+    assert local("poll", 500)[1][0][2] == "5a"
+    assert a("wait", "x", 1000) == 0
+    # Completion requires remote takeover, never remote callback completion.
     assert b("poll", 500)[1][0][2] == "59"
-    wait(lambda: "SET accepted=18 delivered=18 pending=0 abandoned=0" in lab.log(2))
-    assert a("set", "x", 90, 1, 1500) == -13
-    # The source's local timeout cannot retract a completed handoff.
     assert b("poll", 500)[1][0][2] == "5a"
     d.process.kill()
     d.process.wait()
-    wait(lambda: "SET accepted=19 delivered=18 pending=0 abandoned=1" in lab.log(2))
+    wait(lambda: "SET accepted=20 delivered=19 pending=0 abandoned=1" in lab.log(2))
     print("PASS SET remote takeover, independent FIFO, queue limit, local plus remote")
 
 
@@ -688,10 +757,10 @@ if __name__ == "__main__":
     else:
         cases = [(basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(set_local, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
+            cases.extend([(set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
         if "--set" in sys.argv:
-            cases = [(case, count) for case, count in cases if case in (set_local, set_bridge, faults, mesh)]
+            cases = [(case, count) for case, count in cases if case in (set_local, set_writers, set_bridge, faults, mesh)]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

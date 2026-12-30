@@ -100,10 +100,11 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
 int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
-                    int timeout_ms);
+                    int timeout_ms, bool wait_only);
 uint64_t plx_now_ns(void);
 int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_set_reply_t *reply);
-int plx_set_submit(plx_shm_state_t *state, plxd_set_request_t *request, int timeout_ms);
+int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request, int timeout_ms);
+void plx_set_complete(plx_meta_t *meta, int status);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 bool plx_backend_interested(plx_ctx_t *plx, const char *topic);

@@ -122,7 +122,7 @@ v0.1.5 起 perf 工具已适配单上下文：
 | `--subscribe-mode` | `auto` | `auto` / `all` / `single` | 订阅者进程订阅全部 topic 还是单个 topic；协议 v12 起 `auto` 恒为 `all` |
 | `--daemon-cpu` | 继承调用方 | CPU 编号 | 把 `plexusd` 单独绑到一个 CPU；用于单核上限和隔离测试 |
 
-v16 单个数据区头 256 B，每槽 4160 B。最小申请仍为 17088 B，4 KiB 页对齐后为 20480 B。
+v17 单个数据区头 256 B，每槽 4160 B。最小申请仍为 17088 B，4 KiB 页对齐后为 20480 B。
 `PERF_TOPIC_SIZE_MIN` 由头文件布局在编译期算出，`perfTX/perfRX --print-topic-size-min`
 会打印它，`run_perf.sh` 读取该输出做范围校验。协议 v13 起每个 topic 固定为 **4 个 SeqLock 槽位**，
 增大 `--topic-size` 不再增加槽数。区域由 daemon 按页取整，之后不扩容。
@@ -135,7 +135,7 @@ v0.1.2 起发布路径不再因慢订阅者背压，订阅者只取最新值；�
 
 `run_topology.sh` 在未显式给 `--topic-size` 时仍沿用历史拓扑默认区域大小
 （`>=2` 写/订用 `1048576`，`>=16` 订用 `4194304`，单写单读用 `65536`），
-但协议 v16 下 `topic_slots` 固定为 4。协议 v12 起共享订阅槽已移除，单 topic 订阅数不再受限：
+但协议 v17 下 `topic_slots` 固定为 4。协议 v12 起共享订阅槽已移除，单 topic 订阅数不再受限：
 `--subscribe-mode auto` 直接用 `all`，脚本不再做按 topic 分片的强制校验。
 显式给出的值不被改写；CSV 的 `topic_size` / `topic_slots` 两列记录实际值与布局槽数。1 MiB 起初始化大对象映射，常规 ring 仍只申请最小区域。perf 仍仅发送不超过 4096 B 的小样本，建议显式给 `--topic-size 65536`。
 
@@ -193,7 +193,7 @@ DATA 帧的 `payload_size` 等于命令行 `--size`；END 帧固定为 32 字节
 
 ### 多写者延迟的历史数据
 
-v16 以独立 owner 抢占非 active 槽，用 `ctrl` 同时提交版本和槽号。多写者的调度和重试会影响尾延迟。perf 只测已收到的样本，最新值语义允许跳过中间版本。以下为旧实现的历史对照。
+v17 以独立 owner 抢占非 active 槽，用 `ctrl` 同时提交版本和槽号。多写者的调度和重试会影响尾延迟。perf 只测已收到的样本，最新值语义允许跳过中间版本。以下为旧实现的历史对照。
 
 实测（2 核、256 B、block、stall、subscribers=2、3 s、每写者 50k pps）：
 
@@ -482,7 +482,7 @@ cat /tmp/perf_rx.log
 | `round` | 轮次，从 1 开始 |
 | `duration_s` | 本轮 `--duration` 秒数 |
 | `topic_size` | 本轮实际使用的 `--topic-size`（未显式指定时由拓扑自动放大） |
-| `topic_slots` | 协议布局对应的槽数（v16 固定为 `PLX_SHM_SLOT_COUNT` = 4） |
+| `topic_slots` | 协议布局对应的槽数（v17 固定为 `PLX_SHM_SLOT_COUNT` = 4） |
 | `again_mode` | `stall` 或 `drop` |
 | `again_count` | 该行对应进程组累计遇到的 `PLX_ERR_BUSY` 次数；协议 v11 起仅在无可覆盖槽位时出现，正常负载预期为 0 |
 | `again_wait_ms` | 背压累计等待毫秒；订阅者行填所有写者之和 |
@@ -632,7 +632,7 @@ mount -o remount,size=1G /dev/shm
   传输不在本工具范围。
 - 共享内存的 topic 区域由 daemon 固定分配，全局 topic 数不受限，只受 1 GiB
   arena 与系统内存约束；单 topic 的 `--topic-size` 范围是
-  布局下限..1 GiB（v16 为 17088..1073741824，可用
+  布局下限..1 GiB（v17 为 17088..1073741824，可用
   `perfTX --print-topic-size-min` 查询），区域按页取整且不扩容。大规模配置需按
   `总 topic × topic-size` 估算 arena，并确保 `/dev/shm` 至少 1 GiB。
 - perf 使用单进程单上下文；最多 `PERF_TOPICS_MAX`（1024）个 topic / 进程。

@@ -16,6 +16,7 @@
  *   2026-12-28 协议 v14：删除合并通知，保留断连兜底唤醒。
  *   2026-12-30 v15 支持传递描述符、容量限制和可选的网络工作线程。
  *   2026-12-30 v16 跟踪订阅与 SET 确认，支持跨机消息接管。
+ *   2026-12-30 v17 单向提交 SET，断开前读完已提交的控制报文。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -546,6 +547,11 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
         plxd_reclaim_slots(ring, connection_id);
         meta = &state->meta[record_index];
+        /* Recover a writer killed between reservation and send. The daemon
+         * owns accepted messages, including those from departed writers. */
+        if (atomic_load(&meta->set_state) == (int32_t)connection_id + 1) {
+            plx_set_complete(meta, PLX_ERR_DELIVERY);
+        }
         (void)atomic_fetch_and(&meta->subscribers[word_index], ~mask);
         for (slot = 0u; slot < PLX_SHM_SLOT_COUNT; slot++) {
             (void)atomic_fetch_and(&meta->readers[slot][word_index], ~mask);
@@ -712,6 +718,8 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->ctrl, 0u);
     atomic_init(&ring->pub_seq, 0u);
     atomic_init(&meta->doorbell, 0u);
+    atomic_init(&meta->set_state, 0);
+    atomic_init(&meta->set_members, 0u);
     atomic_init(&meta->publish_count, 0u);
     atomic_init(&meta->wake_calls, 0u);
     for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
@@ -742,8 +750,8 @@ static void plxd_initialize_ring(plxd_state_t *state,
         }
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
-    if (ring->mirror) {
-        plxd_sets_bind(state->sets, (unsigned)-route, (uint32_t)(record - state->topics));
+    if (route) {
+        plxd_sets_bind(state->sets, route, (uint32_t)(record - state->topics));
     }
 }
 
@@ -926,13 +934,9 @@ static ssize_t plxd_reply(plxd_state_t *state, int fd, plxd_init_response_t *res
 static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
 {
     union { plxd_init_request_t init; plxd_set_request_t set; } request;
-    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control;
-    struct iovec iov = {&request, sizeof(request)};
-    struct msghdr msg = {0};
-    struct cmsghdr *cmsg;
     plxd_set_request_t *r = &request.set;
     plxd_init_response_t response;
-    int receipt = -1, route;
+    int route;
     size_t i;
     ssize_t io_size = 0;
     bool keep = true;
@@ -943,12 +947,8 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
     response.version = PLX_SHM_PROTOCOL_VERSION;
     response.response_size = sizeof(response);
     response.connection_id = client->connection_id;
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1u;
-    msg.msg_control = control.bytes;
-    msg.msg_controllen = CMSG_LEN(sizeof(int));
     do {
-        io_size = recvmsg(client->fd, &msg, MSG_TRUNC | MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+        io_size = recv(client->fd, &request, sizeof(request), MSG_TRUNC | MSG_DONTWAIT);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -957,13 +957,7 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
         keep = false;
         goto out;
     }
-    cmsg = CMSG_FIRSTHDR(&msg);
-    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
-        cmsg->cmsg_len == CMSG_LEN(sizeof(receipt))) {
-        memcpy(&receipt, CMSG_DATA(cmsg), sizeof(receipt));
-    }
-    if (!io_size || (msg.msg_flags & MSG_CTRUNC) ||
-        (receipt >= 0 && r->magic != PLXD_SET_MAGIC)) {
+    if (!io_size) {
         keep = false;
         goto out;
     }
@@ -971,14 +965,13 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
         keep = false;
         if (io_size < (ssize_t)PLXD_SET_REQUEST_SIZE || r->version != PLX_SHM_PROTOCOL_VERSION ||
             r->len > PLX_MAX_PAYLOAD || (size_t)io_size != PLXD_SET_REQUEST_SIZE + r->len ||
-            (r->op == PLXD_SET_BEGIN) != (receipt >= 0) || (receipt < 0 && r->len)) {
+            (r->op != PLXD_SET_BEGIN && r->len)) {
             goto out;
         }
         for (i = 0u; i < client->topic_count; i++) {
             if (client->topics[i] == r->index) {
                 route = plxd_net_route(state->net, state->topics[r->index].topic);
-                keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd, receipt, route);
-                receipt = -1;
+                keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd, route);
                 break;
             }
         }
@@ -998,9 +991,6 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
     }
 
 out:
-    if (receipt >= 0) {
-        (void)close(receipt);
-    }
     return keep;
 }
 
@@ -1167,7 +1157,7 @@ static int plxd_serve(plxd_state_t *state)
             nfds++;
         }
         plxd_log_stats(state);
-        rv = poll(pfds, nfds, plxd_sets_expire(state->sets));
+        rv = poll(pfds, nfds, 250);
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1212,15 +1202,11 @@ static int plxd_serve(plxd_state_t *state)
             if (client->fd < 0) {
                 continue;
             }
-            if ((pfds[slot].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            /* A publisher may close immediately after a one-way SET. Drain
+             * queued packets before clearing its connection on POLLHUP. */
+            keep = (pfds[slot].revents & POLLIN) && plxd_handle_client(state, client);
+            if (!keep) {
                 plxd_client_clear(state, client);
-                continue;
-            }
-            if ((pfds[slot].revents & POLLIN) != 0) {
-                keep = plxd_handle_client(state, client);
-                if (!keep) {
-                    plxd_client_clear(state, client);
-                }
             }
         }
     }

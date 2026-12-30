@@ -749,7 +749,7 @@ int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
 
 /* SET has an independent cursor. A PUB or snapshot can never satisfy its ACK. */
 int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
-                    int timeout_ms)
+                    int timeout_ms, bool wait_only)
 {
     plx_shm_state_t *state = &plx->shm;
     plx_shm_topic_t *entry = plx_shm_find_topic(state, topic);
@@ -769,7 +769,7 @@ int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t 
         if (len) {
             memcpy(request.data, data, len);
         }
-        result = plx_set_submit(state, &request, timeout_ms);
+        result = plx_set_submit(state, entry->meta, wait_only ? NULL : &request, timeout_ms);
     }
 out:
     return result;

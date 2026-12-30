@@ -1,10 +1,10 @@
-# v0.7.1 运行流程
+# v0.7.2 运行流程
 
 ```text
 plexusd
   ├─ 单例锁 → data arena 与 meta → 控制 socket → poll
   │     ├─ 接收 topic_init → 校验并登记 → 传递描述符
-  │     ├─ 订阅登记、SET 入队、回调确认与超时清理
+  │     ├─ 订阅登记、SET 入队、回调确认与释放写入资格
   │     └─ 断连 → 回收 owner、兴趣位、读者位和等待位 → 释放引用
   └─ 可选工作线程 → 打开 UDP 或 DPDK → 建立私有客户端映射 → eventfd 通知就绪
         ├─ HELLO / WELCOME → ADMIT / GRANT → 成员与订阅位图
@@ -16,13 +16,14 @@ plexusd
 业务进程
   plx_open → plx_topic_init → 共享映射
     ├─ plx_pub → 抢占独立 owner → 写槽 → 版本和槽号共同提交 → meta 门铃
-    ├─ plx_set → 等本机全部订阅回调返回及在线目标 daemon 接管
+    ├─ plx_set → 等上一条释放写入资格 → 单向提交本条 → 返回
+    ├─ plx_set_wait → 等本机全部订阅回调返回及在线目标 daemon 接管
     ├─ plx_subscribe → 本地游标 + meta 兴趣位 → plx_poll → 最新值回调
     ├─ plx_snapshot → 稳定读取单个小样本、版本和年龄
     └─ plx_close → 解除映射 → 断连
 ```
 
-本机与网络分别见 [v16 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
+本机与网络分别见 [v17 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
 
 ---
 

@@ -374,13 +374,18 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
     } else if (type == SET && owner == peer && !body[9]) {
         if (n->accepted[route].boot != n->peers[peer].boot || id > n->accepted[route].id) {
             status = plxd_sets_take(n->sets, route, body + SET_PREFIX, len - SET_PREFIX);
-            n->accepted[route].boot = n->peers[peer].boot;
-            n->accepted[route].id = id;
-            n->accepted[route].status = status;
+            /* A full inbox is transient. Retry this same ID after space opens. */
+            if (status != PLX_ERR_BUSY) {
+                n->accepted[route].boot = n->peers[peer].boot;
+                n->accepted[route].id = id;
+                n->accepted[route].status = status;
+            }
         } else if (id < n->accepted[route].id) {
             goto out;
+        } else {
+            status = n->accepted[route].status;
         }
-        body[9] = (uint8_t)-n->accepted[route].status;
+        body[9] = (uint8_t)-status;
         put(body + 10u, 0u, 2u);
         (void)plxd_send(n, peer, SET_ACK, n->peers[peer].remote, id, buf, SET_PREFIX);
         ok = true;
