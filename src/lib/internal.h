@@ -14,6 +14,7 @@
 #define PLEXUS_INTERNAL_H_
 
 #include "plexus/plexus.h"
+#include "shm_protocol.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -42,6 +43,7 @@ typedef struct plx_shm_state_s {
 
 struct plx_subscription_s {
     plx_sub_id_t id;
+    uint32_t set_slot; /* daemon 的连接内订阅槽，支持同名多订阅。 */
     char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
     void *user_data;
@@ -97,8 +99,13 @@ void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
+int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
+                    int timeout_ms);
+uint64_t plx_now_ns(void);
+int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_set_reply_t *reply);
+int plx_set_submit(plx_shm_state_t *state, plxd_set_request_t *request, int timeout_ms);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
-void plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 bool plx_backend_interested(plx_ctx_t *plx, const char *topic);
 int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);

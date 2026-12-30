@@ -27,7 +27,7 @@
 #define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, EXT = 17 };
+enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, EXT = 17, SET, SET_ACK };
 
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
@@ -43,6 +43,11 @@ typedef struct plxd_sample_s {
 
 struct plxd_net_s {
     plxd_config_t cfg;
+    plxd_sets_t *sets;
+    struct {
+        uint64_t boot, id;
+        int status;
+    } accepted[PLXD_IDS + 1u];
     pthread_t thread;
     _Atomic bool stop, failed;
     int event;
@@ -112,8 +117,14 @@ static bool plxd_send(plxd_net_t *n, unsigned id, uint8_t type, uint64_t dest,
     return sent;
 }
 
-static void plxd_clear_filter(plxd_peer_t *p)
+static void plxd_clear_filter(plxd_net_t *n, unsigned id, bool offline)
 {
+    plxd_peer_t *p = &n->peers[id];
+
+    /* Missing periodic FILTER alone must not silently shrink SET fanout. */
+    if (offline) {
+        plxd_sets_filter(n->sets, id, 0u, true);
+    }
     p->filter = 0u;
     p->filter_time = 0u;
     memset(p->sent, 0, sizeof(p->sent));
@@ -139,10 +150,10 @@ static void plxd_revoke(plxd_net_t *n, unsigned id)
         n->domain = 0u;
         memset(n->boots, 0, sizeof(n->boots));
         EACH_PEER(n, i) {
-            plxd_clear_filter(&n->peers[i]);
+            plxd_clear_filter(n, i, true);
         }
     }
-    plxd_clear_filter(&n->peers[id]);
+    plxd_clear_filter(n, id, true);
 }
 
 static void plxd_expire(plxd_net_t *n)
@@ -163,7 +174,7 @@ static void plxd_expire(plxd_net_t *n)
             n->expired++;
             plxd_revoke(n, i);
         } else if (p->filter_time && n->now - p->filter_time >= lease) {
-            plxd_clear_filter(p);
+            plxd_clear_filter(n, i, false);
         }
     }
 }
@@ -254,7 +265,7 @@ static bool plxd_accept_view(plxd_net_t *n, uint64_t seq, const uint8_t *body)
     }
     EACH_PEER(n, i) {
         if (boots[i] != n->boots[i]) {
-            plxd_clear_filter(&n->peers[i]);
+            plxd_clear_filter(n, i, true);
         }
     }
     n->members = members;
@@ -330,6 +341,78 @@ out:
     return ok;
 }
 
+/* One static owner per topic and one outstanding source operation. Cache the
+ * last acceptance even after local callbacks finish, so a lost ACK is harmless. */
+#define SET_PREFIX 12u
+#define SET_RETRY_US 20000u
+_Static_assert(HEADER + SET_PREFIX + PLX_SET_REMOTE_MAX <= PLXD_MTU, "SET datagram fits");
+
+static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64_t id,
+                             uint8_t *buf, size_t len)
+{
+    uint8_t *body = buf + HEADER;
+    unsigned route, owner;
+    int status;
+    bool ok = false;
+
+    if (len < SET_PREFIX || len > SET_PREFIX + PLX_SET_REMOTE_MAX ||
+        get(body + 10u, 2u) != len - SET_PREFIX) {
+        goto out;
+    }
+    route = body[8];
+    if (!route || route > PLXD_IDS) {
+        goto out;
+    }
+    owner = n->cfg.routes[route].owner;
+    if (type == SET_ACK && owner == SELF(n) && len == SET_PREFIX) {
+        status = -(int)body[9];
+        if (status == PLX_OK || status == PLX_ERR_BUSY || status == PLX_ERR_NOTFOUND ||
+            status == PLX_ERR_NOMEM) {
+            plxd_sets_ack(n->sets, route, peer, id, status);
+            ok = true;
+        }
+    } else if (type == SET && owner == peer && !body[9]) {
+        if (n->accepted[route].boot != n->peers[peer].boot || id > n->accepted[route].id) {
+            status = plxd_sets_take(n->sets, route, body + SET_PREFIX, len - SET_PREFIX);
+            n->accepted[route].boot = n->peers[peer].boot;
+            n->accepted[route].id = id;
+            n->accepted[route].status = status;
+        } else if (id < n->accepted[route].id) {
+            goto out;
+        }
+        body[9] = (uint8_t)-n->accepted[route].status;
+        put(body + 10u, 0u, 2u);
+        (void)plxd_send(n, peer, SET_ACK, n->peers[peer].remote, id, buf, SET_PREFIX);
+        ok = true;
+    }
+out:
+    return ok;
+}
+
+/* SET bypasses EXT sampling and supersession. Repeat only unacknowledged targets. */
+static void plxd_send_sets(plxd_net_t *n, uint64_t active)
+{
+    uint8_t buf[PLXD_MTU];
+    plxd_set_tx_t tx;
+    unsigned route, peer;
+
+    PLXD_EACH(route) {
+        if (!(active & PLXD_BIT(route)) || !plxd_sets_send(n->sets, route, &tx)) {
+            continue;
+        }
+        put(buf + HEADER, n->boots[LEADER(n)], 8u);
+        buf[HEADER + 8u] = (uint8_t)route;
+        buf[HEADER + 9u] = 0u;
+        put(buf + HEADER + 10u, tx.len, 2u);
+        memcpy(buf + HEADER + SET_PREFIX, tx.data, tx.len);
+        EACH_PEER(n, peer) {
+            if ((tx.targets & PLXD_BIT(peer)) && plxd_allowed(n, peer)) {
+                (void)plxd_send(n, peer, SET, n->peers[peer].remote, tx.id, buf, SET_PREFIX + tx.len);
+            }
+        }
+    }
+}
+
 static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
 {
     plxd_peer_t *p = &n->peers[id];
@@ -394,9 +477,14 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
                 }
             }
             p->filter_seq = seq;
+            if (!p->filter_time || p->filter != filter) {
+                plxd_sets_filter(n->sets, id, filter, false);
+            }
             p->filter_time = n->now;
             p->filter = filter;
             ok = true;
+        } else if (type == SET || type == SET_ACK) {
+            ok = plxd_receive_set(n, id, type, seq, buf, len);
         } else if (type == EXT && seq > p->data_seq) {
             ok = plxd_receive_samples(n, id, b + 8u, len - 8u);
             if (ok) {
@@ -518,7 +606,9 @@ static bool plxd_network_loop(plxd_net_t *n)
 {
     uint8_t buf[PLXD_MTU];
     uint64_t tick = 0, send = 0, report = 0, delay;
-    struct pollfd fd = {n->link.fd, POLLIN, 0};
+    struct pollfd fds[2] = {{n->link.fd, POLLIN, 0}, {plxd_sets_fd(n->sets), POLLIN, 0}};
+    uint64_t retry = 0u, fresh;
+    eventfd_t value;
     struct timespec timeout;
     unsigned i, src;
     int len;
@@ -546,6 +636,19 @@ static bool plxd_network_loop(plxd_net_t *n)
             plxd_heartbeat(n);
             tick = n->now + n->cfg.tick_us;
         }
+        if (fds[1].revents) {
+            (void)eventfd_read(fds[1].fd, &value);
+            fds[1].revents = 0;
+        }
+        fresh = plxd_sets_fresh(n->sets);
+        if (plxd_sets_active(n->sets)) {
+            if (n->now >= retry) {
+                plxd_send_sets(n, plxd_sets_active(n->sets));
+                retry = n->now + SET_RETRY_US;
+            } else if (fresh) {
+                plxd_send_sets(n, fresh);
+            }
+        }
         if (n->cfg.sync_us && n->now >= send) {
             plxd_sync(n);
             send = n->now + n->cfg.sync_us;
@@ -553,10 +656,14 @@ static bool plxd_network_loop(plxd_net_t *n)
         if (n->now >= report || n->members != n->visible) {
             n->visible = n->members;
             plxd_report(n);
+            plxd_sets_report(n->sets);
             report = n->now + 1000000u;
         }
-        if (fd.fd >= 0 && i < BURST) {
+        if (fds[0].fd >= 0 && i < BURST) {
             delay = n->cfg.sync_us && send < tick ? send : tick;
+            if (plxd_sets_active(n->sets) && retry < delay) {
+                delay = retry;
+            }
             n->now = plxd_us();
             delay = delay > n->now ? delay - n->now : 0u;
             if (delay > 50000u) {
@@ -564,7 +671,7 @@ static bool plxd_network_loop(plxd_net_t *n)
             }
             timeout.tv_sec = 0;
             timeout.tv_nsec = (long)delay * 1000L;
-            if (ppoll(&fd, 1, &timeout, NULL) < 0 && errno != EINTR) {
+            if (ppoll(fds, 2, &timeout, NULL) < 0 && errno != EINTR) {
                 ok = false;
                 break;
             }
@@ -625,11 +732,12 @@ out:
     return NULL;
 }
 
-plxd_net_t *plxd_net_start(const char *file)
+plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
 {
     plxd_net_t *n = calloc(1u, sizeof(*n));
 
     if (n != NULL) {
+        n->sets = sets;
         atomic_init(&n->stop, false);
         atomic_init(&n->failed, false);
         n->event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -645,7 +753,7 @@ plxd_net_t *plxd_net_start(const char *file)
     return n;
 }
 
-int plxd_net_role(const plxd_net_t *net, const char *topic)
+int plxd_net_route(const plxd_net_t *net, const char *topic)
 {
     unsigned i;
     int role = 0;
@@ -653,7 +761,7 @@ int plxd_net_role(const plxd_net_t *net, const char *topic)
     if (net != NULL) {
         PLXD_EACH(i) {
             if (!strcmp(net->cfg.routes[i].name, topic)) {
-                role = net->cfg.routes[i].owner == SELF(net) ? 1 : 2;
+                role = net->cfg.routes[i].owner == SELF(net) ? (int)i : -(int)i;
                 break;
             }
         }

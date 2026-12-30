@@ -1,10 +1,11 @@
 # Plexus
 
-Plexus **v0.7.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.7.1 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
-- [本机 API](doc/api-usage.md)保留原有八个入口，增加 `plx_snapshot`，可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
-- **升级提示**　共享内存与本机控制协议升至 v15，重新构建并重启所有参与进程。v14 和 v15 使用不同的资源名。源码统一为 UTF-8 无 BOM，LF 换行。
+- [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
+- [`plx_set` 确认投递](doc/set.md)等待本机所有订阅回调返回和在线目标 daemon 接管。目标 daemon 独立跟踪自己的订阅者。
+- **升级提示**　共享内存与本机控制协议升至 v16，重新构建并重启所有参与进程。v15 和 v16 使用不同的资源名。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 快速开始
 
@@ -27,6 +28,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.7.1 | 增加 `plx_set`、逐订阅确认、远端接管队列和丢包重传。本机协议升至 v16。 |
 | v0.7.0 | 传播订阅并同步最新小样本，支持聚合、限频、年龄估算与静态值修复。增加可选 DPDK 后端。 |
 | v0.6.0 | 唯一应答者按域掩码准入，分发成员视图，租约到期撤销授权。 |
 | v0.5.0 | 静态 UDP 端点、HELLO / WELCOME 握手、双向探活、超时与重连。 |
@@ -65,7 +67,7 @@ Plexus/
 
 ## 公共接口
 
-`plx_open`、`plx_close`、`plx_topic_init`、`plx_pub`、`plx_snapshot`、`plx_topic_stats`、`plx_subscribe`、`plx_unsubscribe`、`plx_poll`。
+`plx_open`、`plx_close`、`plx_topic_init`、`plx_pub`、`plx_set`、`plx_snapshot`、`plx_topic_stats`、`plx_subscribe`、`plx_unsubscribe`、`plx_poll`。
 
 发布与订阅前必须先初始化 topic：
 
@@ -84,7 +86,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.7.0   # 版本化库文件
+build/lib/libplexus.so.0.7.1   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -125,14 +127,14 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 | 文档 | 说明 |
 | --- | --- |
-| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v15 全局 arena、4 槽 SeqLock 与通知设计 |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v16 全局 arena、4 槽 SeqLock 与通知设计 |
 | [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
 | [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
 | [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.7.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.7.1 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

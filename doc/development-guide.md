@@ -1,14 +1,14 @@
-# Plexus v0.7.0 开发指南
+# Plexus v0.7.1 开发指南
 
 ## 1. 当前目标
 
-业务进程始终通过本机共享内存收发。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v15](shared-memory-design.md)。
+普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v16](shared-memory-design.md)。
 
 ## 2. 分层
 
 ### `src/lib/plexus.c`
 
-只做公共参数校验、订阅状态和九个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
+只做公共参数校验、订阅状态和十个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
 
 ### `src/lib/backend_shm.c`
 
@@ -19,6 +19,10 @@
 - 固定 4 槽 SeqLock 抢占/发布、`direct` 直唤与读取；
 - 本地订阅游标绑定、futex 等待/唤醒；
 - 本地映射清理。
+
+### `src/lib/set.c` 和 `src/daemon/set.c`
+
+前者处理订阅登记、读取、回执和发布等待。后者持有订阅槽和待确认队列。网络线程处理远端接管、重传与去重，回调始终由业务进程执行。详见 [SET 设计](set.md)。
 
 ### `src/lib/shm_protocol.h`
 
@@ -41,10 +45,10 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 
 ## 3. 必守约束
 
-1. 业务写入限于所分配的 ring 与对应大对象段；
+1. `plx_pub` 写入限于所分配的 ring 与对应大对象段；
 2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
-4. 发布热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
+4. `plx_pub` 热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
 5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 `ctrl` / `pub_seq` 或消息；
 6. 公共层不得重新引入传输类型或第二套数据面；
 7. 保持 `inc/plexus/plexus.h` 之外的后端结构为非公开实现；
@@ -101,14 +105,14 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v15.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v16.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v15 固定 4 槽 SeqLock）；
+- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v16 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 

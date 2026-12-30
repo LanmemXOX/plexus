@@ -40,11 +40,14 @@ def client_loop():
     lib = c.CDLL(str(BUILD / "lib/libplexus.so"))
     callback = c.CFUNCTYPE(None, c.POINTER(Message), P)
     received = []
-    pin_test = False
+    pin_test = hold = False
 
     @callback
     def record(msg, _):
         m = msg.contents
+        if hold:
+            print(json.dumps("in callback"), flush=True)
+            sys.stdin.readline()
         if pin_test:
             for i in range(10):
                 data = bytes([i]) * 65536
@@ -63,6 +66,7 @@ def client_loop():
     sub = bind("subscribe", I, S, callback, P)
     unsub = bind("unsubscribe", I, I)
     pub = bind("pub", I, S, P, Z)
+    publish_set = bind("set", I, S, P, Z, I)
     poll = bind("poll", I, I)
     snap = bind("snapshot", I, S, P, Z, P)
     for line in sys.stdin:
@@ -74,7 +78,11 @@ def client_loop():
             result = sub(ctx, name, record, None)
         elif op == "unsubscribe":
             result = unsub(ctx, topic)
-        elif op in ("poll", "pin"):
+        elif op == "set":
+            payload = bytes([args[0]]) * args[1]
+            result = publish_set(ctx, name, payload, len(payload), args[2])
+        elif op in ("poll", "pin", "hold"):
+            hold = op == "hold"
             pin_test = op == "pin"
             received.clear()
             result = [poll(ctx, topic), received]
@@ -160,12 +168,21 @@ class Lab:
                      text=True, env=self.env(i))
         self.clients.append(p)
 
-        def rpc(*args):
+        def begin(*args):
             p.stdin.write(json.dumps(args) + "\n")
             p.stdin.flush()
-            assert select.select([p.stdout], [], [], 4)[0], args
+
+        def finish():
+            assert select.select([p.stdout], [], [], 5)[0], "no client response"
             return json.loads(p.stdout.readline())
 
+        def rpc(*args):
+            begin(*args)
+            return finish()
+
+        rpc.begin = begin
+        rpc.finish = finish
+        rpc.ready = lambda: bool(select.select([p.stdout], [], [], 0.03)[0])
         rpc.process = p
         return rpc
 
@@ -288,18 +305,27 @@ def mesh(lab):
     b, d = lab.app(2), lab.app(3)
     assert b("init", "z") == d("init", "z") == 0
     assert d("subscribe", "z") > 0
+    a = lab.app(1)
+    assert a("init", "z") == 0 and a("subscribe", "z") > 0
+    wait(lambda: all(re.search(rf"peer={i} up=1 allowed=1 filter=4 ", lab.log(2)) for i in (1, 3)))
+    assert b("set", "z", 13, 1, 1500) == 0
+    assert a("poll", 500) == d("poll", 500) == [1, [["z", 1, "0d", "0d"]]]
     assert b("publish", "z", 5, 1) == 0
     wait(lambda: d("snapshot", "z")[1] == "05")
     lab.nodes[1].send_signal(signal.SIGSTOP)
     try:
         wait(lambda: all("partition peer=1" in lab.log(i) for i in (2, 3)))
+        assert b("set", "z", 14, 1, 500) == -5
         assert b("publish", "z", 6, 1) == 0
         time.sleep(0.3)
         assert d("snapshot", "z")[1] == "05"
     finally:
         lab.nodes[1].send_signal(signal.SIGCONT)
     wait(lambda: d("snapshot", "z")[1] == "06")
-    print("PASS three nodes, deny, grant, partition with peers alive, rejoin")
+    wait(lambda: a("snapshot", "z")[1] == "06")
+    assert b("set", "z", 15, 1, 1500) == 0
+    assert a("poll", 500) == d("poll", 500) == [1, [["z", 1, "0f", "0f"]]]
+    print("PASS three nodes, SET fanout, deny, grant, partition with peers alive, rejoin")
 
 
 def faults(lab):
@@ -381,12 +407,51 @@ def faults(lab):
         deliver(2, old)
         time.sleep(0.05)
         assert b("snapshot", "x")[1] == "2c" * 32
+        # Drop the request first, then drop receipts. Injecting old receipts
+        # and replaying an accepted SET cannot complete a different delivery.
+        assert b("poll", 500)[0] == 1
+        # A dropped FILTER alone must not make an online subscriber disappear.
+        blocked.add(5)
+        time.sleep(0.42)
+        blocked.update((18, 19))
+        a.begin("set", "x", 45, 1, 2200)
+        wait(lambda: sum(p[5] == 18 for _, p in seen.copy()) >= 2)
+        assert not a.ready() and b("poll", 0) == [0, []]
+        blocked.remove(18)
+        blocked.remove(5)
+        wait(lambda: sum(p[5] == 19 for _, p in seen.copy()) >= 2)
+        command = next(p for _, p in seen.copy() if p[5] == 18)
+        receipt = next(p for _, p in seen.copy() if p[5] == 19)
+        assert len(command) == 65 and command[60:] == bytes([1, 0, 1, 0, 45])
+        assert len(receipt) == 64 and receipt[36:44] == command[36:44]
+        assert b("poll", 500) == [1, [["x", 1, "2d", "2d"]]]
+        deliver(2, command)
+        assert b("poll", 80) == [0, []] and not a.ready()
+        blocked.remove(19)
+        assert a.finish() == 0
+        blocked.add(19)
+        a.begin("set", "x", 46, 1, 2200)
+        assert b("poll", 500)[1][0][2] == "2e"
+        deliver(1, receipt)
+        deliver(2, command)
+        assert not a.ready() and b("poll", 80) == [0, []]
+        blocked.remove(19)
+        assert a.finish() == 0
+        # Before receipt, a disappearing target must fail the current SET.
+        blocked.add(18)
+        before = len(seen)
+        a.begin("set", "x", 47, 1, 2000)
+        wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
+        lab.stop(2)
+        assert a.finish() == -14
+        assert a("set", "x", 48, 1, 200) == -5
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172
             magic, version, kind, flags, size, src, dst, *_ = header.unpack_from(packet)
-            assert magic == b"PLX1" and version == 1 and kind in (1, 2, 3, 4, 5, 17)
+            assert magic == b"PLX1" and version == 1 and kind in (1, 2, 3, 4, 5, 17, 18, 19)
             assert flags == 0 and size == len(packet) - 52 and src + dst == 3
         print("PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout")
+        print("PASS SET loss, ACK loss, deduplication, old receipts and target offline")
     finally:
         stop.set()
         thread.join()
@@ -407,6 +472,106 @@ def admission_only(lab):
     b.process.wait()
     wait(lambda: "allowed=1 filter=0 " in lab.log(1).split("allowed=1 filter=1 ")[-1])
     print("PASS control-only mode, subscription propagation and disconnect cleanup")
+
+
+def set_local(lab):
+    lab.start(1, arena_bytes=67108864)
+    a, b, d = (lab.app(1) for _ in range(3))
+    assert a("set", "cmd", 1, 0, 100) == -5
+    for app in (a, b, d):
+        assert app("init", "cmd") == 0
+    assert a("set", "cmd", 1, 0, 100) == -5
+    assert a("set", "cmd", 1, 1, 0) == -1
+    assert a("set", "cmd", 1, 4097, 100) == -7
+    first = b("subscribe", "cmd")
+    second = b("subscribe", "cmd")
+    assert 0 < first < second and d("subscribe", "cmd") > 0
+    assert b("set", "cmd", 1, 1, 100) == -11
+    # Hold a callback open to distinguish delivery from callback completion.
+    d.begin("hold", 2000)
+    a.begin("set", "cmd", 42, 4096, 2500)
+    assert d.finish() == "in callback"
+    e = lab.app(1)
+    assert e("init", "cmd") == 0
+    assert e("set", "cmd", 2, 1, 200) == -11
+    assert e("publish", "cmd", 99, 1) == 0
+    assert b("snapshot", "cmd")[1] == "63"
+    assert b("poll", 500) == [1, [["cmd", 4096, "2a" * 32, "2a"]] * 2]
+    assert not a.ready()
+    d.begin("release")
+    assert d.finish()[1][0][1] == 4096
+    assert a.finish() == 0
+    assert b("poll", 0)[1] == [["cmd", 1, "63", "63"]] * 2
+    assert d("poll", 0)[1] == [["cmd", 1, "63", "63"]]
+    assert a("set", "cmd", 17, 1, 80) == -13
+    assert b("poll", 0) == d("poll", 0) == [0, []]
+    # A callback finishing after timeout must never acknowledge a new message.
+    b.begin("hold", 1000)
+    a.begin("set", "cmd", 55, 1, 250)
+    assert b.finish() == "in callback"
+    assert a.finish() == -13
+    a.begin("set", "cmd", 56, 1, 2200)
+    assert d("poll", 1000)[1][0][2] == "38"
+    b.begin("release")
+    assert b.finish() == "in callback"
+    b.begin("release")
+    assert [row[2] for row in b.finish()[1]] == ["37", "38"]
+    assert not a.ready()
+    assert b("poll", 200)[1] == [["cmd", 1, "38", "38"]]
+    assert a.finish() == 0
+    a.begin("set", "cmd", 1, 0, 1500)
+    assert d("poll", 500)[1] == [["cmd", 0, "", ""]]
+    assert b("unsubscribe", first) == 0
+    assert b("subscribe", "cmd") > second
+    assert b("poll", 100)[1] == [["cmd", 0, "", ""]]
+    assert a.finish() == -14
+    a.begin("set", "cmd", 3, 1, 1500)
+    assert len(b("poll", 500)[1]) == 2
+    d.process.kill()
+    d.process.wait()
+    assert a.finish() == -14
+    print("PASS SET exact callbacks, timeout, late ACK, PUB isolation, unsubscribe and crash")
+
+
+def set_bridge(lab):
+    lab.start(1, control=True)
+    lab.start(2, control=True)
+    a, b, d = lab.app(1), lab.app(2), lab.app(2)
+    for app in (a, b, d):
+        assert app("init", "x") == 0
+    assert b("subscribe", "x") > 0
+    assert d("subscribe", "x") > 0
+    wait(lambda: "allowed=1 filter=1 " in lab.log(1))
+    assert b("set", "x", 5, 1, 200) == -1
+    assert a("set", "x", 1, 1093, 500) == -7
+    # Source can finish before either remote client polls. A stopped consumer
+    # cannot cause the daemon to overwrite a previously accepted command.
+    for i in range(16):
+        size = 1092 if i == 0 else 1
+        assert a("set", "x", i, size, 1000) == 0
+        row = b("poll", 500)[1][0]
+        assert row[1:] == [size, f"{i:02x}" * min(size, 32), f"{i:02x}"]
+    assert a("set", "x", 77, 1, 1000) == -11
+    assert b("snapshot", "x")[0] == -5
+    for i in range(16):
+        assert d("poll", 200)[1][0][3] == f"{i:02x}"
+    assert a("set", "x", 5, 0, 1000) == 0
+    assert b("poll", 200) == d("poll", 200) == [1, [["x", 0, "", ""]]]
+    local = lab.app(1)
+    assert local("init", "x") == 0 and local("subscribe", "x") > 0
+    a.begin("set", "x", 89, 1, 1800)
+    assert d("poll", 500)[1][0][2] == "59"
+    assert not a.ready()
+    assert local("poll", 500)[1][0][2] == "59" and a.finish() == 0
+    assert b("poll", 500)[1][0][2] == "59"
+    wait(lambda: "SET accepted=18 delivered=18 pending=0 abandoned=0" in lab.log(2))
+    assert a("set", "x", 90, 1, 1500) == -13
+    # The source's local timeout cannot retract a completed handoff.
+    assert b("poll", 500)[1][0][2] == "5a"
+    d.process.kill()
+    d.process.wait()
+    wait(lambda: "SET accepted=19 delivered=18 pending=0 abandoned=1" in lab.log(2))
+    print("PASS SET remote takeover, independent FIFO, queue limit, local plus remote")
 
 
 def handshake(lab):
@@ -521,10 +686,12 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(basic, 2), (pair, 2)]
+        cases = [(basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(handshake, 2), (reconnect, 2), (domain_view, 3),
+            cases.extend([(set_local, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--set" in sys.argv:
+            cases = [(case, count) for case, count in cases if case in (set_local, set_bridge, faults, mesh)]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

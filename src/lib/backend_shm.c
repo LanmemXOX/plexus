@@ -74,7 +74,6 @@ struct plx_shm_topic_s {
     plx_shm_ring_t *ring;
     plx_meta_t *meta;
     uint32_t connection_id;
-    uint32_t subscriptions;
     int large_fd;
     uint8_t *large;
     plx_shm_topic_t *next;
@@ -553,7 +552,7 @@ static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
 #endif
 }
 
-static uint64_t plx_now_ns(void)
+uint64_t plx_now_ns(void)
 {
     struct timespec ts;
     uint64_t ns = 0u;
@@ -748,8 +747,63 @@ int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
     return result;
 }
 
+/* SET has an independent cursor. A PUB or snapshot can never satisfy its ACK. */
+int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
+                    int timeout_ms)
+{
+    plx_shm_state_t *state = &plx->shm;
+    plx_shm_topic_t *entry = plx_shm_find_topic(state, topic);
+    plxd_set_request_t request = {0};
+    int result = PLX_ERR_NOTFOUND;
+
+    if (state->invalid) {
+        result = PLX_ERR_PROTO;
+    } else if (plx_shm_topic_ready(entry)) {
+        if (entry->ring->mirror) {
+            result = PLX_ERR_INVAL;
+            goto out;
+        }
+        request.op = PLXD_SET_BEGIN;
+        request.index = (uint32_t)(entry->meta - state->meta);
+        request.len = (uint32_t)len;
+        if (len) {
+            memcpy(request.data, data, len);
+        }
+        result = plx_set_submit(state, &request, timeout_ms);
+    }
+out:
+    return result;
+}
+
+/* The callback runs on a private copy. Late ACKs carry the old delivery ID. */
+static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscription,
+                           bool *received)
+{
+    plxd_set_request_t request = {0};
+    plxd_set_reply_t reply;
+    plx_msg_t msg;
+    int result;
+
+    request.op = PLXD_SET_READ;
+    request.index = (uint32_t)(subscription->topic_entry->meta - state->meta);
+    request.slot = subscription->set_slot;
+    result = plx_set_control(state, &request, &reply);
+    if (result == PLX_OK) {
+        request.id = reply.id;
+        msg.topic = subscription->topic;
+        msg.data = reply.data;
+        msg.len = reply.len;
+        subscription->callback(&msg, subscription->user_data);
+        *received = true;
+        request.op = PLXD_SET_ACK;
+        result = plx_set_control(state, &request, &reply);
+    }
+    return result == PLX_ERR_NOTFOUND ? PLX_OK : result;
+}
+
 /* 订阅只交付游标之后的最新样本。 */
-static int plx_shm_receive(plx_subscription_t *subscription, bool *received, bool *contended)
+static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscription,
+                           bool *received, bool *contended)
 {
     plx_snapshot_t info;
     uint8_t payload[PLX_MAX_PAYLOAD];
@@ -757,6 +811,13 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received, boo
 
     *received = false;
     if (plx_shm_topic_ready(subscription->topic_entry)) {
+        if (atomic_load(&subscription->topic_entry->meta->set_pending[state->connection_id / 64u]) &
+            (UINT64_C(1) << (state->connection_id % 64u))) {
+            result = plx_receive_set(state, subscription, received);
+            if (*received || result != PLX_OK) {
+                goto out;
+            }
+        }
         result = plx_read_latest(subscription->topic_entry, subscription->cursor,
                                  payload, sizeof(payload), &info, subscription);
         *received = result == PLX_OK;
@@ -767,6 +828,7 @@ static int plx_shm_receive(plx_subscription_t *subscription, bool *received, boo
             result = PLX_OK;
         }
     }
+out:
     return result;
 }
 
@@ -800,7 +862,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
     start = plx->poll_start % count;
     for (index = 0u; index < count && *handled < PLX_POLL_BATCH; index++) {
         subscription = order[(start + index) % count];
-        result = plx_shm_receive(subscription, &received, contended);
+        result = plx_shm_receive(&plx->shm, subscription, &received, contended);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1063,6 +1125,8 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
     plx_shm_state_t *state = &plx->shm;
     plx_shm_topic_t *topic_entry = NULL;
+    plxd_set_request_t request = {0};
+    plxd_set_reply_t reply;
     plx_shm_ring_t *ring = NULL;
     const plx_shm_slot_t *slots = NULL;
     const plx_shm_slot_t *slot = NULL;
@@ -1097,9 +1161,11 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
             if (plx_shm_active_unchanged(ring, slot, ctrl, seq)) {
                 subscription->topic_entry = topic_entry;
                 subscription->cursor = version;
-                if (++topic_entry->subscriptions == 1u) {
-                    (void)atomic_fetch_or(&topic_entry->meta->subscribers[state->connection_id / 64u],
-                                          UINT64_C(1) << (state->connection_id % 64u));
+                request.op = PLXD_SUB_ADD;
+                request.index = (uint32_t)(topic_entry->meta - state->meta);
+                result = plx_set_control(state, &request, &reply);
+                if (result == PLX_OK) {
+                    subscription->set_slot = (uint32_t)reply.id;
                 }
                 goto out;
             }
@@ -1113,14 +1179,15 @@ out:
 }
 
 /* 最后一个本机订阅退出时撤销该连接的兴趣位。断连由 daemon 清理。 */
-void plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
+int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
 {
-    plx_shm_topic_t *entry = subscription->topic_entry;
-    uint32_t id = entry->connection_id;
+    plxd_set_request_t request = {0};
+    plxd_set_reply_t reply;
 
-    if (--entry->subscriptions == 0u && !plx->shm.invalid && plx_shm_topic_ready(entry)) {
-        (void)atomic_fetch_and(&entry->meta->subscribers[id / 64u], ~(UINT64_C(1) << (id % 64u)));
-    }
+    request.op = PLXD_SUB_REMOVE;
+    request.index = (uint32_t)(subscription->topic_entry->meta - plx->shm.meta);
+    request.slot = subscription->set_slot;
+    return plx_set_control(&plx->shm, &request, &reply);
 }
 
 /* 网络工作线程读取本地订阅集合，不包含单纯的 topic_init。 */

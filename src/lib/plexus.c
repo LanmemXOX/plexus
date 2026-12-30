@@ -185,6 +185,25 @@ out:
     return result;
 }
 
+/* 同步等待本次 SET 的回执，普通发布热路径不经过此处。 */
+int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
+            int timeout_ms)
+{
+    int result = PLX_ERR_INVAL;
+
+    if (plx != NULL && plx_internal_valid_topic(topic, NULL) &&
+        (len == 0u || data != NULL) && timeout_ms > 0) {
+        if (len > PLX_MAX_PAYLOAD) {
+            result = PLX_ERR_LIMIT;
+        } else if (atomic_load(&plx->poll_guard)) {
+            result = PLX_ERR_BUSY;
+        } else {
+            result = plx_backend_set(plx, topic, data, len, timeout_ms);
+        }
+    }
+    return result;
+}
+
 /*
  * 功能：读取指定 topic 的发布/通知统计。
  * 入参 plx：上下文，不得为空。
@@ -289,7 +308,10 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         result = PLX_ERR_NOTFOUND;
         goto out;
     }
-    plx_backend_unsubscribe(plx, subscription);
+    result = plx_backend_unsubscribe(plx, subscription);
+    if (result != PLX_OK) {
+        goto out;
+    }
     *link = subscription->next;
     plx->subscription_count--;
     free(subscription);

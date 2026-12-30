@@ -15,6 +15,7 @@
  *   2026-12-28 按新版 doc/coding-standards.md 统一单一出口、释放置空、变量声明与返回值检查。
  *   2026-12-28 协议 v14：删除合并通知，保留断连兜底唤醒。
  *   2026-12-30 v15 支持传递描述符、容量限制和可选的网络工作线程。
+ *   2026-12-30 v16 跟踪订阅与 SET 确认，支持跨机消息接管。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -80,6 +81,7 @@ typedef struct plxd_client_s {
 
 typedef struct plxd_state_s {
     plxd_net_t *net;
+    plxd_sets_t *sets;
     int lock_fd;
     int arena_fd;
     int meta_fd;
@@ -530,6 +532,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         goto out;
     }
 
+    plxd_sets_leave(state->sets, connection_id);
     /* 成功响应前已记录 topic 引用；只需处理会话持有的区域。 */
     for (index = 0u; index < client->topic_count; index++) {
         record_index = client->topics[index];
@@ -688,6 +691,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     size_t index = 0u;
     size_t word = 0u;
     plx_meta_t *meta = &state->meta[record - state->topics];
+    int route = plxd_net_route(state->net, record->topic);
 
     memset(meta, 0, sizeof(*meta));
     memcpy(meta->topic, record->topic, sizeof(meta->topic));
@@ -699,7 +703,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->version = PLX_SHM_PROTOCOL_VERSION;
     ring->header_size = sizeof(*ring);
     ring->capacity = PLX_SHM_SLOT_COUNT;
-    ring->mirror = plxd_net_role(state->net, record->topic) == 2;
+    ring->mirror = route < 0;
     ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
@@ -713,6 +717,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
         atomic_init(&meta->waiter_bitmap[index], 0u);
         atomic_init(&meta->subscribers[index], 0u);
+        atomic_init(&meta->set_pending[index], 0u);
         for (word = 0u; word < PLX_SHM_SLOT_COUNT; word++) {
             atomic_init(&meta->readers[word][index], 0u);
         }
@@ -737,6 +742,9 @@ static void plxd_initialize_ring(plxd_state_t *state,
         }
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
+    if (ring->mirror) {
+        plxd_sets_bind(state->sets, (unsigned)-route, (uint32_t)(record - state->topics));
+    }
 }
 
 /* 校验请求并执行幂等 topic 分配。 */
@@ -792,7 +800,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         goto out;
     }
 
-    if (plxd_net_role(state->net, request->topic) && request->max_size != 65536u) {
+    if (plxd_net_route(state->net, request->topic) && request->max_size != 65536u) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -917,8 +925,15 @@ static ssize_t plxd_reply(plxd_state_t *state, int fd, plxd_init_response_t *res
 /* 处理单个请求；业务错误只写入响应，返回值表示是否保留此连接。 */
 static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
 {
-    plxd_init_request_t request;
+    union { plxd_init_request_t init; plxd_set_request_t set; } request;
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control;
+    struct iovec iov = {&request, sizeof(request)};
+    struct msghdr msg = {0};
+    struct cmsghdr *cmsg;
+    plxd_set_request_t *r = &request.set;
     plxd_init_response_t response;
+    int receipt = -1, route;
+    size_t i;
     ssize_t io_size = 0;
     bool keep = true;
 
@@ -928,9 +943,12 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
     response.version = PLX_SHM_PROTOCOL_VERSION;
     response.response_size = sizeof(response);
     response.connection_id = client->connection_id;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1u;
+    msg.msg_control = control.bytes;
+    msg.msg_controllen = CMSG_LEN(sizeof(int));
     do {
-        io_size = recv(client->fd, &request, sizeof(request),
-                       MSG_TRUNC | MSG_DONTWAIT);
+        io_size = recvmsg(client->fd, &msg, MSG_TRUNC | MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
     } while (io_size < 0 && errno == EINTR && !s_plxd_stop);
     if (io_size < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -939,14 +957,37 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
         keep = false;
         goto out;
     }
-    if (io_size == 0) {
+    cmsg = CMSG_FIRSTHDR(&msg);
+    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
+        cmsg->cmsg_len == CMSG_LEN(sizeof(receipt))) {
+        memcpy(&receipt, CMSG_DATA(cmsg), sizeof(receipt));
+    }
+    if (!io_size || (msg.msg_flags & MSG_CTRUNC) ||
+        (receipt >= 0 && r->magic != PLXD_SET_MAGIC)) {
         keep = false;
         goto out;
     }
-    if (io_size != (ssize_t)sizeof(request)) {
+    if (r->magic == PLXD_SET_MAGIC) {
+        keep = false;
+        if (io_size < (ssize_t)PLXD_SET_REQUEST_SIZE || r->version != PLX_SHM_PROTOCOL_VERSION ||
+            r->len > PLX_MAX_PAYLOAD || (size_t)io_size != PLXD_SET_REQUEST_SIZE + r->len ||
+            (r->op == PLXD_SET_BEGIN) != (receipt >= 0) || (receipt < 0 && r->len)) {
+            goto out;
+        }
+        for (i = 0u; i < client->topic_count; i++) {
+            if (client->topics[i] == r->index) {
+                route = plxd_net_route(state->net, state->topics[r->index].topic);
+                keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd, receipt, route);
+                receipt = -1;
+                break;
+            }
+        }
+        goto out;
+    }
+    if (io_size != (ssize_t)sizeof(request.init)) {
         response.status = PLX_ERR_INVAL;
     } else {
-        response.status = plxd_allocate_topic(state, client, &request, &response);
+        response.status = plxd_allocate_topic(state, client, &request.init, &response);
     }
     do {
         io_size = plxd_reply(state, client->fd, &response);
@@ -957,6 +998,9 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
     }
 
 out:
+    if (receipt >= 0) {
+        (void)close(receipt);
+    }
     return keep;
 }
 
@@ -1123,7 +1167,7 @@ static int plxd_serve(plxd_state_t *state)
             nfds++;
         }
         plxd_log_stats(state);
-        rv = poll(pfds, nfds, 250);
+        rv = poll(pfds, nfds, plxd_sets_expire(state->sets));
         if (rv < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1358,8 +1402,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "plexusd: failed to listen on control socket\n");
         goto out;
     }
+    state.sets = plxd_sets_open(state.meta);
+    if (!state.sets) {
+        goto out;
+    }
     if (file != NULL) {
-        state.net = plxd_net_start(file);
+        state.net = plxd_net_start(file, state.sets);
         if (state.net == NULL) {
             goto out;
         }
@@ -1379,6 +1427,7 @@ out:
         rv = unlink(state.socket_path);
         (void)rv; /* 不存在的 socket 不影响清理。 */
     }
+    plxd_sets_close(state.sets);
     if (state.meta != NULL) {
         (void)munmap(state.meta, PLXD_META_BYTES);
     }

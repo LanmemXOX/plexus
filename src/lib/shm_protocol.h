@@ -14,6 +14,7 @@
  *               默认 direct 门铃直唤（保留 daemon 合并通知模式可选）。
  *   2026-12-28 v14 仅保留发布者直唤，移除合并通知字段。
  *   2026-12-30 v15 拆分 meta 与 data，独立 owner 和大对象描述符。
+ *   2026-12-30 v16 增加订阅登记和 SET 控制报文，使用门铃行预留位。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -26,7 +27,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 15u
+#define PLX_SHM_PROTOCOL_VERSION 16u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -43,9 +44,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v15"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v15.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v15.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v16"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v16.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v16.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -83,6 +84,28 @@ typedef struct plxd_init_response_s {
     uint64_t connection_id;
     uint64_t meta_index;
 } plxd_init_response_t;
+
+/* SET 与 INIT 共用本机控制连接，发布者传入独立的回执 socket。 */
+#define PLXD_SET_MAGIC UINT32_C(0x504C5853)
+enum plxd_set_op {
+    PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK
+};
+
+typedef struct plxd_set_request_s {
+    uint32_t magic, version, op, index, slot, len;
+    uint64_t id, deadline_ns;
+    uint8_t data[PLX_MAX_PAYLOAD];
+} plxd_set_request_t;
+
+typedef struct plxd_set_reply_s {
+    int32_t status;
+    uint32_t len;
+    uint64_t id;
+    uint8_t data[PLX_MAX_PAYLOAD];
+} plxd_set_reply_t;
+
+#define PLXD_SET_REQUEST_SIZE offsetof(plxd_set_request_t, data)
+#define PLXD_SET_REPLY_SIZE offsetof(plxd_set_reply_t, data)
 
 /* 每个槽严格 64B 对齐，头 64B + payload 4096B = 4160B (65 * 64B)，消除跨槽假共享。 */
 typedef struct plx_shm_slot_s {
@@ -130,7 +153,9 @@ typedef struct plx_meta_s {
     char topic[PLX_MAX_TOPIC + 1u];
     /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
     _Alignas(64) _Atomic uint32_t doorbell;
-    uint8_t reserved_bell[60];
+    uint32_t reserved_bell;
+    _Atomic uint64_t set_pending[PLX_SHM_WAITER_WORDS];
+    uint8_t reserved_set[24];
 
     /* 统计行：观测计数不污染门铃行。 */
     _Alignas(64) _Atomic uint64_t publish_count;

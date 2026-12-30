@@ -35,6 +35,7 @@
  *   2026-12-25 发布 v0.3.1：固定 4 槽 SeqLock 池（协议 v13），默认 direct 门铃直唤。
  *   2026-12-30 v0.4.0 实验版，新增 plx_snapshot 和大对象容量定义。
  *   2026-12-30 v0.7.0 实验版，补充远端镜像的版本与年龄语义。
+ *   2026-12-30 v0.7.1 增加 plx_set、本机逐订阅确认和远端接管回执。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -50,8 +51,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 7u
-#define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.7.0"
+#define PLX_VERSION_PATCH 1u
+#define PLX_VERSION_STRING "0.7.1"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -99,7 +100,9 @@ enum {
     PLX_ERR_PROTO = -9,
     PLX_ERR_BUSY = -11,
     PLX_ERR_AGAIN = PLX_ERR_BUSY, /* deprecated alias */
-    PLX_ERR_IO = -12
+    PLX_ERR_IO = -12,
+    PLX_ERR_TIMEOUT = -13,
+    PLX_ERR_DELIVERY = -14
 };
 
 /*
@@ -143,6 +146,14 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  *       不保证逐条收到，也不记录 gap。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
+
+/* 发布一条独立消息，timeout_ms 必须为正。等待本机订阅回调返回以及
+ * 所有已上报该订阅的在线目标 daemon 接管。目标 daemon 独立跟踪其回调。
+ * 没有目标返回 NOTFOUND，失败或超时可能已部分投递。不会修改快照。
+ * 本机上限 PLX_MAX_PAYLOAD，有跨机订阅时上限 PLX_SET_REMOTE_MAX。 */
+#define PLX_SET_REMOTE_MAX 1092u
+int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
+            int timeout_ms);
 
 /* age_ns 为发布到本地读取的时间。镜像按发送前源端年龄加本地驻留时间估算，
  * 不计在途时间。version 是本机提交序号，source_version 是源端序号。 */
@@ -203,7 +214,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
  * 返回值：处理到一个及以上事件返回 1；超时返回 0；失败返回 PLX_ERR_* 负数错误码。
  * 备注：一次调用最多处理内部批量常量条已提交消息，返回 1 后由调用方继续 poll；
  *       回调在调用线程内逐条同步执行。同一上下文的重入或并发 poll 返回
- *       PLX_ERR_BUSY；回调内禁止 unsubscribe 和 close。
+ *       PLX_ERR_BUSY；回调内禁止 unsubscribe、close 和阻塞的 set。
  */
 int plx_poll(plx_ctx_t *plx, int timeout_ms);
 

@@ -2,6 +2,8 @@
 
 `make check` 运行 UTF-8 检查、demo、下列本机测试与 `tests/cluster.py` 的网络和内存用例。网络脚本分别启动独立 daemon 和应用进程，同机模拟静态双节点和三节点。保留各版的帧头校验、断链重连和域准入测试，详见[逐版验证](../doc/verification.md#逐版验证)。传入 `--memif` 并指定 `PLX_BUILD=build-dpdk` 可以使用 DPDK 虚拟端口运行双向测试和 `plxsync`。详见[双机指南](../doc/two-node.md)。
 
+`python3 tests/cluster.py --set` 可单独复验 [SET](../doc/set.md)。测试覆盖同名订阅、回调暂停、超时旧回执、队满、订阅退出、三节点转发、丢包重试和去重。`--memif --set` 只运行双节点接管测试。
+
 ```sh
 sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 ```

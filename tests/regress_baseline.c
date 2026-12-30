@@ -14,8 +14,8 @@
 _Static_assert(sizeof(plx_config_t) == 4 && sizeof(plx_topic_stats_t) == 32, "public ABI");
 _Static_assert(PLX_ERR_INVAL == -1 && PLX_ERR_NOMEM == -2 && PLX_ERR_NOTFOUND == -5 &&
                PLX_ERR_LIMIT == -7 && PLX_ERR_PROTO == -9 && PLX_ERR_BUSY == -11 &&
-               PLX_ERR_IO == -12, "public errors");
-_Static_assert(sizeof(plx_shm_ring_t) == 256 && sizeof(plx_meta_t) == 512, "v15 layout");
+               PLX_ERR_IO == -12 && PLX_ERR_TIMEOUT == -13 && PLX_ERR_DELIVERY == -14, "public errors");
+_Static_assert(sizeof(plx_shm_ring_t) == 256 && sizeof(plx_meta_t) == 512, "v16 layout");
 
 static uint64_t now_ns(void)
 {
