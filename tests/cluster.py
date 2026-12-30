@@ -2,9 +2,12 @@
 import ctypes as c
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import select
+import struct
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -105,6 +108,12 @@ class Lab:
         self.path, self.count = path, count
         self.clients, self.nodes = [], {}
         self.tag = f"plx{os.getpid()}_{count}_"
+        sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(count)]
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        self.ports = [0] + [s.getsockname()[1] for s in sockets]
+        for s in sockets:
+            s.close()
 
     def env(self, i):
         return dict(os.environ, PLX_INSTANCE=self.tag + str(i))
@@ -112,8 +121,15 @@ class Lab:
     def log(self, i):
         return (self.path / f"{i}.log").read_text()
 
-    def start(self, i, **kw):
-        args = [BIN]
+    def start(self, i, mask=1, **kw):
+        cfg = self.path / f"{i}.conf"
+        lines = []
+        for j in range(1, self.count + 1):
+            kind = "node" if i == j else "peer"
+            lines.append(f"{kind} {j} 127.0.0.1 {self.ports[j]}")
+        lines.append("timer 40 280")
+        cfg.write_text("\n".join(lines) + "\n")
+        args = [BIN] if kw else [BIN, "--net", cfg]
         for k, v in kw.items():
             args += ["--" + k.replace("_", "-"), str(v)]
         with (self.path / f"{i}.log").open("w") as log:
@@ -149,6 +165,51 @@ class Lab:
             p.wait(timeout=3)
         for i in list(self.nodes):
             self.stop(i)
+
+
+def handshake(lab):
+    # A standalone peer checks the wire format independently of the daemon.
+    header = struct.Struct("<4sBBHHBBQQQQQ")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+        peer.bind(("127.0.0.1", lab.ports[2]))
+        peer.settimeout(2)
+        lab.start(1)
+
+        def reply(version=1, wrong_session=False):
+            hello, addr = peer.recvfrom(1500)
+            assert addr == ("127.0.0.1", lab.ports[1])
+            fields = header.unpack_from(hello)
+            assert fields[:7] == (b"PLX1", 1, 1, 0, 2, 1, 2)
+            assert hello[header.size:] == b"\x01\x01"
+            catalog, challenge, dest, seq, boot = fields[7:]
+            assert challenge and not dest and seq and boot
+            echo = challenge ^ int(wrong_session)
+            frame = header.pack(b"PLX1", version, 2, 0, 1, 2, 1, catalog, 1234, echo, seq, 987)
+            peer.sendto(frame + b"\x01", addr)
+
+        reply(version=2)
+        reply(wrong_session=True)
+        reply(version=2)
+        wait(lambda: re.search(r"invalid=[3-9]\d* ", lab.log(1)))
+        assert "link=up" not in lab.log(1)
+        for _ in range(50):
+            reply()
+            if "peer=2 link=up" in lab.log(1):
+                break
+        wait(lambda: "peer=2 link=up" in lab.log(1))
+        wait(lambda: "partition peer=2 link=down" in lab.log(1))
+    print("PASS UDP framing, version and session checks, valid WELCOME and expiry")
+
+
+def reconnect(lab):
+    lab.start(1)
+    lab.start(2)
+    wait(lambda: "peer=2 link=up" in lab.log(1) and "peer=1 link=up" in lab.log(2))
+    lab.stop(2)
+    wait(lambda: "partition peer=2 link=down" in lab.log(1))
+    lab.start(2)
+    wait(lambda: lab.log(1).count("peer=2 link=up") >= 2 and "peer=1 link=up" in lab.log(2))
+    print("PASS bidirectional heartbeat, disconnect and reconnection")
 
 
 def growth(lab):
@@ -199,7 +260,7 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(memory, 1), (growth, 1)]
+        cases = [(memory, 1), (growth, 1), (handshake, 2), (reconnect, 2)]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

@@ -1,0 +1,38 @@
+/* 2026-12-30 | v0.5 | bounded, single-hop IPv4 datagrams. */
+#ifndef PLXD_LINK_H_
+#define PLXD_LINK_H_
+#include "plexus/plexus.h"
+#include <net/if.h>
+#include <netinet/in.h>
+#include <stdbool.h>
+
+#define PLXD_IDS 64u
+#define PLXD_MTU 1172u
+#define PLXD_BIT(id) (UINT64_C(1) << ((id) - 1u))
+#define PLXD_EACH(i) for ((i) = 1u; (i) <= PLXD_IDS; (i)++)
+
+typedef struct plxd_address_s {
+    struct sockaddr_in udp;
+} plxd_address_t;
+
+typedef struct plxd_config_s {
+    unsigned local;
+    uint64_t nodes, catalog;
+    uint64_t tick_us, lease_us;
+    char device[IF_NAMESIZE];
+    plxd_address_t addr[PLXD_IDS + 1u];
+} plxd_config_t;
+
+typedef struct plxd_link_s {
+    const plxd_config_t *cfg;
+    int fd;
+} plxd_link_t;
+
+/* Static endpoints and IPv4 UDP transport. */
+bool plxd_parse_config(plxd_config_t *cfg, const char *file);
+bool plxd_link_open(plxd_link_t *link, const plxd_config_t *cfg);
+void plxd_link_close(plxd_link_t *link);
+bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size);
+/* Positive length on success, zero if idle, -1 if invalid/error. */
+int plxd_link_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes);
+#endif

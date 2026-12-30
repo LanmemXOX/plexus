@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.4.0（协议 v15）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.5.0（协议 v15）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
@@ -34,9 +34,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 4u
+#define PLX_VERSION_MINOR 5u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.4.0"
+#define PLX_VERSION_STRING "0.5.0"
 ```
 
 ### 1.1 上限

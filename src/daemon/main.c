@@ -14,11 +14,12 @@
  *   2026-12-25 协议 v13：固定 4 槽 SeqLock 池，默认 direct 直唤，保留 daemon 可选模式。
  *   2026-12-28 按新版 doc/coding-standards.md 统一单一出口、释放置空、变量声明与返回值检查。
  *   2026-12-28 协议 v14：删除合并通知，保留断连兜底唤醒。
- *   2026-12-30 v15 支持传递描述符、容量限制和分离的通知表。
+ *   2026-12-30 v15 支持传递描述符、容量限制和可选的网络工作线程。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
 #include "lib/shm_protocol.h"
+#include "network.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -78,6 +79,7 @@ typedef struct plxd_client_s {
 } plxd_client_t;
 
 typedef struct plxd_state_s {
+    plxd_net_t *net;
     int lock_fd;
     int arena_fd;
     int meta_fd;
@@ -1085,8 +1087,8 @@ out:
 /* 处理持久控制连接，直到收到退出信号。 */
 static int plxd_serve(plxd_state_t *state)
 {
-    struct pollfd pfds[1u + PLXD_MAX_CLIENTS];
-    size_t client_map[1u + PLXD_MAX_CLIENTS];
+    struct pollfd pfds[2u + PLXD_MAX_CLIENTS];
+    size_t client_map[2u + PLXD_MAX_CLIENTS];
     plxd_client_t *client = NULL;
     bool keep = true;
     size_t nfds = 0u;
@@ -1102,6 +1104,9 @@ static int plxd_serve(plxd_state_t *state)
         pfds[nfds].fd = state->listen_fd;
         pfds[nfds].events = POLLIN;
         client_map[nfds] = PLXD_MAX_CLIENTS;
+        nfds++;
+        pfds[nfds].fd = plxd_net_fd(state->net);
+        pfds[nfds].events = POLLIN;
         nfds++;
         for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
             if (state->clients[index].fd < 0) {
@@ -1138,7 +1143,15 @@ static int plxd_serve(plxd_state_t *state)
                 client_fd = -1;
             }
         }
-        for (slot = 1u; slot < nfds; slot++) {
+        if (pfds[1].revents) {
+            if (!plxd_net_ready(state->net)) {
+                fprintf(stderr, "plexusd: network worker failed\n");
+                result = PLX_ERR_IO;
+                goto out;
+            }
+            printf("plexusd: arena ready, page_size=%zu network=ready\n", state->page_size);
+        }
+        for (slot = 2u; slot < nfds; slot++) {
             if (pfds[slot].revents == 0) {
                 continue;
             }
@@ -1164,6 +1177,8 @@ static int plxd_serve(plxd_state_t *state)
     }
 
 out:
+    plxd_net_stop(state->net);
+    state->net = NULL;
     for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
         plxd_client_clear(state, &state->clients[index]);
     }
@@ -1173,12 +1188,14 @@ out:
 
 /*
  * 功能：创建并运行唯一的全局共享内存管理 daemon。
- * 入参：可选的进程、arena 字节配额。
+ * 入参：可选的网络配置及进程、arena 字节配额。
  * 返回值：正常运行并接收退出信号返回 0；初始化或控制循环失败返回 1。
+ * 备注：网络工作线程只处理控制报文。
  */
 int main(int argc, char **argv)
 {
     static plxd_state_t state;
+    const char *file = NULL;
     char *end = NULL;
     int arg;
     uint64_t value;
@@ -1201,8 +1218,12 @@ int main(int argc, char **argv)
     state.listen_fd = -1;
     for (arg = 1; arg < argc; arg += 2) {
         if (arg + 1 >= argc) {
-            fprintf(stderr, "usage: plexusd [--client-bytes n] [--arena-bytes n]\n");
+            fprintf(stderr, "usage: plexusd [--net file] [--client-bytes n] [--arena-bytes n]\n");
             goto out;
+        }
+        if (!strcmp(argv[arg], "--net") && !file) {
+            file = argv[arg + 1];
+            continue;
         }
         errno = 0;
         value = strtoull(argv[arg + 1], &end, 10);
@@ -1332,7 +1353,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "plexusd: failed to listen on control socket\n");
         goto out;
     }
-    printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
+    if (file != NULL) {
+        state.net = plxd_net_start(file);
+        if (state.net == NULL) {
+            goto out;
+        }
+    } else {
+        printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
+    }
     rv = plxd_serve(&state);
     result = (rv == PLX_OK) ? 0 : 1;
 
