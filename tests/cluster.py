@@ -128,6 +128,7 @@ class Lab:
             kind = "node" if i == j else "peer"
             lines.append(f"{kind} {j} 127.0.0.1 {self.ports[j]}")
         lines.append("timer 40 280")
+        lines.append(f"domain 1 {mask}")
         cfg.write_text("\n".join(lines) + "\n")
         args = [BIN] if kw else [BIN, "--net", cfg]
         for k, v in kw.items():
@@ -212,6 +213,25 @@ def reconnect(lab):
     print("PASS bidirectional heartbeat, disconnect and reconnection")
 
 
+def domain_view(lab):
+    lab.start(1)
+    lab.start(2, 2)
+    lab.start(3, 3)
+    wait(lambda: "members=5 " in lab.log(3))
+    wait(lambda: re.search(r"denied=[1-9]", lab.log(2)))
+    assert "members=7 " not in lab.log(1)
+    lab.stop(2)
+    lab.start(2)
+    wait(lambda: all("members=7 " in lab.log(i) for i in (1, 2, 3)))
+    lab.nodes[1].send_signal(signal.SIGSTOP)
+    try:
+        wait(lambda: all("members=0 " in lab.log(i).split("members=7 ")[-1] for i in (2, 3)))
+    finally:
+        lab.nodes[1].send_signal(signal.SIGCONT)
+    wait(lambda: all("members=7 " in lab.log(i).split("members=0 ")[-1] for i in (2, 3)))
+    print("PASS domain intersection, denial, full view, authority timeout and recovery")
+
+
 def growth(lab):
     lab.start(1, arena_bytes=67108864)
     a, b, reader = lab.app(1), lab.app(1), lab.app(1)
@@ -260,7 +280,7 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(memory, 1), (growth, 1), (handshake, 2), (reconnect, 2)]
+        cases = [(memory, 1), (growth, 1), (handshake, 2), (reconnect, 2), (domain_view, 3)]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

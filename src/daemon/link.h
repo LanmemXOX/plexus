@@ -16,8 +16,8 @@ typedef struct plxd_address_s {
 } plxd_address_t;
 
 typedef struct plxd_config_s {
-    unsigned local;
-    uint64_t nodes, catalog;
+    unsigned local, leader;
+    uint64_t domains, nodes, catalog;
     uint64_t tick_us, lease_us;
     char device[IF_NAMESIZE];
     plxd_address_t addr[PLXD_IDS + 1u];

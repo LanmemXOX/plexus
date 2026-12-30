@@ -1,4 +1,4 @@
-# v0.5.0 静态 UDP 控制面
+# v0.6.0 静态 UDP 控制面
 
 两台 Linux 设备分别调整 [a.conf](../examples/a.conf) 和 [b.conf](../examples/b.conf) 的实验口 IPv4 地址，运行 `build/bin/plexusd --net examples/a.conf` 或 `build/bin/plexusd --net examples/b.conf`。单机模式不需要 `--net`。可另写一行 `device enp3s0` 指定本机接口。
 
@@ -7,3 +7,7 @@
 线格式为 52 B 小端头，一个 UDP 数据报一帧。按偏移依次为 `PLX1`、版本和类型各一字节、保留字与体长各两字节、源与目标 ID 各一字节，最后是配置指纹、两端会话、报文序号和源启动标识各八字节。HELLO 和 WELCOME 分别为类型 1 和 2，当前版本范围为 1–1。
 
 本阶段没有业务转发。`python3 tests/cluster.py` 在回环地址上启动各自具有独立共享内存的进程进行验证。
+
+## 域准入
+
+`domain 1 0x1` 将节点 1 指定为唯一应答者。应答者提供单个域位，申请者声明接受的域掩码。类型 3 ADMIT 发送 8 B 掩码，类型 4 GRANT 回显请求序号，携带 8 B 交集、8 B 成员位图和 64 个启动标识。交集为空或超时即拒绝。只接受当前应答者对当前请求的应答，链路探活不会替代授权。两节点均获准时应显示 `members=3`。应答者暂停时其他节点清空授权视图，恢复后重新申请。

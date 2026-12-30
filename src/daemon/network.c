@@ -1,4 +1,4 @@
-/* 2026-12-30 | v0.5 | UDP control plane with a single network worker. */
+/* 2026-12-30 | v0.6 | UDP control plane with a single network worker. */
 #define _GNU_SOURCE
 #include "lib/internal.h"
 #include "link.h"
@@ -17,15 +17,18 @@
 #include <unistd.h>
 
 #define HEADER 52u
+#define GRANT_BYTES (16u + PLXD_IDS * 8u)
 #define BURST 64u
 #define SELF(n) ((n)->cfg.local)
+#define LEADER(n) ((n)->cfg.leader)
+#define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME };
+enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT };
 
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
-    uint64_t hello, echo, last_seen;
+    uint64_t hello, echo, last_seen, last_request, request, reply, granted;
 } plxd_peer_t;
 
 struct plxd_net_s {
@@ -35,8 +38,9 @@ struct plxd_net_s {
     int event;
     plxd_link_t link;
     plxd_peer_t peers[PLXD_IDS + 1u];
-    uint64_t boot, seq, now;
-    uint64_t tx, rx, invalid, errors, expired;
+    uint64_t boot, seq, now, domain, members, visible;
+    uint64_t boots[PLXD_IDS + 1u];
+    uint64_t tx, rx, invalid, errors, expired, denied;
 };
 
 static uint64_t plxd_us(void)
@@ -95,6 +99,27 @@ static bool plxd_send(plxd_net_t *n, unsigned id, uint8_t type, uint64_t dest,
     return sent;
 }
 
+static bool plxd_allowed(const plxd_net_t *n, unsigned id)
+{
+    const plxd_peer_t *p = &n->peers[id];
+    return n->domain && p->last_seen && (n->members & PLXD_BIT(id)) && n->boots[id] == p->boot;
+}
+
+/* A follower loses the whole admission view on leader timeout. Peer-to-peer
+ * traffic can never prolong an authority lease. */
+static void plxd_revoke(plxd_net_t *n, unsigned id)
+{
+    n->peers[id].granted = 0u;
+    if (AUTHORITY(n)) {
+        n->members &= ~PLXD_BIT(id);
+        n->boots[id] = 0u;
+    } else if (id == LEADER(n)) {
+        n->members = 0u;
+        n->domain = 0u;
+        memset(n->boots, 0, sizeof(n->boots));
+    }
+}
+
 static void plxd_expire(plxd_net_t *n)
 {
     unsigned i;
@@ -106,8 +131,12 @@ static void plxd_expire(plxd_net_t *n)
         if (p->last_seen && n->now - p->last_seen >= lease) {
             fprintf(stderr, "plexusd: partition peer=%u link=down\n", i);
             n->expired++;
+            plxd_revoke(n, i);
             memset(p, 0, sizeof(*p));
             p->challenge = ++n->seq;
+        } else if (p->granted && n->now - p->granted >= lease) {
+            n->expired++;
+            plxd_revoke(n, i);
         }
     }
 }
@@ -124,7 +153,76 @@ static void plxd_heartbeat(plxd_net_t *n)
         buf[HEADER] = 1u;
         buf[HEADER + 1u] = 1u;
         (void)plxd_send(n, i, HELLO, 0, p->hello, buf, 2u);
+        if (!p->last_seen) {
+            continue;
+        }
+        if (i == LEADER(n)) {
+            p->request = ++n->seq;
+            put(buf + HEADER, n->cfg.domains, 8u);
+            (void)plxd_send(n, i, ADMIT, p->remote, p->request, buf, 8u);
+        }
     }
+}
+
+/* Only the configured authority decides. Send a complete view, including
+ * boot IDs, so a restarting third node cannot inherit its predecessor's grant. */
+static void plxd_admit(plxd_net_t *n, unsigned id, uint64_t seq, uint64_t mask)
+{
+    plxd_peer_t *p = &n->peers[id];
+    uint8_t buf[PLXD_MTU];
+    unsigned i;
+    uint64_t domain = n->cfg.domains & mask;
+
+    p->last_request = seq;
+    if (domain) {
+        p->granted = n->now;
+        n->members |= PLXD_BIT(id);
+        n->boots[id] = p->boot;
+    } else {
+        n->denied++;
+        plxd_revoke(n, id);
+    }
+    put(buf + HEADER, domain, 8u);
+    put(buf + HEADER + 8u, domain ? n->members : 0u, 8u);
+    PLXD_EACH(i) {
+        put(buf + HEADER + 8u + 8u * i, domain ? n->boots[i] : 0u, 8u);
+    }
+    (void)plxd_send(n, id, GRANT, p->remote, seq, buf, GRANT_BYTES);
+}
+
+static bool plxd_accept_view(plxd_net_t *n, uint64_t seq, const uint8_t *body)
+{
+    plxd_peer_t *leader = &n->peers[LEADER(n)];
+    uint64_t domain = get(body, 8u), members = get(body + 8u, 8u);
+    uint64_t boots[PLXD_IDS + 1u] = {0};
+    unsigned i;
+    bool ok = false;
+
+    if (!leader->request || seq != leader->request || seq <= leader->reply) {
+        goto out;
+    }
+    leader->reply = seq;
+    PLXD_EACH(i) {
+        boots[i] = get(body + 8u + 8u * i, 8u);
+        if (!!(members & PLXD_BIT(i)) != !!boots[i]) {
+            goto reject;
+        }
+    }
+    if (!(domain & n->cfg.domains) || (domain & (domain - 1u)) || (members & ~n->cfg.nodes) ||
+        boots[SELF(n)] != n->boot || boots[LEADER(n)] != leader->boot) {
+        goto reject;
+    }
+    n->members = members;
+    n->domain = domain;
+    memcpy(n->boots, boots, sizeof(boots));
+    leader->granted = n->now;
+    ok = true;
+    goto out;
+reject:
+    n->denied++;
+    plxd_revoke(n, LEADER(n));
+out:
+    return ok;
 }
 
 static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
@@ -160,6 +258,8 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     }
     if (type == WELCOME && len == 1u && b[0] == 1u && seq == p->hello && seq > p->echo) {
         if (p->remote != sender || p->boot != boot) {
+            plxd_revoke(n, id);
+            p->last_request = p->reply = p->request = 0u;
             p->remote = sender;
             p->boot = boot;
             fprintf(stderr, "plexusd: peer=%u link=up boot=%" PRIx64 "\n", id, boot);
@@ -168,6 +268,15 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
         p->last_seen = n->now;
         ok = true;
         goto out;
+    }
+    if (!p->last_seen || p->remote != sender || p->boot != boot) {
+        goto out;
+    }
+    if (type == ADMIT && AUTHORITY(n) && len == 8u && seq > p->last_request) {
+        plxd_admit(n, id, seq, get(b, 8u));
+        ok = true;
+    } else if (type == GRANT && id == LEADER(n) && len == GRANT_BYTES) {
+        ok = plxd_accept_view(n, seq, b);
     }
 out:
     return ok;
@@ -178,13 +287,15 @@ static void plxd_report(plxd_net_t *n)
     unsigned i;
     plxd_peer_t *p;
 
-    fprintf(stderr, "plexusd: net node=%u tx=%" PRIu64 " rx=%" PRIu64 " invalid=%" PRIu64
-            " expired=%" PRIu64 " errors=%" PRIu64 "\n",
-            SELF(n), n->tx, n->rx, n->invalid, n->expired, n->errors);
+    fprintf(stderr, "plexusd: net node=%u domain=%" PRIx64 " members=%" PRIx64
+            " tx=%" PRIu64 " rx=%" PRIu64 " invalid=%" PRIu64
+            " denied=%" PRIu64 " expired=%" PRIu64 " errors=%" PRIu64 "\n",
+            SELF(n), n->domain, n->members, n->tx, n->rx, n->invalid,
+            n->denied, n->expired, n->errors);
     EACH_PEER(n, i) {
         p = &n->peers[i];
-        fprintf(stderr, "plexusd: peer=%u up=%u echo_age_us=%" PRIu64 "\n",
-                i, !!p->last_seen, p->last_seen ? n->now - p->last_seen : 0u);
+        fprintf(stderr, "plexusd: peer=%u up=%u allowed=%u echo_age_us=%" PRIu64 "\n",
+                i, !!p->last_seen, plxd_allowed(n, i), p->last_seen ? n->now - p->last_seen : 0u);
     }
 }
 
@@ -221,7 +332,8 @@ static bool plxd_network_loop(plxd_net_t *n)
             plxd_heartbeat(n);
             tick = n->now + n->cfg.tick_us;
         }
-        if (n->now >= report) {
+        if (n->now >= report || n->members != n->visible) {
+            n->visible = n->members;
             plxd_report(n);
             report = n->now + 1000000u;
         }
@@ -268,6 +380,11 @@ static void *plxd_worker(void *arg)
     n->seq = n->boot >> 1u;
     EACH_PEER(n, i) {
         n->peers[i].challenge = ++n->seq;
+    }
+    if (AUTHORITY(n)) {
+        n->boots[SELF(n)] = n->boot;
+        n->members = PLXD_BIT(SELF(n));
+        n->domain = n->cfg.domains;
     }
     plxd_signal(n);
     ok = plxd_network_loop(n);

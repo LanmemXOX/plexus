@@ -53,6 +53,10 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
             cfg->local = id;
         }
         ok = true;
+    } else if (!strcmp(v[0], "domain") && n == 3u && !cfg->leader) {
+        cfg->leader = id;
+        cfg->domains = plxd_number(v[2], UINT64_MAX);
+        ok = id && cfg->domains;
     } else if (!strcmp(v[0], "timer") && n == 3u && !cfg->tick_us) {
         a = plxd_number(v[1], 10000u);
         b = plxd_number(v[2], 60000u);
@@ -98,14 +102,16 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
             goto out;
         }
     }
-    if (ferror(f) || !cfg->local || cfg->nodes == PLXD_BIT(cfg->local)) {
+    if (ferror(f) || !cfg->local || !cfg->leader || !(cfg->nodes & PLXD_BIT(cfg->leader)) ||
+        cfg->nodes == PLXD_BIT(cfg->local) ||
+        (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
     if (!cfg->tick_us) {
         cfg->tick_us = 100000u;
         cfg->lease_us = 600000u;
     }
-    cfg->catalog = (cfg->nodes * UINT64_C(1099511628211));
+    cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
     ok = true;
 out:
     if (f != NULL) {
