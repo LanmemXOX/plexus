@@ -681,7 +681,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
         }
         info->version = atomic_load_explicit(&slot->version, memory_order_relaxed);
         info->len = atomic_load_explicit(&slot->payload_len, memory_order_relaxed);
-        info->remote = 0u;
+        info->remote = ring->mirror;
         info->source_version = atomic_load_explicit(&slot->source_version, memory_order_relaxed);
         stamp = atomic_load_explicit(&slot->stamp_ns, memory_order_relaxed);
         age = atomic_load_explicit(&slot->age_ns, memory_order_relaxed);
@@ -986,7 +986,8 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     }
     ring = entry->ring;
     slots = (plx_shm_slot_t *)(ring + 1);
-    if (len > PLX_MAX_PAYLOAD && (entry->large == NULL || len > entry->requested_size)) {
+    if ((ring->mirror && !state->importer) ||
+        (len > PLX_MAX_PAYLOAD && (entry->large == NULL || len > entry->requested_size))) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -1031,8 +1032,8 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
         plx_shm_copy_to_slot(slot, data, len);
     }
     atomic_store_explicit(&slot->stamp_ns, plx_now_ns(), memory_order_relaxed);
-    atomic_store_explicit(&slot->age_ns, 0u, memory_order_relaxed);
-    atomic_store_explicit(&slot->source_version, my_version,
+    atomic_store_explicit(&slot->age_ns, state->age_ns, memory_order_relaxed);
+    atomic_store_explicit(&slot->source_version, ring->mirror ? state->source_version : my_version,
                           memory_order_relaxed);
     atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
     atomic_store_explicit(&slot->payload_len, (uint32_t)len, memory_order_relaxed);
@@ -1120,6 +1121,24 @@ void plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     if (--entry->subscriptions == 0u && !plx->shm.invalid && plx_shm_topic_ready(entry)) {
         (void)atomic_fetch_and(&entry->meta->subscribers[id / 64u], ~(UINT64_C(1) << (id % 64u)));
     }
+}
+
+/* 网络工作线程读取本地订阅集合，不包含单纯的 topic_init。 */
+bool plx_backend_interested(plx_ctx_t *plx, const char *topic)
+{
+    plx_shm_topic_t *entry = plx_shm_find_topic(&plx->shm, topic);
+    size_t i = 0u;
+    bool interested = false;
+
+    if (!plx->shm.invalid && plx_shm_topic_ready(entry)) {
+        for (i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
+            if (atomic_load(&entry->meta->subscribers[i])) {
+                interested = true;
+                break;
+            }
+        }
+    }
+    return interested;
 }
 
 /*

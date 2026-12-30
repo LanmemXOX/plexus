@@ -1,4 +1,4 @@
-/* 2026-12-30 | v0.5 | bounded, single-hop IPv4 datagrams. */
+/* 2026-12-30 | v0.7 | bounded, single-hop IPv4 datagrams. */
 #ifndef PLXD_LINK_H_
 #define PLXD_LINK_H_
 #include "plexus/plexus.h"
@@ -13,26 +13,42 @@
 
 typedef struct plxd_address_s {
     struct sockaddr_in udp;
+    uint8_t mac[6];
+    bool has_mac;
 } plxd_address_t;
 
+typedef struct plxd_route_s {
+    char name[PLX_MAX_TOPIC + 1u];
+    unsigned owner;
+} plxd_route_t;
+
 typedef struct plxd_config_s {
-    unsigned local, leader;
-    uint64_t domains, nodes, catalog;
-    uint64_t tick_us, lease_us;
+    unsigned local, leader, cpu;
+    uint64_t domains, nodes, topics, catalog;
+    uint64_t tick_us, lease_us, sync_us, refresh_us;
     char device[IF_NAMESIZE];
+    char dpdk[256];
     plxd_address_t addr[PLXD_IDS + 1u];
+    plxd_route_t routes[PLXD_IDS + 1u];
 } plxd_config_t;
 
 typedef struct plxd_link_s {
     const plxd_config_t *cfg;
     int fd;
+    void *pmd;
 } plxd_link_t;
 
-/* Static endpoints and IPv4 UDP transport. */
+/* Configuration, UDP and optional user-space PMD transport. */
 bool plxd_parse_config(plxd_config_t *cfg, const char *file);
 bool plxd_link_open(plxd_link_t *link, const plxd_config_t *cfg);
 void plxd_link_close(plxd_link_t *link);
 bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size);
 /* Positive length on success, zero if idle, -1 if invalid/error. */
 int plxd_link_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes);
+#ifdef PLX_DPDK
+bool plxd_pmd_open(plxd_link_t *link);
+void plxd_pmd_close(plxd_link_t *link);
+bool plxd_pmd_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size);
+int plxd_pmd_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes);
+#endif
 #endif

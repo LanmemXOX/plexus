@@ -24,7 +24,7 @@ PLEXUS_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
 PLEXUS_MODE_CPPFLAGS :=
 PLEXUS_MODE_CFLAGS :=
 
-PLEXUS_VERSION := 0.6.0
+PLEXUS_VERSION := 0.7.0
 LIB_MAJOR := 0
 LIB_NAME := libplexus.so
 LIB_SONAME := $(LIB_NAME).$(LIB_MAJOR)
@@ -33,10 +33,17 @@ LIB := $(LIB_DIR)/$(LIB_VERSION)
 LIB_ABI := $(LIB_DIR)/$(LIB_SONAME)
 LIB_DEV := $(LIB_DIR)/$(LIB_NAME)
 DAEMON := $(BIN_DIR)/plexusd
-DEMOS := $(BIN_DIR)/procTX $(BIN_DIR)/procRX
+DEMOS := $(BIN_DIR)/procTX $(BIN_DIR)/procRX $(BIN_DIR)/plxsync
 
 LIB_SRCS := $(sort $(wildcard src/lib/*.c))
 DAEMON_SRCS := $(sort $(wildcard src/daemon/*.c))
+ifeq ($(WITH_DPDK),1)
+DPDK_CFLAGS ?= $(shell pkg-config --cflags libdpdk)
+DPDK_LIBS ?= $(shell pkg-config --libs libdpdk)
+DAEMON_SRCS += src/pmd/dpdk.c
+PLEXUS_CPPFLAGS += -DPLX_DPDK
+$(OBJ_DIR)/src/pmd/dpdk.o: PLEXUS_CFLAGS += $(DPDK_CFLAGS) -Wno-pedantic
+endif
 PROCTX_SRCS := $(sort $(wildcard demo/procTX/*.c))
 PROCRX_SRCS := $(sort $(wildcard demo/procRX/*.c))
 
@@ -44,23 +51,26 @@ LIB_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(LIB_SRCS))
 DAEMON_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(DAEMON_SRCS))
 PROCTX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCTX_SRCS))
 PROCRX_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(PROCRX_SRCS))
-OBJS := $(LIB_OBJS) $(DAEMON_OBJS) $(PROCTX_OBJS) $(PROCRX_OBJS)
+OBJS := $(LIB_OBJS) $(DAEMON_OBJS) $(PROCTX_OBJS) $(PROCRX_OBJS) $(OBJ_DIR)/demo/pair/main.o
 DEPS := $(OBJS:.o=.d)
 
 RPATH := -Wl,-rpath,'$$ORIGIN/../lib'
 LIB_LINK := -L$(LIB_DIR) -lplexus
 COMMON_LIBS := $(LIB_LINK) -pthread -lrt
 
-.PHONY: all debug release clean check
+.PHONY: all debug release clean dpdk check
 .DELETE_ON_ERROR:
 
 .DEFAULT_GOAL := all
 all: debug
 
+dpdk:
+	$(MAKE) release build-dpdk/bin/plxsync BUILD_DIR=build-dpdk WITH_DPDK=1
+
 debug: PLEXUS_MODE_CFLAGS += -O0 -g3
 debug: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_DEBUG=1
 debug: $(LIB_DEV) $(DAEMON) $(DEMOS)
-	@printf 'Debug artifacts: %s %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)' '(includes procTX and procRX)'
+	@printf 'Debug artifacts: %s %s %s\n' '$(LIB_DIR)' '$(BIN_DIR)' '(includes procTX, procRX and plxsync)'
 
 release: PLEXUS_MODE_CFLAGS += -O2 -DNDEBUG
 release: PLEXUS_MODE_CPPFLAGS += -DPLEXUS_RELEASE=1
@@ -85,7 +95,7 @@ $(DAEMON): $(DAEMON_OBJS) $(LIB_DEV) | $(BIN_DIR)
 		printf 'error: no C sources in src/daemon; add the plexusd implementation first.\n' >&2; \
 		exit 1; \
 	}
-	$(CC) $(LDFLAGS) -o $@ $(DAEMON_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
+	$(CC) $(LDFLAGS) -o $@ $(DAEMON_OBJS) $(RPATH) $(COMMON_LIBS) $(DPDK_LIBS) $(LDLIBS)
 
 $(BIN_DIR)/procTX: $(PROCTX_OBJS) $(LIB_DEV) | $(BIN_DIR)
 	@test -n '$(PROCTX_SRCS)' || { \
@@ -100,6 +110,9 @@ $(BIN_DIR)/procRX: $(PROCRX_OBJS) $(LIB_DEV) | $(BIN_DIR)
 		exit 1; \
 	}
 	$(CC) $(LDFLAGS) -o $@ $(PROCRX_OBJS) $(RPATH) $(COMMON_LIBS) $(LDLIBS)
+
+$(BIN_DIR)/plxsync: $(OBJ_DIR)/demo/pair/main.o $(LIB_DEV) | $(BIN_DIR)
+	$(CC) $(LDFLAGS) -o $@ $< $(RPATH) $(COMMON_LIBS) $(LDLIBS)
 
 $(OBJ_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)

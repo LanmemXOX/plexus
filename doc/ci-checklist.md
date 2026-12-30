@@ -1,17 +1,12 @@
-# v0.6.0 检查入口
+# v0.7.0 检查入口
 
 保留原工作流触发条件。手动触发或提交信息第二行起有独立的 `action: debug` 行时，执行以下检查。
 
-1. 分别构建 Debug 和 Release，检查版本化库、SONAME 链接、daemon 和两个演示程序，运行本机 demo 并构建 perf。
+1. 分别构建 Debug 和 Release，检查版本化库、SONAME 链接、daemon 和三个演示程序，运行本机 demo 并构建 perf。
 2. `python3 tests/encoding.py` 检查源码、配置、脚本和文档的 UTF-8 无 BOM 与 LF。
 3. `sh tests/run_regress.sh` 运行 28 项检查。新增的 `regress_baseline` 用 100000 轮单进程 256 B 发布与快照检查版本、数据、吞吐、延迟和内存。宽松的 CI 下限为 100000 对每秒，p99 上限 10 µs，初始 arena 实占上限 128 KiB，进程 PSS 增量小于 4 MiB。用于发现明显退化。
-4. `python3 tests/cluster.py` 执行以下各阶段的累计检查。
-
-| 版本 | 能力 | 新增验证 |
-| --- | --- | --- |
-| v0.4.0 | 分离 meta 与 data，独立大对象、配额和稳定快照 | 28 项本机检查、回调期间固定大对象、配额、1537 个 topic 扩容与旧映射读写 |
-| v0.5.0 | 静态 UDP 链路、52 B 帧头、版本协商与双向探活 | 两个独立 daemon 的 UDP 握手、断链、重连，以及错误版本和错误会话应答拒绝 |
-| v0.6.0 | 域掩码准入、唯一应答者、超时撤权与完整成员视图 | 三个节点的域交集拒绝与加入、成员集合收敛、应答者暂停时撤权及恢复 |
+4. `python3 tests/cluster.py` 在回环地址上测试错误版本与错误会话、断链重连、三节点授权撤销与恢复、故障注入、两机示例、准入、订阅、恢复、大对象及 1537 个 topic 的扩容。脚本需要 Linux /proc、/dev/shm 和 Python 3。
+5. DPDK 在具备开发环境的机器上单独运行 `make dpdk` 和 `PLX_BUILD=build-dpdk python3 tests/cluster.py --memif`。不把未运行的硬件测试计为通过。
 
 工作流文件位于 [debug.yml](../.github/workflows/debug.yml)。本地统一入口为 `make check`。实际执行结果见 [验证记录](verification.md)。下方保留原先规划的更细验收矩阵。
 

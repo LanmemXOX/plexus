@@ -6,3 +6,6 @@ tests/build.log
 # Editor settings
 .vscode/
 perf/build/
+build-dpdk/
+/release-build/
+__pycache__/

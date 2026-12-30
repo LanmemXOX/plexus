@@ -15,7 +15,7 @@
  *   2026-12-03 v0.1.5 改为单上下文多 topic。
  *   2026-12-04 支持 >=1Gpps 的不限速目标；窗口按墙钟收口，避免
  *              1ns 目标间隔导致发送窗口不结束。
- *   2026-12-28 按新版 doc/coding-standards.md 替换非 GB2312 破折号、清理多余 (void) 并统一编码。
+ *   2026-12-28 按新版 doc/coding-standards.md 调整破折号、清理多余 (void) 并统一编码。
  */
 
 #include "perf_common.h"

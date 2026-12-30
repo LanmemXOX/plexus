@@ -699,6 +699,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->version = PLX_SHM_PROTOCOL_VERSION;
     ring->header_size = sizeof(*ring);
     ring->capacity = PLX_SHM_SLOT_COUNT;
+    ring->mirror = plxd_net_role(state->net, record->topic) == 2;
     ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
@@ -791,6 +792,10 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         goto out;
     }
 
+    if (plxd_net_role(state->net, request->topic) && request->max_size != 65536u) {
+        result = PLX_ERR_INVAL;
+        goto out;
+    }
     hash = plx_internal_topic_hash(request->topic);
     entry = plxd_topic_index_lookup(state, request->topic, hash);
     if (entry != 0u) {
@@ -1190,7 +1195,7 @@ out:
  * 功能：创建并运行唯一的全局共享内存管理 daemon。
  * 入参：可选的网络配置及进程、arena 字节配额。
  * 返回值：正常运行并接收退出信号返回 0；初始化或控制循环失败返回 1。
- * 备注：网络工作线程只处理控制报文。
+ * 备注：网络工作线程持有独立的本地上下文。
  */
 int main(int argc, char **argv)
 {

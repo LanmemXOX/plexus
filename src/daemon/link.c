@@ -1,4 +1,4 @@
-/* 2026-12-30 | v0.5 | static endpoint configuration and UDP transport. */
+/* 2026-12-30 | v0.7 | static endpoint configuration and UDP transport. */
 #define _GNU_SOURCE
 #include "link.h"
 #include "lib/internal.h"
@@ -19,9 +19,32 @@ static uint64_t plxd_number(const char *s, uint64_t max)
     return errno || *s == '-' || *end || n > max ? 0u : n;
 }
 
+static bool plxd_mac(const char *s, uint8_t mac[6])
+{
+    unsigned i;
+    char *end = NULL;
+    bool ok = false;
+
+    if (strlen(s) != 17u || strspn(s, "abcdefABCDEF0123456789:") != 17u) {
+        goto out;
+    }
+    for (i = 0; i < 6u; i++) {
+        mac[i] = (uint8_t)strtoul(s, &end, 16);
+        if (end != s + 2 || (i != 5u && *end != ':')) {
+            goto out;
+        }
+        if (i < 5u) {
+            s += 3;
+        }
+    }
+    ok = !(mac[0] & 1u) && memcmp(mac, (uint8_t[6]){0}, 6) != 0;
+out:
+    return ok;
+}
+
 static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
 {
-    unsigned id, i;
+    unsigned id, i, owner;
     uint64_t a, b;
     plxd_address_t *addr;
     bool local, ok = false;
@@ -31,7 +54,7 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
     }
     local = strcmp(v[0], "node") == 0;
     id = plxd_number(v[1], PLXD_IDS);
-    if ((local || !strcmp(v[0], "peer")) && n == 4u) {
+    if ((local || !strcmp(v[0], "peer")) && (n == 4u || (!local && n == 5u))) {
         if (!id || (cfg->nodes & PLXD_BIT(id)) || (local && cfg->local)) {
             goto out;
         }
@@ -48,6 +71,12 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
                 goto out;
             }
         }
+        if (n == 5u) {
+            addr->has_mac = plxd_mac(v[4], addr->mac);
+            if (!addr->has_mac) {
+                goto out;
+            }
+        }
         cfg->nodes |= PLXD_BIT(id);
         if (local) {
             cfg->local = id;
@@ -57,27 +86,51 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->leader = id;
         cfg->domains = plxd_number(v[2], UINT64_MAX);
         ok = id && cfg->domains;
+    } else if (!strcmp(v[0], "topic") && n == 4u && id && !cfg->routes[id].owner) {
+        owner = plxd_number(v[2], PLXD_IDS);
+        if (!owner || !plx_internal_valid_topic(v[3], NULL)) {
+            goto out;
+        }
+        PLXD_EACH(i) {
+            if (!strcmp(v[3], cfg->routes[i].name)) {
+                goto out;
+            }
+        }
+        cfg->routes[id].owner = owner;
+        memcpy(cfg->routes[id].name, v[3], strlen(v[3]) + 1u);
+        cfg->topics |= PLXD_BIT(id);
+        ok = true;
     } else if (!strcmp(v[0], "timer") && n == 3u && !cfg->tick_us) {
         a = plxd_number(v[1], 10000u);
         b = plxd_number(v[2], 60000u);
         cfg->tick_us = a * 1000u;
         cfg->lease_us = b * 1000u;
         ok = a >= 10u && b >= 3u * a;
+    } else if (!strcmp(v[0], "sync") && n == 3u && !cfg->sync_us) {
+        cfg->sync_us = plxd_number(v[1], 1000000u);
+        cfg->refresh_us = 1000u * plxd_number(v[2], 60000u);
+        ok = cfg->sync_us >= 10u && cfg->refresh_us >= cfg->sync_us;
     } else if (!strcmp(v[0], "device") && n == 2u && !cfg->device[0] &&
-               strlen(v[1]) < sizeof(cfg->device)) {
+               !cfg->dpdk[0] && strlen(v[1]) < sizeof(cfg->device)) {
         memcpy(cfg->device, v[1], strlen(v[1]) + 1u);
         ok = true;
+    } else if (!strcmp(v[0], "dpdk") && n == 3u && !cfg->device[0] &&
+               !cfg->dpdk[0] && strlen(v[2]) < sizeof(cfg->dpdk)) {
+        cfg->cpu = plxd_number(v[1], 4095u);
+        memcpy(cfg->dpdk, v[2], strlen(v[2]) + 1u);
+        ok = cfg->cpu || !strcmp(v[1], "0");
     }
 out:
     return ok;
 }
 
-/* Validate all configured endpoints before opening a socket. */
+/* Static topic IDs allow one exact 64-bit filter per node. A mismatch in
+ * ownership or catalog fails the handshake instead of reinterpreting IDs. */
 bool plxd_parse_config(plxd_config_t *cfg, const char *file)
 {
     FILE *f = fopen(file, "r");
     char line[512], *v[6], *save, *tok;
-    unsigned n, lineno = 0u;
+    unsigned n, i, lineno = 0u;
     bool ok = false;
 
     if (f == NULL) {
@@ -103,7 +156,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         }
     }
     if (ferror(f) || !cfg->local || !cfg->leader || !(cfg->nodes & PLXD_BIT(cfg->leader)) ||
-        cfg->nodes == PLXD_BIT(cfg->local) ||
+        cfg->nodes == PLXD_BIT(cfg->local) || (cfg->sync_us && !cfg->topics) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
@@ -112,6 +165,18 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         cfg->lease_us = 600000u;
     }
     cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
+    PLXD_EACH(i) {
+        if (cfg->dpdk[0] && (cfg->nodes & PLXD_BIT(i)) && i != cfg->local && !cfg->addr[i].has_mac) {
+            goto out;
+        }
+        if (cfg->routes[i].owner) {
+            if (!(cfg->nodes & PLXD_BIT(cfg->routes[i].owner))) {
+                goto out;
+            }
+            cfg->catalog ^= plx_internal_topic_hash(cfg->routes[i].name);
+            cfg->catalog = cfg->catalog * UINT64_C(1099511628211) + i * 128u + cfg->routes[i].owner;
+        }
+    }
     ok = true;
 out:
     if (f != NULL) {
@@ -130,6 +195,14 @@ bool plxd_link_open(plxd_link_t *link, const plxd_config_t *cfg)
 
     link->cfg = cfg;
     link->fd = -1;
+    if (cfg->dpdk[0]) {
+#ifdef PLX_DPDK
+        ok = plxd_pmd_open(link);
+#else
+        fprintf(stderr, "plexusd: dpdk requires make dpdk\n");
+#endif
+        goto out;
+    }
     link->fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (link->fd < 0 ||
         (cfg->device[0] && setsockopt(link->fd, SOL_SOCKET, SO_BINDTODEVICE, cfg->device,
@@ -145,6 +218,11 @@ out:
 
 void plxd_link_close(plxd_link_t *link)
 {
+#ifdef PLX_DPDK
+    if (link->pmd != NULL) {
+        plxd_pmd_close(link);
+    }
+#endif
     if (link->fd >= 0) {
         (void)close(link->fd);
     }
@@ -153,7 +231,17 @@ void plxd_link_close(plxd_link_t *link)
 bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size)
 {
     const struct sockaddr_in *addr = &link->cfg->addr[dst].udp;
-    return sendto(link->fd, bytes, size, 0, (const struct sockaddr *)addr, sizeof(*addr)) == (ssize_t)size;
+    bool sent;
+
+#ifdef PLX_DPDK
+    if (link->pmd != NULL) {
+        sent = plxd_pmd_send(link, dst, bytes, size);
+    } else
+#endif
+    {
+        sent = sendto(link->fd, bytes, size, 0, (const struct sockaddr *)addr, sizeof(*addr)) == (ssize_t)size;
+    }
+    return sent;
 }
 
 int plxd_link_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes)
@@ -165,6 +253,12 @@ int plxd_link_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes)
     ssize_t n;
     int result = -1;
 
+#ifdef PLX_DPDK
+    if (link->pmd != NULL) {
+        result = plxd_pmd_recv(link, src, bytes);
+        goto out;
+    }
+#endif
     n = recvfrom(link->fd, bytes, PLXD_MTU, MSG_TRUNC, (struct sockaddr *)&sender, &len);
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         result = 0;

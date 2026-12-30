@@ -1,16 +1,40 @@
 # 验证记录
 
-## v0.6.0 实验进度
+## 逐版验证
 
-| 版本 | 能力 | 新增验证 |
-| --- | --- | --- |
-| v0.4.0 | 分离 meta 与 data，独立大对象、配额和稳定快照 | 28 项本机检查、回调期间固定大对象、配额、1537 个 topic 扩容与旧映射读写 |
-| v0.5.0 | 静态 UDP 链路、52 B 帧头、版本协商与双向探活 | 两个独立 daemon 的 UDP 握手、断链、重连，以及错误版本和错误会话应答拒绝 |
-| v0.6.0 | 域掩码准入、唯一应答者、超时撤权与完整成员视图 | 三个节点的域交集拒绝与加入、成员集合收敛、应答者暂停时撤权及恢复 |
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 起使用 v15。表中的用例逐版累加。
 
-验证入口为 `make check`。各提交的 Debug Build 工作流包含严格构建、demo、perf、回归和本阶段测试。下方保留原始规划或历史记录。
+| 版本 | 提交 | 本版新增验证 | GitHub Actions |
+| --- | --- | --- | --- |
+| v0.3.1 | [05d8837](https://github.com/LanmemXOX/plexus/commit/05d8837a34034d3a693d5ac3fc0083d1ef8cb5e8) | UTF-8、demo、perf 构建和原有 27 项本机回归 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52700029322) |
+| v0.4.0 | [a627e55](https://github.com/LanmemXOX/plexus/commit/a627e551f6abe56763a63274ff7c5cc3c7e77cc4) | 独立 Release 构建、性能冒烟、第 1537 个 topic、配额和大对象回调 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52714157986) |
+| v0.5.0 | [cb4ff7f](https://github.com/LanmemXOX/plexus/commit/cb4ff7f71e8dfbd1ace88c4f3b76a9b9489e86e6) | 独立 UDP 对端检查版本与会话，两个 daemon 断链后重连 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52714762882) |
+| v0.6.0 | [2111603](https://github.com/LanmemXOX/plexus/commit/21116032a77f8b6f64a4a20ee5d7c7bd05c5869c) | 三节点掩码交集、拒绝及重入、暂停应答者后撤权与恢复 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52714891522) |
+| v0.7.0 | 当前版本 | 双向订阅、聚合限频、样本年龄、失联及重启恢复、故障注入、双机示例 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
 
-> v0.3.1 的验证见文末 **「v0.3.1：内部逻辑精简复验（协议 v14）」**。前文包含旧协议的历史记录；API 行为以 [API 使用说明](api-usage.md) 为准。
+工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
+
+## v0.7.0 实验版 · v15
+
+本地 Linux x86-64，GCC 15.2，Python 3.14，4 vCPU 虚拟机。下列数字取自原始的同机独立进程实验。命令和前提见 [CI 清单](ci-checklist.md) 与[双机指南](two-node.md)。
+
+- 严格 debug、release、perf 构建和 `make check` 通过。28 项本机检查包含原来的 27 项和新增性能冒烟。150 个独立订阅者最终序号全部相同。
+- 256 B 单进程发布加快照 100000 轮，约 896 万对/秒，p99 121 ns。数据 arena 占用 24576 B，客户端 PSS 增量 796 KiB，包含计时数组。这项检查没有进程间通知。
+- UDP 双向、三节点成员变化、交集为空拒绝、隔离应答者、仅阻断授权、故意丢掉终值、乱序和旧会话、畸形聚合帧、崩溃重启、纯控制面兴趣传播与撤销通过。
+- 大对象实际收发 2100000 B，回调期间连续写入 10 次后所读段仍有效。1537 个 topic 扩容后旧映射正常。额外申请 1073741825 B 的独立稀疏容量并读写 65536 B。没有实际写满 1 GiB。
+- 另用 AddressSanitizer 和 UBSan 编译 daemon，复验双向、回显、三节点、故障注入、配额和大对象用例。应用进程使用普通构建。
+- DPDK 25.11.3 使用临时目录中的依赖编译，net_memif0 服务端和客户端以禁用 PCI 的模式完成双向测试。未触碰实体端口。
+
+`plxsync` 一轮示例，A 发布 10000 对 256 B 值。`sync 1000 200`，两种路径最终都收到序号 10000。数字用于确认测试可跑，UDP 是 debug 构建，PMD 是优化构建，并且轮询策略不同，不能直接比较性能。
+
+| 路径 | A 发出 EXT 帧 | 记录数 | UDP 载荷字节 | A 收到的回显 | 已收到回显 RTT p50 / p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| UDP 回环 | 4739 | 9478 | 2900268 | 4638 | 2085.3 / 4062.4 µs |
+| DPDK memif | 5363 | 10726 | 3282156 | 5210 | 1039.1 / 2155.7 µs |
+
+按相同线格式分别发送这批记录，每条 336 B。该轮每帧装两条，数据报数量减少一半，UDP 载荷字节减少约 8.9%。此处是按照帧结构计算的对照。采样跳过的版本和控制帧另外统计。完整检查输出保留在 [v0.7 运行记录](v0.7-check.txt)。
+
+## 以下为 v0.3.1 及更早的记录
 
 ## 代码与环境
 

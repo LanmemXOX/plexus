@@ -106,7 +106,8 @@ typedef struct plx_shm_ring_s {
     _Atomic uint32_t state;
     uint32_t capacity;
     uint32_t payload_capacity;
-    uint32_t reserved_layout[2];
+    uint32_t mirror;
+    uint32_t reserved_layout;
     uint64_t mapping_size;
     uint64_t topic_hash;
     _Atomic uint64_t generation;

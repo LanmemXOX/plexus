@@ -1,23 +1,141 @@
-# Plexus v0.6.0
+# Plexus
 
-Linux 最新值发布订阅实验。应用直接读写本机共享内存。`plexusd` 管理 arena、连接回收、通知表和大对象。v15 内部协议要求一同升级并重启 daemon 与客户端。全部源码为 UTF-8 无 BOM。
+Plexus **v0.7.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
-| 版本 | 能力 | 新增验证 |
-| --- | --- | --- |
-| v0.4.0 | 分离 meta 与 data，独立大对象、配额和稳定快照 | 28 项本机检查、回调期间固定大对象、配额、1537 个 topic 扩容与旧映射读写 |
-| v0.5.0 | 静态 UDP 链路、52 B 帧头、版本协商与双向探活 | 两个独立 daemon 的 UDP 握手、断链、重连，以及错误版本和错误会话应答拒绝 |
-| v0.6.0 | 域掩码准入、唯一应答者、超时撤权与完整成员视图 | 三个节点的域交集拒绝与加入、成员集合收敛、应答者暂停时撤权及恢复 |
+- [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
+- [本机 API](doc/api-usage.md)保留原有八个入口，增加 `plx_snapshot`，可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
+- **升级提示**　共享内存与本机控制协议升至 v15，重新构建并重启所有参与进程。v14 和 v15 使用不同的资源名。源码统一为 UTF-8 无 BOM，LF 换行。
 
-[UDP 实验指南](doc/two-node.md)说明如何按静态配置启动两个节点。本阶段只传输控制报文。
-
-## 构建和验证
+## 快速开始
 
 ```sh
 make -j4 debug
 make check
-make -C perf
 ```
 
-单机运行 `build/bin/plexusd`。可选 `--arena-bytes N` 限制数据 arena，`--client-bytes N` 限制连接登记容量，`SIGUSR1` 输出逐 topic 统计。设置相同的 `PLX_INSTANCE` 可以选择独立的本机实例。普通 topic 的 `max_size` 下限为 17088 B，单次载荷上限 4096 B。1 MiB 起使用独立大对象，最大 2 GiB。
+单机使用 `build/bin/plexusd`。两台设备使用相同的构建，先将 `examples/a.conf` 和 `examples/b.conf` 的 IPv4 地址换成实验口地址。A 和 B 分别执行对应一列，daemon 保持运行，应用在新终端启动。
 
-[API 使用说明](doc/api-usage.md) · [共享内存设计](doc/shared-memory-design.md) · [CI 清单](doc/ci-checklist.md) · [验证记录](doc/verification.md) · [后续规划](doc/feature-list.md)
+| 顺序 | A | B |
+| --- | --- | --- |
+| 1 | `build/bin/plexusd --net examples/a.conf` | `build/bin/plexusd --net examples/b.conf` |
+| 2 | 等两端出现 `members=3` | `build/bin/plxsync b` |
+| 3 | `build/bin/plxsync a` | 等待最终序号 10000 |
+
+示例启用实验性 `sync 1000 200`。每个对端每 1 ms 最多取一帧最新值，同帧容纳多个小 topic，200 ms 后可再次确认静态值。普通 UDP 适合先验证配置。要由 daemon 直接管理独立实验口，使用 `make dpdk` 和[指定 PCI 设备的配置](doc/two-node.md#dpdk-直管实验口)。两端仅限可信实验链路。
+
+## 演进摘要
+
+| 版本 | 核心变化 |
+| --- | --- |
+| v0.7.0 | 传播订阅并同步最新小样本，支持聚合、限频、年龄估算与静态值修复。增加可选 DPDK 后端。 |
+| v0.6.0 | 唯一应答者按域掩码准入，分发成员视图，租约到期撤销授权。 |
+| v0.5.0 | 静态 UDP 端点、HELLO / WELCOME 握手、双向探活、超时与重连。 |
+| v0.4.0 | 共享内存升至 v15，分离通知表与数据区，增加大对象、配额和稳定快照。 |
+| v0.3.1 | 协议 v13 引入固定 4 槽 SeqLock 池与 `ctrl` 单原子控制字，支持默认直唤和可选合并唤醒；协议 v14 只保留发布者直唤与断连兜底唤醒。 |
+| v0.3.0 | 协议 v12：no-slot 架构，移除共享订阅槽与读游标，改为每 topic 256-bit 等待位图、独立 `doorbell`、`futex_waitv`（`CLOCK_MONOTONIC`）与写者断连回收 |
+| v0.2.0 | 协议 v6：引入 daemon 合并通知面、topic 级门铃与四模式通知配置 |
+| v0.1.x | 收敛为单一共享内存数据面，实现多订阅、最新值语义、进程级长连接、topic 引用计数、空闲区域复用与 perf 工具适配 |
+
+各阶段的提交和测试见[逐版验证](doc/verification.md#逐版验证)。当前范围与限制见 [已知限制](doc/known-limitations.md)。路线图中的全尺寸 DATA 分片和多写者跨机状态合并仍在后续阶段。
+
+## 语言与编码规范
+
+源码风格遵循 [编码规范](doc/coding-standards.md)：局部变量在函数开头集中声明、单一出口、
+`goto` 统一清理，按 C89 风格执行，不采用 C11 允许的语句间混合声明。
+构建工具链使用 C11，因为共享 ring 依赖 `<stdatomic.h>`、`_Atomic`、`_Alignas` 和 `_Static_assert`。
+
+## 目录
+
+```text
+Plexus/
+├── inc/plexus/           公共 API
+├── src/
+│   ├── lib/              公共层、共享内存后端与控制/ring 协议
+│   ├── daemon/           本机分配器、断连回收、网络控制面与同步线程
+│   └── pmd/              可选 DPDK 端口实现
+├── demo/
+│   ├── procTX/           初始化 topic 并发布
+│   ├── pair/             双机回显与 RTT 示例
+│   └── procRX/           初始化同一 topic、订阅并校验
+├── script/               双进程 + daemon 演示脚本
+├── tests/                确定性回归测试与一键入口（run_regress.sh）
+├── perf/                 多 topic / 多进程组压测工具
+└── doc/                  设计、API、开发指南、验证记录、CI 清单与已知限制
+```
+
+## 公共接口
+
+`plx_open`、`plx_close`、`plx_topic_init`、`plx_pub`、`plx_snapshot`、`plx_topic_stats`、`plx_subscribe`、`plx_unsubscribe`、`plx_poll`。
+
+发布与订阅前必须先初始化 topic：
+
+```c
+plx_topic_init(plx, "demo.basic", 64u * 1024u);
+```
+
+普通 topic 的 `max_size` 为 ring 区域申请字节数，下限 17088。达到 1 MiB 时进入本机大对象模式，按每个对象的容量申请，单对象上限 2 GiB。同一 topic 须以相同大小注册。网络 topic 固定 65536，跨机样本上限 1092 B。
+
+## 构建
+
+```sh
+make clean && make debug
+```
+
+产物：
+
+```text
+build/lib/libplexus.so.0.7.0   # 版本化库文件
+build/lib/libplexus.so.0       # SONAME 链接
+build/lib/libplexus.so         # 开发链接
+build/bin/plexusd
+build/bin/procTX               # Debug
+build/bin/procRX               # Debug
+build/bin/plxsync              # 双机示例
+```
+
+release 只构建库与 daemon：`make clean && make release`。
+
+更严格的本地检查：
+
+```sh
+make clean && make debug CC=gcc \
+  CFLAGS='-std=c11 -O0 -g3 -Wall -Wextra -Wpedantic -Werror -fPIC -pthread' \
+  LDFLAGS='-Wl,--fatal-warnings'
+```
+
+## 运行与测试
+
+```sh
+sh script/run_demo.sh          # 双进程双 topic 基础收发
+python3 tests/cluster.py       # 进程隔离的网络与内存测试
+sh tests/run_regress.sh        # 28 项本机检查（含 150 进程扇出与断连回收）
+```
+
+压测工具：
+
+```sh
+make -C perf
+perf/script/run_perf.sh --topics a,b --rate 20000 --size 256 --duration 5
+perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
+```
+
+回归用例说明见 [tests/README.md](tests/README.md)，压测参数与 CSV 口径见 [perf/README.md](perf/README.md)。
+
+## 文档索引
+
+| 文档 | 说明 |
+| --- | --- |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v15 全局 arena、4 槽 SeqLock 与通知设计 |
+| [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
+| [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
+| [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
+| [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
+| [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
+| [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
+| [verification.md](doc/verification.md) | v0.7.0 实测结果与历史版本验证摘要 |
+| [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
+
+## 验证说明
+
+GitHub Action 仅在 commit message 第二行起出现独立行 `action: debug`（或手动触发）时运行，
+覆盖严格 Debug 和独立 Release 构建、demo、perf 构建、UTF-8 检查、本机回归和 UDP 多进程测试。DPDK 虚拟端口单独测试。结果与边界见 [验证记录](doc/verification.md)。

@@ -8,7 +8,7 @@
  *   2026-11-26 修正钩子数量说明并补齐头文件保护尾注释。
  *   2026-12-03 上下文改为订阅列表，每个订阅独立持有回调和后端绑定。
  *   2026-12-28 按新版 doc/coding-standards.md 统一头文件保护宏与编码。
- *   2026-12-30 增加订阅兴趣位操作。
+ *   2026-12-30 增加网络导入上下文和订阅兴趣位操作。
  */
 #ifndef PLEXUS_INTERNAL_H_
 #define PLEXUS_INTERNAL_H_
@@ -28,6 +28,9 @@ typedef struct plx_subscription_s plx_subscription_t;
 
 typedef struct plx_shm_state_s {
     struct plx_meta_s *meta;
+    bool importer;
+    uint64_t age_ns;
+    uint64_t source_version;
     int control_fd;
     uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
     bool connection_known;       /* 是否已从控制响应取得连接 ID */
@@ -96,6 +99,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 void plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+bool plx_backend_interested(plx_ctx_t *plx, const char *topic);
 int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,

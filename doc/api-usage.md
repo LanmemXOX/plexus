@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.6.0（协议 v15）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
+本文描述 Plexus v0.7.0（协议 v15）已经实现的公共 API。数据面只有共享内存后端：plexusd 是
 全局 arena 的唯一分配者，库里直接读写固定 topic ring。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
@@ -24,7 +24,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 约束：
 
 - topic 非空，长度不超过 `PLX_MAX_TOPIC = 64`。
-- 常规 payload 不超过 `PLX_MAX_PAYLOAD = 4096`。大对象边界见第 4 节。
+- 常规 payload 不超过 `PLX_MAX_PAYLOAD = 4096`。大对象和跨机边界见第 4 节。
 - 同一上下文可以有多个订阅；每个订阅返回唯一 ID。
 - topic 只做完整字符串全等匹配。
 - 回调及 `plx_msg_t` 中指针仅在本次同步回调期间有效。
@@ -34,9 +34,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 6u
+#define PLX_VERSION_MINOR 7u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.6.0"
+#define PLX_VERSION_STRING "0.7.0"
 ```
 
 ### 1.1 上限
@@ -127,6 +127,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 | --- | --- |
 | 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v15 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。4 KiB 页上最小区域为 20480 B |
 | 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
+| 网络表所列名称 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
 
 规则：
 
@@ -265,9 +266,9 @@ plx_snapshot_t info;
 int rc = plx_snapshot(ctx, "imu.pose", buf, sizeof(buf), &info);
 ```
 
-成功时 `info.len` 给出字节数，`version` 是本机提交版本，`source_version` 与本机版本相同，`remote` 为 0。`age_ns` 是本机发布后经过的纳秒数。数据与元信息经同一次稳定读取获得，`plx_poll` 的游标不变。
+成功时 `info.len` 给出字节数，`version` 是本机提交版本，`source_version` 是源端版本，`remote` 标记镜像。`age_ns` 以 ns 表示本机发布后的时间，镜像为源端发送前的年龄加本机接收后的驻留时间，未计在途延迟。源端重启时源版本可以回到 1。数据与元信息经同一次稳定读取获得，`plx_poll` 的游标不变。
 
-`PLX_ERR_NOTFOUND` 表示没有初始化或尚无值。容量不足或当前样本大于 4096 B 返回 `PLX_ERR_LIMIT`。争用返回 `PLX_ERR_BUSY`。失败时不要读取输出缓冲。
+`PLX_ERR_NOTFOUND` 表示没有初始化或尚无值。容量不足或当前样本大于 4096 B 返回 `PLX_ERR_LIMIT`。争用返回 `PLX_ERR_BUSY`。失败时不要读取输出缓冲。网络需求来自 `plx_subscribe`，仅调用快照不会传播需求，见[双机指南](two-node.md)。
 
 ## 6. plx_subscribe
 

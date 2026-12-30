@@ -1,6 +1,6 @@
 # 回归测试
 
-`make check` 运行 UTF-8、demo、本机回归和 `tests/cluster.py`。逐版用例见 [CI 清单](../doc/ci-checklist.md)。
+`make check` 运行 UTF-8 检查、demo、下列本机测试与 `tests/cluster.py` 的网络和内存用例。网络脚本分别启动独立 daemon 和应用进程，同机模拟静态双节点和三节点。保留各版的帧头校验、断链重连和域准入测试，详见[逐版验证](../doc/verification.md#逐版验证)。传入 `--memif` 并指定 `PLX_BUILD=build-dpdk` 可以使用 DPDK 虚拟端口运行双向测试和 `plxsync`。详见[双机指南](../doc/two-node.md)。
 
 ```sh
 sh tests/run_regress.sh      # 任一用例失败时以非零状态退出

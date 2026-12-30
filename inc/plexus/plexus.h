@@ -34,6 +34,7 @@
  *   2026-12-22 发布 v0.3.0：no-slot 架构落地（协议 v12）。
  *   2026-12-25 发布 v0.3.1：固定 4 槽 SeqLock 池（协议 v13），默认 direct 门铃直唤。
  *   2026-12-30 v0.4.0 实验版，新增 plx_snapshot 和大对象容量定义。
+ *   2026-12-30 v0.7.0 实验版，补充远端镜像的版本与年龄语义。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -48,9 +49,9 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 6u
+#define PLX_VERSION_MINOR 7u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.6.0"
+#define PLX_VERSION_STRING "0.7.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -143,7 +144,8 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
-/* age_ns 为本机发布后的时间，remote 预留为 0。 */
+/* age_ns 为发布到本地读取的时间。镜像按发送前源端年龄加本地驻留时间估算，
+ * 不计在途时间。version 是本机提交序号，source_version 是源端序号。 */
 typedef struct plx_snapshot_s {
     uint64_t version;
     uint64_t source_version;

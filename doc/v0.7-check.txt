@@ -1,0 +1,51 @@
+Debug artifacts: build/lib build/bin (includes procTX, procRX and plxsync)
+PASS UTF-8, no BOM, LF (46 files)
+procRX: subscribed to demo.basic, demo.second
+procRX: topic=demo.second, received=5 bytes, valid=yes
+procRX: topic=demo.basic, received=5 bytes, valid=yes
+procTX: topic=demo.basic, published=5 bytes
+procTX: topic=demo.second, published=5 bytes
+Plexus demo passed.
+PASS baseline: pairs_s=8958325 p99_ns=121 arena_bytes=24576 pss_delta_kb=796
+PASS writers_reserved_pause: reserved_pause ok: wrap_tag=147 final_tag=1 delivered=2
+PASS writers_out_of_order: out_of_order ok: latest_tag=2 delivered=1
+PASS writers_kill: kill_writer ok: last_tag=247 delivered=1
+PASS writers_lengths: lengths ok: cases=9 delivered=9
+PASS writers_last_sample: last_sample ok: published=40 busy=0 last_tag=1100
+PASS writers_leak_advance: leak_advance ok: tag=900
+PASS writers_half_written: half_written ok: tag=700
+PASS writers_wake_fallback: wake_fallback ok: tag=800
+PASS writers_subscribe_pending: subscribe_pending ok: tag=101
+PASS writers_unpublished_reuse: unpublished_reuse ok: active=203 unpublished=204
+PASS waiters: waiters ok: total=8 killed=4 replacements=4 final_waiters=0
+PASS waiters_dual: dual ok: both_topics_waiters=1 final_received=1 all_zero=1
+PASS waiters_disconnect_dual: disconnect_dual ok: both waiter bits cleared, child-only topic released
+PASS waiters_reentry: reentry ok: inner_rv=-11
+PASS waiters_concurrent: concurrent ok: second_poll=-11 blocked_poll=1 final=1
+PASS notify_missed_wake: missed_wake ok: rv=1 got=1 publishes=0
+PASS notify_direct_waiter: direct_waiter ok: both publishes observed the enrolled reader
+PASS notify_no_topic: no_topic ok: poll=-1 subscribe=-5 pub=-5
+PASS notify_business_error: business_error ok: daemon rejected conflicting client; retry delivered
+PASS topic_registration: topic_registration ok: full session duplicate/limit, no leaked reference
+PASS notify_timeout: timeout ok: timeout_ms=300 wake_ms=0 waiters=0
+PASS notify_poll_return: poll_return ok: rv=1 elapsed_ms=0
+PASS notify_slow_resubscribe: slow_resubscribe ok: last_tag=3000 integrity=1
+PASS notify_subscription_siblings: subscription_siblings ok: independent cursors and selective unsubscribe
+PASS daemon_singleton: singleton ok: duplicate rejected; original lock and data plane intact
+PASS fanout: n=150 final_seq=4000 all_match=1 worst_max_lat_us=10842
+PASS reclaim_stat: reclaimed_slots=7
+regress: all passed
+PASS bidirectional, interest, siblings, coalescing, rate, age, refresh, MTU, empty payload
+PASS sender restart, client crash, receiver restart and static final value
+A published_pairs=10000 echoes=4638 final=10000 RTT_p50_us=2085.3 RTT_p99_us=4062.4
+B pose=4711 rate=4714 final=10000 age_estimate_us=1635
+PASS pair {'packets': 4739, 'bytes': 2900268, 'items': 9478, 'skipped': 9949}
+PASS three nodes, deny, grant, partition with peers alive, rejoin
+PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout
+PASS memfd, callback pin, size validation, quotas, live mappings and stats
+PASS control-only mode, subscription propagation and disconnect cleanup
+PASS growth through 1537 topics, held mappings, large capacity
+PASS bidirectional, interest, siblings, coalescing, rate, age, refresh, MTU, empty payload
+A published_pairs=10000 echoes=5210 final=10000 RTT_p50_us=1039.1 RTT_p99_us=2155.7
+B pose=5356 rate=5355 final=10000 age_estimate_us=780
+PASS pair {'packets': 5363, 'bytes': 3282156, 'items': 10726, 'skipped': 8318}

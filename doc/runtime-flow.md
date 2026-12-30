@@ -1,6 +1,25 @@
-# 运行流程
+# v0.7.0 运行流程
 
-管理进程通过控制连接分配数据区与通知表。应用初始化 topic 后直接在四槽池上发布、读取与等待。连接断开时由 daemon 回收占用的区域、位图与写入权。见 [v15 设计](shared-memory-design.md)。
+```text
+plexusd
+  ├─ 单例锁 → data arena 与 meta → 控制 socket → poll
+  │     ├─ 接收 topic_init → 校验并登记 → 传递描述符
+  │     └─ 断连 → 回收 owner、兴趣位、读者位和等待位 → 释放引用
+  └─ 可选工作线程 → 打开 UDP 或 DPDK → 建立私有客户端映射 → eventfd 通知就绪
+        ├─ HELLO / WELCOME → ADMIT / GRANT → 成员与订阅位图
+        ├─ 发送周期到达 → 按对端兴趣采样 → 限长打包 → 单跳发送
+        ├─ 接收 → 版本与会话校验 → 本机镜像发布 → 发布者直唤
+        └─ 到期 → 撤销授权与过滤 → 重新握手和同步当前值
+
+业务进程
+  plx_open → plx_topic_init → 共享映射
+    ├─ plx_pub → 抢占独立 owner → 写槽 → 版本和槽号共同提交 → meta 门铃
+    ├─ plx_subscribe → 本地游标 + meta 兴趣位 → plx_poll → 最新值回调
+    ├─ plx_snapshot → 稳定读取单个小样本、版本和年龄
+    └─ plx_close → 解除映射 → 断连
+```
+
+本机与网络分别见 [v15 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
 
 ---
 
