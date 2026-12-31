@@ -43,6 +43,9 @@ typedef struct plx_shm_state_s {
 
 struct plx_subscription_s {
     plx_sub_id_t id;
+    bool watch; /* Pattern owner followed by its concrete bindings. */
+    uint32_t matches;
+    uint64_t watch_revision;
     uint32_t set_slot; /* daemon 的连接内订阅槽，支持同名多订阅。 */
     char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
@@ -71,7 +74,7 @@ struct plx_ctx_s {
 uint64_t plx_internal_topic_hash(const char *topic);
 
 /*
- * 功能：校验 topic 非空且长度不超过 PLX_MAX_TOPIC。
+ * 功能：校验 topic 非空、不含星号且长度不超过 PLX_MAX_TOPIC。
  * 入参 topic：待校验字符串，允许为空指针。
  * 出参 topic_len：可选的实际长度。
  * 返回值：合法返回 true，否则返回 false。

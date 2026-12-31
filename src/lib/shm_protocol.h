@@ -17,6 +17,7 @@
  *   2026-12-30 v16 增加订阅登记和 SET 控制报文，使用门铃行预留位。
  *   2026-12-30 v17 增加 SET 写入状态和订阅集合版本。
  *   2026-12-31 v18 独立 SET 槽、网络订阅登记回执和启动发现。
+ *   2026-12-31 v19 通配订阅成员列表和目录变化通知。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -29,7 +30,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 18u
+#define PLX_SHM_PROTOCOL_VERSION 19u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -44,11 +45,12 @@
 #define PLX_TB_VERSION_MAX (UINT64_MAX >> 2u)
 
 #define PLXD_OP_INIT_TOPIC 1u
+#define PLXD_OP_WATCH 2u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v18"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v18.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v18.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v19"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v19.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v19.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -85,6 +87,7 @@ typedef struct plxd_init_response_s {
     uint64_t capacity;
     uint64_t connection_id;
     uint64_t meta_index;
+    uint64_t watch_slot;
 } plxd_init_response_t;
 
 /* SET_BEGIN 单向提交。共享状态为连接号 + 1、daemon 持有或上次结果 (<= 0)。 */
@@ -95,8 +98,17 @@ typedef struct plxd_init_response_s {
 #define PLXD_SET_EPOCH(m) ((m) >> 24u)
 #define PLXD_SET_MAGIC UINT32_C(0x504C5853)
 enum plxd_set_op {
-    PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK
+    PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK,
+    PLXD_SUB_LIST
 };
+
+/* The daemon holds a reference to each binding for this connection. The
+ * index identifies a stable topic name in the shared metadata table. */
+typedef struct plxd_match_s {
+    uint32_t index, size;
+    uint64_t cursor, revision;
+} plxd_match_t;
+#define PLXD_MATCH_BATCH (PLX_MAX_PAYLOAD / sizeof(plxd_match_t))
 
 typedef struct plxd_set_request_s {
     uint32_t magic, version, op, index, slot, len;
@@ -107,7 +119,7 @@ typedef struct plxd_set_reply_s {
     int32_t status;
     uint32_t len;
     uint64_t id;
-    uint64_t revision; /* SUB_ADD on a mirror only */
+    uint64_t revision; /* SUB_ADD mirror revision or SUB_LIST directory revision */
     uint8_t data[PLX_MAX_PAYLOAD];
 } plxd_set_reply_t;
 
@@ -173,7 +185,8 @@ typedef struct plx_meta_s {
     _Atomic uint64_t wake_calls;
     _Atomic uint64_t filter_boot;
     _Atomic uint64_t filter_floor;
-    uint8_t reserved_stats[32];
+    _Atomic uint64_t watch_revision;
+    uint8_t reserved_stats[24];
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
@@ -183,7 +196,10 @@ typedef struct plx_meta_s {
 } plx_meta_t;
 
 #define PLXD_META_COUNT 65536u
-#define PLXD_META_BYTES (PLXD_META_COUNT * sizeof(plx_meta_t))
+/* Extra notification entries have no data ring. They wake a client even
+ * when its pattern did not match any concrete topic at registration. */
+#define PLXD_WATCH_INDEX(id) (PLXD_META_COUNT + (id))
+#define PLXD_META_BYTES ((PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS) * sizeof(plx_meta_t))
 _Static_assert(PLXD_META_COUNT * UINT64_C(17088) > PLXD_MAX_ARENA_BYTES, "meta covers all topics");
 
 /* Caller owns idx and has already committed the slot contents. */

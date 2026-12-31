@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 使用 v19，网络协议仍为 v2。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -13,9 +13,14 @@
 | v0.7.0 | [8c3ab25](https://github.com/LanmemXOX/plexus/commit/8c3ab257b7a6c18f8dc4b48b761f433013f5d280) | 双向订阅、聚合限频、样本年龄、失联及重启恢复、故障注入、双机示例 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52715230595) |
 | v0.7.1 | [d81be39](https://github.com/LanmemXOX/plexus/commit/d81be392dfafe444f038877b4f69546c56a4d1a1) | 本机逐订阅回执、目标 daemon 接管、队列上限、三节点断链与重传去重 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52718964128) |
 | v0.7.2 | [22664b1](https://github.com/LanmemXOX/plexus/commit/22664b12cda40d6f037db5567fc8782c46cf30dd) | SET 写前等待、非阻塞提交、末条确认、超时隔离和远端队满重试 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52722364501) |
-| v0.7.3 | 当前版本 | 双方上线顺序、独立重启、空订阅写入、仅回调新值、登记回执与延迟消息 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
+| v0.7.3 | [5b69b9f](https://github.com/LanmemXOX/plexus/commit/5b69b9f5f2ac931c6d52338bfea80b0dae052aea) | 双方上线顺序、独立重启、空订阅写入、仅回调新值、登记回执与延迟消息 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52878832492) |
+| v0.7.4 | 当前版本 | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
+
+## v0.7.4 通配订阅 · v19
+
+`python3 tests/cluster.py --wildcard` 覆盖本机、回环 UDP 双节点和三节点。单独验证 193 个匹配项、订阅重叠与配额错误，使用 UBSan 构建和启用 AddressSanitizer 的 daemon 复验。DPDK memif 双节点复验同时收取本机和远端 PUB、SET，退订、重新登记及新值过滤。详见[用例说明](../tests/README.md)。
 
 ## v0.7.3 上线与重启 · v18
 

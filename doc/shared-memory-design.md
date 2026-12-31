@@ -1,18 +1,24 @@
-# Plexus v0.7.3 共享内存设计 · v18
+# Plexus v0.7.4 共享内存设计 · v19
 
 ## 对象和生命周期
 
-`src/lib/shm_protocol.h` 定义本机 v18 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v18`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v18.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
+`src/lib/shm_protocol.h` 定义本机 v19 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v19`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v19.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
 
 `plx_topic_init` 通过进程持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，最多 1024 个 topic，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 
 | 对象 | 结构与用途 |
 | --- | --- |
 | data arena | 首个页为头，其余为固定区域。每区含 256 B 的 ring 头及 4 个 4160 B 的槽。兼容旧调用方，下限 17088 B，加上独立 SET 槽后，4 KiB 页上最小占 24576 B。默认上限 1 GiB |
-| meta memfd | 65536 个 512 B 的目录项，按需分配物理页。索引覆盖整个 arena 能容纳的 topic。每项含名称、代际、门铃、统计、等待位图、兴趣位图、SET 待处理位图和大对象读者位图 |
+| meta memfd | 65536 个 512 B 的目录项，另有 256 个同尺寸的连接通知项，按需分配物理页。索引覆盖整个 arena 能容纳的 topic。每项含名称、代际、门铃、统计、等待位图、兴趣位图、SET 待处理位图和大对象读者位图 |
 | 大对象 memfd | `max_size` 达到 1 MiB 时独立分配，四段各 `max_size` 字节，按实际写入范围用 `posix_fallocate` 分配。小于等于 4096 B 仍写入槽内。超过 4096 B 时数据直接复制一次到所选段内 |
 
 断连时，daemon 扫描该连接登记的 topic，清理等待位、订阅位、大对象 pin 和 owner，递增门铃并按需兜底唤醒。最后一个引用离开后，标记失效、关闭大对象描述符并合并空闲区域。正常退出时先停止网络线程再回收本机连接。重启会清理遗留名称并新建 arena。本机旧客户端必须重新建立上下文，匿名 memfd 的最后一个引用关闭后由内核回收。
+
+## 通配订阅
+
+v19 在通知表末尾给每条控制连接保留一个目录门铃，共增加 128 KiB。`PLXD_OP_WATCH` 登记星号模式，可以从空目录开始，无需为模式分配 ring。daemon 按订阅 ID 保存具体成员列表，同时按 topic 索引反向查找 SET 确认对象。字符串匹配只在登记和创建新 topic 时进行。每个订阅 ID 在一个具体 topic 上最多绑定一次。
+
+新 topic 的第一份可写映射返回之前，daemon 先固定全部匹配关系和读取起点，再更新目录版本并唤醒等待者。客户端经 `PLXD_SUB_LIST` 分页读取新增成员，直接使用已登记的版本建立各自的游标。即使第一次 `plx_poll` 晚于写入，也能读到新值。连接断开或按 ID 退订时，daemon 移除整个模式下的兴趣位和待确认项，同时保留其他匹配同一 topic 的订阅。
 
 ## 确认消息
 

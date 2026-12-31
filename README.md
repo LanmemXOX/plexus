@@ -1,12 +1,13 @@
 # Plexus
 
-Plexus **v0.7.3 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.7.4 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
+- **通配订阅**　直接调用 `plx_subscribe(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　本机协议升至 v18，网络协议升至 v2，请重新构建并重启两端 daemon 和应用。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　本机协议升至 v19，需一起更新本机 daemon 和应用。网络协议沿用 v2。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 快速开始
 
@@ -29,6 +30,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.7.4 | `plx_subscribe` 支持 `*`，自动发现并映射具体 topic。普通发布与 SET 均支持本机和跨节点通配订阅。 |
 | v0.7.3 | 支持任意上线顺序和单方进程重启。SET 使用独立共享槽，空订阅立即完成。跨机登记确认，订阅只接收新值。 |
 | v0.7.2 | SET 写前等待，提交即返回。新增 `plx_set_wait`、多写者仲裁和远端队满重试。 |
 | v0.7.1 | 增加 `plx_set`、逐订阅确认、远端接管队列和丢包重传。本机协议升至 v16。 |
@@ -72,11 +74,19 @@ Plexus/
 
 `plx_open`、`plx_close`、`plx_topic_init`、`plx_pub`、`plx_set`、`plx_set_wait`、`plx_snapshot`、`plx_topic_stats`、`plx_subscribe`、`plx_unsubscribe`、`plx_poll`。
 
-发布与订阅前必须先初始化 topic：
+发布和精确订阅前先初始化具体 topic。
 
 ```c
 plx_topic_init(plx, "demo.basic", 64u * 1024u);
 ```
+
+通配订阅可以先于发布者启动。模式自身不需要初始化，返回的一个 ID 管理所有匹配项。
+
+```c
+plx_sub_id_t id = plx_subscribe(plx, "node-info/*", on_info, NULL);
+```
+
+`node-info/*` 只匹配带斜杠的后缀。`node-info*` 还包括 `node-info` 和 `node-info2`。跨机使用相同写法，网络配置按[具体名称和源节点](doc/two-node.md#跨节点通配订阅)登记。
 
 普通 topic 的 `max_size` 为 ring 区域申请字节数，下限 17088。达到 1 MiB 时进入本机大对象模式，按每个对象的容量申请，单对象上限 2 GiB。同一 topic 须以相同大小注册。网络 topic 固定 65536，跨机样本上限 1092 B。
 
@@ -89,7 +99,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.7.3   # 版本化库文件
+build/lib/libplexus.so.0.7.4   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -113,6 +123,7 @@ make clean && make debug CC=gcc \
 ```sh
 sh script/run_demo.sh          # 双进程双 topic 基础收发
 python3 tests/cluster.py       # 进程隔离的网络与内存测试
+python3 tests/cluster.py --wildcard  # 单独复验本机及跨节点通配订阅
 sh tests/run_regress.sh        # 28 项本机检查（含 150 进程扇出与断连回收）
 ```
 
@@ -130,14 +141,14 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 | 文档 | 说明 |
 | --- | --- |
-| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v18 全局 arena、4 槽 SeqLock 与通知设计 |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v19 全局 arena、4 槽 SeqLock 与通知设计 |
 | [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
 | [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
 | [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.7.3 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.7.4 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

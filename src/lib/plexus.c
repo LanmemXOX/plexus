@@ -65,7 +65,7 @@ uint64_t plx_internal_topic_hash(const char *topic)
  * 返回值：合法返回 true，否则返回 false。
  * 备注：使用有界 strnlen，不读取 PLX_MAX_TOPIC+1 字节以外内容。
  */
-bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
+static bool plx_valid_pattern(const char *topic, size_t *topic_len)
 {
     size_t length = 0u;
     bool valid = false;
@@ -82,12 +82,18 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
     return valid;
 }
 
+/* Names used for init, publication and snapshots must be concrete. */
+bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
+{
+    return plx_valid_pattern(topic, topic_len) && !strchr(topic, '*');
+}
+
 /*
  * 功能：打开并初始化一个 Plexus 上下文。
  * 入参 cfg：NULL 使用默认配置；非 NULL 时校验 size 字段。
  * 返回值：成功返回上下文指针，失败返回 NULL。
  * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
- *       传输资源由共享内存后端持有，首次 topic_init 才连接 daemon。
+ *       传输资源由共享内存后端持有，首次 topic_init 或通配订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
@@ -242,9 +248,9 @@ out:
 }
 
 /*
- * 功能：订阅精确 topic 并登记同步回调。
+ * 功能：订阅精确 topic 或带星号的模式并登记同步回调。
  * 入参 plx：已打开上下文，可同时持有多个订阅。
- * 入参 pattern：完整主题字符串，不支持通配符。
+ * 入参 pattern：完整主题字符串或带星号的模式。
  * 入参 cb：非空回调。
  * 入参 ud：原样传递的用户指针。
  * 返回值：成功返回唯一正订阅 ID，失败返回 PLX_ERR_* 负数。
@@ -255,10 +261,11 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
 {
     size_t topic_len = 0u;
     plx_subscription_t *subscription = NULL;
+    plx_subscription_t *tail;
     bool valid = false;
     int result = PLX_OK;
 
-    valid = plx_internal_valid_topic(pattern, &topic_len);
+    valid = plx_valid_pattern(pattern, &topic_len);
     if (plx == NULL || cb == NULL || !valid || plx->next_sub_id <= 0) {
         result = PLX_ERR_INVAL;
         goto out;
@@ -274,6 +281,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
         goto out;
     }
     subscription->id = plx->next_sub_id;
+    subscription->watch = strchr(pattern, '*') != NULL;
     memcpy(subscription->topic, pattern, topic_len + 1u);
     subscription->callback = cb;
     subscription->user_data = ud;
@@ -281,7 +289,11 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     if (result != PLX_OK) {
         goto out;
     }
-    subscription->next = plx->subscriptions;
+    tail = subscription;
+    while (tail->next) {
+        tail = tail->next;
+    }
+    tail->next = plx->subscriptions;
     plx->subscriptions = subscription;
     plx->subscription_count++;
     plx->next_sub_id++;
@@ -289,8 +301,11 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     subscription = NULL;
 
 out:
-    free(subscription);
-    subscription = NULL;
+    while (subscription) {
+        plx_subscription_t *next = subscription->next;
+        free(subscription);
+        subscription = next;
+    }
     return result;
 }
 
@@ -324,10 +339,12 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
     if (result != PLX_OK) {
         goto out;
     }
-    *link = subscription->next;
+    while (*link && (*link)->id == id) {
+        subscription = *link;
+        *link = subscription->next;
+        free(subscription);
+    }
     plx->subscription_count--;
-    free(subscription);
-    subscription = NULL;
 
 out:
     return result;

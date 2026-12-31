@@ -18,6 +18,14 @@ plxd_sets_t *plxd_sets_open(plx_meta_t *meta);
 void plxd_sets_close(plxd_sets_t *sets);
 void plxd_sets_leave(plxd_sets_t *sets, unsigned client);
 void plxd_sets_bind(plxd_sets_t *sets, int route, uint32_t index);
+/* The pattern slot and its concrete bindings have one unsubscribe ID. */
+typedef int (*plxd_attach_fn)(void *state, unsigned client, unsigned index);
+bool plxd_matches(const char *pattern, const char *name);
+int plxd_sets_watch(plxd_sets_t *sets, unsigned client, const char *pattern,
+                    const plxd_match_t *matches, unsigned count, uint64_t *slot);
+void plxd_sets_expand(plxd_sets_t *sets, const plxd_match_t *match,
+                      plxd_attach_fn attach, void *state);
+
 /* SET_BEGIN is asynchronous. All other requests receive a control reply. */
 bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned client,
                        int fd, int route, const plx_set_slot_t *slot);

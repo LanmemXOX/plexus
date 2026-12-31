@@ -18,6 +18,7 @@
  *   2026-12-30 v16 跟踪订阅与 SET 确认，支持跨机消息接管。
  *   2026-12-30 v17 单向提交 SET，断开前读完已提交的控制报文。
  *   2026-12-31 v18 从独立共享槽读取 SET 数据，控制报文只传递描述信息。
+ *   2026-12-31 v19 通配订阅发现已有和后续创建的具体 topic。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -765,6 +766,57 @@ static void plxd_initialize_ring(plxd_state_t *state,
     }
 }
 
+/* The publisher cannot write a newly allocated topic until its reply.
+ * Existing topics start at the committed version, never a reserved write. */
+static plxd_match_t plxd_match(const plxd_state_t *state, size_t index)
+{
+    const plxd_topic_record_t *record = &state->topics[index];
+    const plx_shm_ring_t *ring = (const plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+    plxd_match_t match = {(uint32_t)index, (uint32_t)record->requested_size,
+                          PLX_TB_VERSION(atomic_load(&ring->ctrl)), ring->mirror};
+
+    return match;
+}
+
+static int plxd_attach_match(void *data, unsigned client, unsigned index)
+{
+    plxd_state_t *state = data;
+    return plxd_client_attach_topic(state, &state->clients[client], index);
+}
+
+/* Pin all matches before a single registration becomes visible. Undo
+ * newly acquired references if the complete set exceeds the client quota. */
+static int plxd_watch(plxd_state_t *state, plxd_client_t *client, const char *pattern,
+                      plxd_init_response_t *response)
+{
+    plxd_match_t matches[PLXD_MAX_CLIENT_TOPICS];
+    size_t i, before = client->topic_count;
+    unsigned count = 0u;
+    int result;
+
+    for (i = 0u; i < state->topic_count; i++) {
+        if (state->topics[i].active && plxd_matches(pattern, state->topics[i].topic)) {
+            result = plxd_client_attach_topic(state, client, i);
+            if (result != PLX_OK) {
+                goto rollback;
+            }
+            matches[count++] = plxd_match(state, i);
+        }
+    }
+    result = plxd_sets_watch(state->sets, client->connection_id, pattern, matches,
+                             count, &response->watch_slot);
+    if (result == PLX_OK) {
+        return result;
+    }
+rollback:
+    while (client->topic_count > before) {
+        i = client->topics[--client->topic_count];
+        client->bytes -= state->topics[i].requested_size;
+        state->topics[i].refcount--;
+    }
+    return result;
+}
+
 /* 校验请求并执行幂等 topic 分配。 */
 static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                                const plxd_init_request_t *request,
@@ -785,8 +837,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     if (request->magic != PLX_SHM_PROTOCOL_MAGIC ||
         request->version != PLX_SHM_PROTOCOL_VERSION ||
         request->request_size != sizeof(*request) ||
-        request->operation != PLXD_OP_INIT_TOPIC ||
-        request->max_size == 0u) {
+        (request->operation != PLXD_OP_INIT_TOPIC && request->operation != PLXD_OP_WATCH)) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -805,6 +856,15 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             result = PLX_ERR_INVAL;
             goto out;
         }
+    }
+    if (request->operation == PLXD_OP_WATCH) {
+        if (request->max_size || !strchr(request->topic, '*')) {
+            return PLX_ERR_INVAL;
+        }
+        return plxd_watch(state, client, request->topic, response);
+    }
+    if (!request->max_size || strchr(request->topic, '*')) {
+        return PLX_ERR_INVAL;
     }
     if (request->max_size > PLX_LARGE_MAX || request->max_size > SIZE_MAX / PLX_SHM_SLOT_COUNT ||
         request->max_size > state->client_limit) {
@@ -904,6 +964,10 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         goto out;
     }
+    if (!entry) {
+        plxd_match_t match = plxd_match(state, record_index);
+        plxd_sets_expand(state->sets, &match, plxd_attach_match, state);
+    }
     response->meta_index = record_index;
     response->offset = record->offset;
     response->region_size = record->region_size;
@@ -926,7 +990,9 @@ static ssize_t plxd_reply(plxd_state_t *state, int fd, plxd_init_response_t *res
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1u;
     if (response->status == PLX_OK) {
-        fds[2] = state->topics[response->meta_index].large_fd;
+        if (response->region_size) {
+            fds[2] = state->topics[response->meta_index].large_fd;
+        }
         bytes = (fds[2] < 0 ? 2u : 3u) * sizeof(int);
         memset(&control, 0, sizeof(control));
         msg.msg_control = control.bytes;
@@ -976,6 +1042,11 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
         if (io_size != (ssize_t)PLXD_SET_REQUEST_SIZE || r->version != PLX_SHM_PROTOCOL_VERSION ||
             r->len > PLX_MAX_PAYLOAD ||
             (r->op != PLXD_SET_BEGIN && r->len)) {
+            goto out;
+        }
+        if (r->index == PLXD_WATCH_INDEX(client->connection_id) &&
+            (r->op == PLXD_SUB_LIST || r->op == PLXD_SUB_REMOVE)) {
+            keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd, 0, NULL);
             goto out;
         }
         for (i = 0u; i < client->topic_count; i++) {
@@ -1048,6 +1119,13 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
     client->bytes = 0u;
     client->pid = cred.pid;
     client->connection_id = (uint32_t)(client - state->clients);
+    /* Reserved per-connection watch bell has no corresponding data ring. */
+    plx_meta_t *bell = &state->meta[PLXD_WATCH_INDEX(client->connection_id)];
+    atomic_init(&bell->doorbell, 0u);
+    atomic_init(&bell->watch_revision, 0u);
+    for (size_t i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
+        atomic_init(&bell->waiter_bitmap[i], 0u);
+    }
     client->topic_count = 0u;
     goto out;
 
@@ -1366,7 +1444,9 @@ int main(int argc, char **argv)
     state.mapping->mapped_size = state.mapped_size;
     state.mapping->max_size = state.arena_limit;
     state.meta_fd = memfd_create("plx-meta", MFD_CLOEXEC);
-    if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0) {
+    if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0 ||
+        posix_fallocate(state.meta_fd, PLXD_META_COUNT * sizeof(plx_meta_t),
+                        PLX_SHM_MAX_CONNECTIONS * sizeof(plx_meta_t)) != 0) {
         fprintf(stderr, "plexusd: cannot create notification table\n");
         goto out;
     }

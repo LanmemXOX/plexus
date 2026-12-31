@@ -1,4 +1,4 @@
-# v0.7.3 运行流程
+# v0.7.4 运行流程
 
 ```text
 plexusd
@@ -18,12 +18,13 @@ plexusd
     ├─ plx_pub → 抢占独立 owner → 写槽 → 版本和槽号共同提交 → meta 门铃
     ├─ plx_set → 等上一条释放写入资格 → 写独立槽 → 有目标时单向通知 daemon → 返回
     ├─ plx_set_wait → 等本机全部订阅回调返回及在线目标 daemon 接管
-    ├─ plx_subscribe → 本地游标 + meta 兴趣位 → plx_poll → 最新值回调
+    ├─ plx_subscribe → 精确名称绑定已映射 topic，星号模式登记并发现具体成员
+    │      └─ plx_poll → 目录变化时增量映射 → 按具体 topic 独立回调
     ├─ plx_snapshot → 稳定读取单个小样本、版本和年龄
     └─ plx_close → 解除映射 → 断连
 ```
 
-本机与网络分别见 [v18 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
+本机与网络分别见 [v19 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
 
 ---
 

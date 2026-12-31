@@ -135,7 +135,7 @@ class Lab:
     def log(self, i):
         return (self.path / f"{i}.log").read_text()
 
-    def start(self, i, mask=1, demo=False, control=False, **kw):
+    def start(self, i, mask=1, demo=False, control=False, routes=None, **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
@@ -144,10 +144,12 @@ class Lab:
             ip = f"192.168.77.{j}" if PMD else "127.0.0.1"
             port = self.proxies.get(i, self.ports[j]) if i != j else self.ports[j]
             lines.append(f"{kind} {j} {ip} {port}" + (f" {mac}" if PMD and i != j else ""))
-        lines += [f"domain 1 {mask}", "timer 40 280", "topic 1 1 x", "topic 2 1 y",
-                  "topic 3 2 z", "sync 10000 100"]
-        if control:
-            lines.pop()
+        if routes is None:
+            routes = [(1, "x"), (1, "y"), (2, "z")]
+        lines += [f"domain 1 {mask}", "timer 40 280"]
+        lines += [f"topic {idx} {owner} {topic}" for idx, (owner, topic) in enumerate(routes, 1)]
+        if not control:
+            lines.append("sync 10000 100")
         if demo:
             example = (ROOT / "examples" / ("a.conf" if i == 1 else "b.conf")).read_text()
             lines = lines[:self.count] + [line for line in example.splitlines()
@@ -527,6 +529,207 @@ def admission_only(lab):
     print("PASS control-only mode, subscription propagation and disconnect cleanup")
 
 
+def wildcard(lab):
+    # One registration, several concrete owners, separate PUB cursors and SET ACKs.
+    remote = lab.count == 2
+    routes = [(1, "node-info"), (1, "node-info/1"), (1, "node-info/2/rate"),
+              (lab.count, "node-info/3"), (1, "node-info2"), (1, "unrelated")]
+    if remote:
+        for i in (1, 2):
+            lab.start(i, routes=routes)
+    else:
+        lab.start(1, arena_bytes=67108864)
+    a, b, d = lab.app(1), lab.app(lab.count), lab.app(lab.count)
+    for owner, name in routes:
+        assert (a if owner == 1 else d)("init", name) == 0
+    assert a("publish", "node-info/1", 99, 1) == 0
+    watch = b("subscribe", "node-info*")
+    assert watch > 0
+    wait(lambda: b("snapshot", "node-info/1")[1] == "63")
+    assert b("poll", 60) == [0, []]  # registration excludes an older PUB
+
+    def expect(*items):
+        got = []
+        end = time.monotonic() + 2
+        while len(got) < len(items) and time.monotonic() < end:
+            status, received = b("poll", 200)
+            assert status >= 0
+            got.extend((item[0], int(item[2], 16)) for item in received)
+        assert sorted(got) == sorted(items), (got, items)
+
+    publishers = {name: a if owner == 1 else d for owner, name in routes}
+    for op in ("set", "publish"):
+        for i, (_, name) in enumerate(routes):
+            args = [i + 1, 1] + ([0] if op == "set" else [])
+            assert publishers[name](op, name, *args) == 0
+        expect(*[(name, i + 1) for i, (_, name) in enumerate(routes[:-1])])
+        for _, name in routes:
+            assert publishers[name]("wait", name, 800) == 0
+        assert b("poll", 50) == [0, []]
+
+    # Overlapping subscriptions have independent IDs. Removing one keeps
+    # the exact subscription and its SET receipts alive.
+    assert b("init", "node-info/1") == 0
+    exact = b("subscribe", "node-info/1")
+    assert exact > watch
+    assert a("set", "node-info/1", 17, 1, 0) == 0
+    expect(("node-info/1", 17), ("node-info/1", 17))
+    assert a("wait", "node-info/1", 1000) == 0
+    assert b("unsubscribe", watch) == 0 and b("unsubscribe", watch) == -5
+    assert a("publish", "node-info/2/rate", 12, 1) == 0
+    assert a("set", "node-info/1", 18, 1, 0) == 0
+    expect(("node-info/1", 18))
+    assert b("poll", 60) == [0, []]
+    assert b("unsubscribe", exact) == 0
+    paths = b("subscribe", "node-info/*")
+    assert paths > exact
+    for name in ("node-info", "node-info2", "node-info/1", "node-info/2/rate"):
+        assert a("publish", name, 19, 1) == 0
+    expect(("node-info/1", 19), ("node-info/2/rate", 19))
+    assert b("poll", 60) == [0, []]
+    assert b("unsubscribe", paths) == 0
+    assert b("init", "node-info") == 0
+    assert b("subscribe", "node-info") > 0
+    assert a("publish", "node-info/1", 20, 1) == 0
+    assert a("publish", "node-info", 21, 1) == 0
+    expect(("node-info", 21))
+    assert b("poll", 60) == [0, []]
+    b.process.kill()
+    b.process.wait(timeout=2)
+    b = lab.app(lab.count)
+    assert b("subscribe", "node-info*") > 0
+    assert a("set", "node-info/1", 22, 1, 1000) == 0
+    expect(("node-info/1", 22))
+    assert b("poll", 50) == [0, []]
+    print("PASS wildcard", "memif" if PMD else "UDP" if remote else "local",
+          "mixed owners, PUB, SET, exact, overlap, unsubscribe, restart")
+
+
+def wildcard_late(lab):
+    lab.start(1, arena_bytes=67108864)
+    a, b = lab.app(1), lab.app(1)
+    watch = b("subscribe", "node-info*")
+    assert watch > 0
+    b.begin("poll", 1800)
+    assert not b.ready()
+    assert a("init", "other") == a("publish", "other", 12, 1) == 0
+    assert not b.ready()
+    assert a("init", "node-info/1", 17088) == 0
+    assert a("publish", "node-info/1", 1, 1) == 0
+    assert b.finish() == [1, [["node-info/1", 1, "01", "01"]]]
+    # Even before the next poll, SET waits for this concrete subscription.
+    assert a("init", "node-info/2", 32768) == 0
+    assert a("set", "node-info/2", 2, 1, 0) == 0
+    assert a("wait", "node-info/2", 0) == -11
+    assert a("set", "node-info/1", 3, 1, 0) == 0
+    assert a("wait", "node-info/1", 0) == -11
+    assert a("init", "barrier") == 0
+    assert sorted(b("poll", 500)[1]) == [["node-info/1", 1, "03", "03"],
+                                          ["node-info/2", 1, "02", "02"]]
+    for i in (1, 2):
+        assert a("wait", f"node-info/{i}", 500) == 0
+    assert a("init", "node-info/3", 2100000) == 0
+    assert a("publish", "node-info/3", 4, 8000) == 0
+    assert b("poll", 500)[1] == [["node-info/3", 8000, "04" * 32, "04"]]
+    assert a("set", "node-info/3", 5, 1, 0) == 0
+    assert b("unsubscribe", watch) == 0
+    assert a("wait", "node-info/3", 500) == -14
+    assert a("set", "node-info/3", 6, 1, 0) == a("wait", "node-info/3", 0) == 0
+    print("PASS wildcard empty start, wakeup, late SET, independent backpressure, pinned data")
+
+
+def wildcard_many(lab):
+    lab.start(1, arena_bytes=67108864)
+    a, b = lab.app(1), lab.app(1)
+    assert a("init", "bad*") == a("publish", "bad*", 1, 1) == a("set", "*", 1, 1, 0) == -1
+    assert b("subscribe", "missing") == -5
+    names = [f"sensor/{i}/rate" for i in range(193)]
+    for name in names + ["sensor/1/rate2", "sensor/1/state", "not-sensor/1/rate"]:
+        assert a("init", name, 17088) == 0
+    sub = b("subscribe", "sen**or/*/ra*e")
+    assert sub > 0
+    for name in names + ["sensor/1/rate2", "sensor/1/state", "not-sensor/1/rate"]:
+        assert a("publish", name, 27, 1) == 0
+    received = []
+    while len(received) < len(names):
+        status, rows = b("poll", 500)
+        assert status == 1 and rows
+        received.extend(row[0] for row in rows)
+    assert sorted(received) == sorted(names) and b("poll", 0) == [0, []]
+    # The first member is beyond the kernel wait-vector limit in this order.
+    b.begin("poll", 1500)
+    assert not b.ready()
+    assert a("set", names[0], 31, 1, 0) == 0
+    assert b.finish() == [1, [[names[0], 1, "1f", "1f"]]]
+    assert a("wait", names[0], 500) == 0
+    assert b("unsubscribe", sub) == 0
+    assert b("subscribe", "*") > 0
+    assert a("publish", "sensor/1/state", 1, 1) == 0
+    assert b("poll", 500) == [1, [["sensor/1/state", 1, "01", "01"]]]
+    print("PASS wildcard 193 topics, paged discovery, batch rotation and multiple stars")
+
+
+def wildcard_quota(lab):
+    lab.start(1, client_bytes=65536, arena_bytes=524288)
+    a, b, d = (lab.app(1) for _ in range(3))
+    assert a("init", "quota/1", 32768) == d("init", "quota/2", 65536) == 0
+    assert b("subscribe", "quota/*") == -7
+    # Rollback leaves room for a different match and no orphan SET recipient.
+    assert a("set", "quota/1", 1, 1, 0) == a("wait", "quota/1", 0) == 0
+    assert b("subscribe", "quota/1*") > 0
+    assert a("init", "quota/11", 32768) == 0
+    e = lab.app(1)
+    assert e("init", "quota/12", 32768) == 0
+    assert b("poll", 0) == [-7, []]
+    assert e("set", "quota/12", 4, 1, 0) == e("wait", "quota/12", 0) == 0
+    assert a("set", "quota/11", 3, 1, 0) == 0
+    assert b("poll", 1000) == [1, [["quota/11", 1, "03", "03"]]]
+    assert a("wait", "quota/11", 500) == 0
+    print("PASS wildcard quota rollback and existing delivery after expansion limit")
+
+
+def wildcard_rejoin(lab):
+    # Register all routes while the owner is absent, then keep the same
+    # context across an owner reboot. No explicit topic initialization on B.
+    routes = [(1, f"node-info/{i}") for i in range(1, 5)]
+    lab.start(2, routes=routes)
+    b = lab.app(2)
+    assert b("subscribe", "node-info/*") > 0
+    for value in (8, 9):
+        lab.start(1, routes=routes)
+        a = lab.app(1)
+        assert a("init", "node-info/4") == 0
+        assert a("set", "node-info/4", value, 1, 0) == 0
+        assert b("poll", 1500) == [1, [["node-info/4", 1, f"{value:02x}", f"{value:02x}"]]]
+        assert a("wait", "node-info/4", 500) == 0
+        assert a("publish", "node-info/4", value, 1) == 0
+        assert b("poll", 1500) == [1, [["node-info/4", 1, f"{value:02x}", f"{value:02x}"]]]
+        lab.stop(1, crash=True)
+    print("PASS wildcard subscriber first and owner daemon restart")
+
+
+def wildcard_mesh(lab):
+    routes = [(i, f"node-info/{i}") for i in (1, 2, 3)]
+    for i in (1, 2, 3):
+        lab.start(i, routes=routes)
+    apps = [lab.app(i) for i in (1, 2, 3)]
+    for app, (_, name) in zip(apps, routes):
+        assert app("init", name) == 0
+    reader = lab.app(3)
+    assert reader("subscribe", "node-info/*") > 0
+    for app, (owner, name) in zip(apps, routes):
+        assert app("set", name, owner, 1, 0) == 0
+    got = []
+    while len(got) < 3:
+        status, rows = reader("poll", 1000)
+        assert status == 1
+        got += [(row[0], int(row[2], 16)) for row in rows]
+    assert sorted(got) == [(name, owner) for owner, name in routes]
+    for app, (_, name) in zip(apps, routes):
+        assert app("wait", name, 1000) == 0
+    print("PASS wildcard three nodes, one subscription across two remote owners and a local owner")
+
+
 def lifecycle(lab):
     # No polls of daemon logs, membership or sleeps between registration and SET.
     remote = lab.count == 2
@@ -652,7 +855,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v18-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v19-{lab.tag}1")
         with arena.open("rb") as f:
             f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096
@@ -925,10 +1128,14 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
+        cases = [(wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
+            cases.extend([(wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+                          (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
+                          (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--wildcard" in sys.argv:
+            cases = [(case, count) for case, count in cases if case.__name__.startswith("wildcard")]
         if "--lifecycle" in sys.argv:
             cases = [(case, count) for case, count in cases if case == lifecycle]
         if "--set" in sys.argv:

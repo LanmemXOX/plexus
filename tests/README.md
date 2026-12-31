@@ -4,6 +4,8 @@
 
 `python3 tests/cluster.py --set` 可单独复验 [SET](../doc/set.md)。测试覆盖暂停 daemon 后非阻塞提交、同名订阅、回调暂停、写入竞争、等待超时、队满重试、订阅退出、三节点转发、丢包重试和去重。`--memif --set` 运行双节点接管与重启用例。
 
+`python3 tests/cluster.py --wildcard` 验证空匹配登记、动态加入、跨斜杠与多星号、精确与通配重叠、独立 SET 确认、大对象、批量与配额、重启和三节点多源。`PLX_BUILD=build-dpdk python3 tests/cluster.py --memif --wildcard` 复验双节点路径。
+
 `python3 tests/cluster.py --lifecycle` 单独验证本机与 UDP 的发布方先启动、订阅方先启动和双方分别重启。`PLX_BUILD=build-dpdk python3 tests/cluster.py --memif --lifecycle` 复验虚拟网口的应用进程时序。首次写入前不轮询日志、不额外等待。UDP 还会重启源或目标 daemon，并在完整测试中注入旧消息和丢失的登记回执。
 
 ```sh
@@ -50,7 +52,7 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 任一订阅进程非零退出、daemon 中途退出或 `FANOUT_N` 非法都会让脚本以非零状态结束。
 产物位于 `tests/build/`，由 `make -C tests clean` 清理，不属于提交内容。
 
-协议 v18 每个 topic 固定 4 槽 SeqLock 池，头部 256 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
+协议 v19 每个 topic 固定 4 槽 SeqLock 池，头部 256 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
 
 带 sanitizer 运行时（构建与运行使用同一组环境变量，避免脚本内 clean 后重编成默认配置）：
 

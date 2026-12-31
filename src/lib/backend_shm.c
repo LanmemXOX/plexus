@@ -313,7 +313,7 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
     request.magic = PLX_SHM_PROTOCOL_MAGIC;
     request.version = PLX_SHM_PROTOCOL_VERSION;
     request.request_size = sizeof(request);
-    request.operation = PLXD_OP_INIT_TOPIC;
+    request.operation = max_size ? PLXD_OP_INIT_TOPIC : PLXD_OP_WATCH;
     request.max_size = max_size;
     memcpy(request.topic, topic, strlen(topic) + 1u);
     result = plx_shm_control_connect(state);
@@ -370,7 +370,7 @@ out:
 
 /* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
 static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
-                             size_t max_size)
+                             size_t max_size, plx_subscription_t *watch)
 {
     plxd_init_response_t response;
     plx_shm_topic_t *entry = NULL;
@@ -389,6 +389,28 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     memset(&info, 0, sizeof(info));
     result = plx_shm_request_topic(state, topic, max_size, &response, fds);
     if (result != PLX_OK) {
+        goto out;
+    }
+    if (watch) {
+        if (response.watch_slot >= PLX_MAX_SUBSCRIPTIONS || response.region_size) {
+            result = PLX_ERR_PROTO;
+            goto out;
+        }
+        watch->set_slot = (uint32_t)response.watch_slot;
+    }
+    if (state->meta == NULL) {
+        if (fstat(fds[1], &info) < 0 || info.st_size != (off_t)PLXD_META_BYTES) {
+            result = PLX_ERR_PROTO;
+            goto out;
+        }
+        state->meta = mmap(NULL, PLXD_META_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fds[1], 0);
+        if (state->meta == MAP_FAILED) {
+            state->meta = NULL;
+            result = PLX_ERR_IO;
+            goto out;
+        }
+    }
+    if (watch) {
         goto out;
     }
     result = plx_shm_page_size(&page_size);
@@ -416,18 +438,6 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     }
 #endif
     mapping_size = (size_t)response.region_size;
-    if (state->meta == NULL) {
-        if (fstat(fds[1], &info) < 0 || info.st_size != (off_t)PLXD_META_BYTES) {
-            result = PLX_ERR_PROTO;
-            goto out;
-        }
-        state->meta = mmap(NULL, PLXD_META_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fds[1], 0);
-        if (state->meta == MAP_FAILED) {
-            state->meta = NULL;
-            result = PLX_ERR_IO;
-            goto out;
-        }
-    }
     rv = fstat(fds[0], &info);
     if (rv < 0 || info.st_size < 0 ||
         response.offset > UINT64_MAX - response.region_size ||
@@ -871,50 +881,127 @@ out:
     return result;
 }
 
-/*
- * 功能：轮转扫描上下文内全部订阅，把最新值同步交给回调。
- * 备注：每轮从 poll_start 继续，避免前序订阅持续有数据时后排订阅饥饿。
- */
+/* The daemon has already pinned the topic and registered the SET slot.
+ * Use its original cursor so a first PUB before poll is still visible. */
+static int plx_add_match(plx_shm_state_t *state, plx_subscription_t *watch,
+                         const plxd_match_t *match)
+{
+    plx_shm_topic_t *entry;
+    plx_subscription_t *sub;
+    const char *topic;
+    int result;
+
+    if (match->index >= PLXD_META_COUNT || !match->size) {
+        return PLX_ERR_PROTO;
+    }
+    topic = state->meta[match->index].topic;
+    entry = plx_shm_find_topic(state, topic);
+    if (!entry) {
+        result = plx_shm_map_topic(state, topic, match->size, NULL);
+        if (result != PLX_OK) {
+            return result;
+        }
+        entry = state->last_topic;
+    }
+    if (!plx_shm_topic_ready(entry) || entry->meta != &state->meta[match->index]) {
+        return PLX_ERR_PROTO;
+    }
+    sub = calloc(1u, sizeof(*sub));
+    if (!sub) {
+        return PLX_ERR_NOMEM;
+    }
+    sub->id = watch->id;
+    sub->callback = watch->callback;
+    sub->user_data = watch->user_data;
+    sub->set_slot = watch->set_slot;
+    sub->topic_entry = entry;
+    sub->cursor = match->cursor;
+    sub->filter_revision = match->revision;
+    memcpy(sub->topic, entry->topic, sizeof(sub->topic));
+    sub->next = watch->next;
+    watch->next = sub;
+    watch->matches++;
+    return PLX_OK;
+}
+
+/* Membership is append-only until unsubscribe. A reply is a page of
+ * concrete topic descriptors, never a copy of the publisher payload. */
+static int plx_refresh_watch(plx_shm_state_t *state, plx_subscription_t *watch)
+{
+    plxd_set_request_t request = {.op = PLXD_SUB_LIST, .slot = watch->set_slot,
+                                  .index = PLXD_WATCH_INDEX(state->connection_id)};
+    plxd_set_reply_t reply;
+    plxd_match_t match;
+    size_t off;
+    int result;
+
+    do {
+        request.id = watch->matches;
+        result = plx_set_control(state, &request, &reply);
+        if (result != PLX_OK) {
+            return result;
+        }
+        if (reply.len % sizeof(match)) {
+            return PLX_ERR_PROTO;
+        }
+        for (off = 0u; off < reply.len; off += sizeof(match)) {
+            memcpy(&match, reply.data + off, sizeof(match));
+            result = plx_add_match(state, watch, &match);
+            if (result != PLX_OK) {
+                return result;
+            }
+        }
+    } while (reply.len == PLXD_MATCH_BATCH * sizeof(match));
+    watch->watch_revision = reply.revision;
+    return PLX_OK;
+}
+
+/* One logical watch may exceed the number of explicit subscription IDs.
+ * Rotate over concrete bindings, including batches larger than 32. */
 static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
 {
-    plx_subscription_t *order[PLX_MAX_SUBSCRIPTIONS];
-    plx_subscription_t *subscription = NULL;
-    size_t count = 0u;
-    size_t index = 0u;
-    size_t start = 0u;
+    plx_subscription_t *sub;
+    size_t count = 0u, start, i;
     bool received = false;
-    int result = PLX_OK;
+    int result;
 
     *contended = false;
-    if (*handled >= PLX_POLL_BATCH) {
-        goto out;
-    }
-    for (subscription = plx->subscriptions;
-         subscription != NULL && count < PLX_MAX_SUBSCRIPTIONS;
-         subscription = subscription->next) {
-        order[count] = subscription;
+    for (sub = plx->subscriptions; sub; sub = sub->next) {
+        if (sub->watch) {
+            plx_meta_t *bell = &plx->shm.meta[PLXD_WATCH_INDEX(plx->shm.connection_id)];
+            if (sub->watch_revision != atomic_load(&bell->watch_revision)) {
+                result = plx_refresh_watch(&plx->shm, sub);
+                if (result != PLX_OK) {
+                    return result;
+                }
+                /* A rescan during waiter enrollment must rebuild its wait set. */
+                *contended = true;
+            }
+        }
         count++;
     }
-    if (count == 0u) {
-        goto out;
+    if (!count) {
+        return PLX_OK;
     }
     start = plx->poll_start % count;
-    for (index = 0u; index < count && *handled < PLX_POLL_BATCH; index++) {
-        subscription = order[(start + index) % count];
-        result = plx_shm_receive(&plx->shm, subscription, &received, contended);
-        if (result != PLX_OK) {
-            goto out;
-        }
-        if (received) {
-            (*handled)++;
-        }
+    sub = plx->subscriptions;
+    for (i = 0u; i < start; i++) {
+        sub = sub->next;
     }
-    if (index > 0u) {
-        plx->poll_start = (start + index) % count;
+    for (i = 0u; i < count && *handled < PLX_POLL_BATCH; i++) {
+        if (!sub->watch) {
+            result = plx_shm_receive(&plx->shm, sub, &received, contended);
+            if (result != PLX_OK) {
+                return result;
+            }
+            if (received) {
+                (*handled)++;
+            }
+        }
+        sub = sub->next ? sub->next : plx->subscriptions;
     }
-
-out:
-    return result;
+    plx->poll_start = (start + i) % count;
+    return PLX_OK;
 }
 
 /* 计算有限等待的单调时钟截止点。 */
@@ -1018,9 +1105,9 @@ void plx_backend_destroy(plx_ctx_t *plx)
 /* Only initialization can wait for discovery. A missing owner must never
  * prevent a local subscription. Heartbeats keep advertising it afterwards.
  * Read the owner boot and PUB watermark from a single acknowledged view. */
-static void plx_wait_filter(plx_meta_t *meta, plx_subscription_t *subscription)
+static void plx_wait_filter(plx_meta_t *meta, plx_subscription_t *subscription, uint64_t start)
 {
-    uint64_t until = plx_now_ns() + (uint64_t)meta->discovery_ms * 1000000u;
+    uint64_t until = start + (uint64_t)meta->discovery_ms * 1000000u;
     struct timespec deadline = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
     uint32_t ack;
     long rv;
@@ -1066,11 +1153,11 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
         }
         goto out;
     }
-    result = plx_shm_map_topic(state, topic, max_size);
+    result = plx_shm_map_topic(state, topic, max_size, NULL);
     if (result == PLX_OK && !state->importer) {
         entry = plx_shm_find_topic(state, topic);
         if (!entry->ring->mirror && entry->meta->discovery_ms) {
-            plx_wait_filter(entry->meta, NULL);
+            plx_wait_filter(entry->meta, NULL, plx_now_ns());
         }
     }
 
@@ -1209,6 +1296,32 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     bool state_ok = false;
     int result = PLX_OK;
 
+    if (subscription->watch) {
+        plx_subscription_t *sub;
+        uint64_t start = plx_now_ns();
+
+        if (state->invalid) {
+            return PLX_ERR_PROTO;
+        }
+        subscription->set_slot = UINT32_MAX;
+        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription);
+        if (result == PLX_OK) {
+            result = plx_refresh_watch(state, subscription);
+        }
+        if (result != PLX_OK) {
+            if (subscription->set_slot != UINT32_MAX) {
+                (void)plx_backend_unsubscribe(plx, subscription);
+            }
+            return result;
+        }
+        /* Share one discovery deadline across all mirror registrations. */
+        for (sub = subscription->next; sub; sub = sub->next) {
+            if (sub->filter_revision) {
+                plx_wait_filter(sub->topic_entry->meta, sub, start);
+            }
+        }
+        return PLX_OK;
+    }
     topic_entry = plx_shm_find_topic(state, subscription->topic);
     ready = plx_shm_topic_ready(topic_entry);
     if (!ready) {
@@ -1239,7 +1352,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
                     subscription->set_slot = (uint32_t)reply.id;
                     if (reply.revision) {
                         subscription->filter_revision = reply.revision;
-                        plx_wait_filter(topic_entry->meta, subscription);
+                        plx_wait_filter(topic_entry->meta, subscription, plx_now_ns());
                     }
                 }
                 goto out;
@@ -1260,7 +1373,8 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     plxd_set_reply_t reply;
 
     request.op = PLXD_SUB_REMOVE;
-    request.index = (uint32_t)(subscription->topic_entry->meta - plx->shm.meta);
+    request.index = subscription->watch ? PLXD_WATCH_INDEX(plx->shm.connection_id) :
+                    (uint32_t)(subscription->topic_entry->meta - plx->shm.meta);
     request.slot = subscription->set_slot;
     return plx_set_control(&plx->shm, &request, &reply);
 }
@@ -1334,8 +1448,7 @@ out:
 enum plx_poll_result {
     PLX_POLL_TIMEOUT = 0,
     PLX_POLL_DELIVERED = 1,
-    PLX_POLL_RETRY = 2,
-    PLX_POLL_WAIT_EXPIRED = 3
+    PLX_POLL_RETRY = 2
 };
 
 /* 等待按 topic 去重；同一上下文在一个 topic 上只有一个等待位。 */
@@ -1349,13 +1462,17 @@ static size_t plx_shm_collect_wait_rings(const plx_ctx_t *plx,
 
     for (subscription = plx->subscriptions; subscription != NULL;
          subscription = subscription->next) {
-        ring = subscription->topic_entry->meta;
+        ring = subscription->watch ? &plx->shm.meta[PLXD_WATCH_INDEX(plx->shm.connection_id)] :
+               subscription->topic_entry->meta;
         for (index = 0u; index < count; index++) {
             if (rings[index] == ring) {
                 break;
             }
         }
         if (index == count) {
+            if (count == FUTEX_WAITV_MAX) {
+                return count + 1u;
+            }
             rings[count++] = ring;
         }
     }
@@ -1364,19 +1481,29 @@ static size_t plx_shm_collect_wait_rings(const plx_ctx_t *plx,
 
 /* 单 topic 和兼容等待用相对时间；waitv 用同一个绝对截止点。 */
 static int plx_shm_wait_on_bells(plx_shm_state_t *state, plx_meta_t **rings,
-                                 const uint32_t *values, size_t count,
+                                 const uint32_t *values, size_t count, bool overflow,
                                  const struct timespec *deadline,
                                  const struct timespec *remaining)
 {
     const struct timespec fallback_slice = { .tv_sec = 0, .tv_nsec = PLX_SHM_FALLBACK_NS };
     const struct timespec *relative = remaining;
-    struct futex_waitv waits[PLX_MAX_SUBSCRIPTIONS];
+    struct futex_waitv waits[FUTEX_WAITV_MAX];
+    struct timespec slice;
     size_t index = 0u;
     long rv = 0;
     int wait_error = 0;
     int result = PLX_POLL_RETRY;
 
     if (count > 1u && state->waitv_supported) {
+        /* Keep direct wakeups for the first vector. Periodically rescan
+         * every binding when the group exceeds the kernel wait limit. */
+        if (overflow && (!remaining || remaining->tv_sec ||
+                         remaining->tv_nsec > fallback_slice.tv_nsec)) {
+            if (plx_shm_deadline(PLX_SHM_FALLBACK_NS / 1000000L, &slice) != PLX_OK) {
+                return PLX_ERR_IO;
+            }
+            deadline = &slice;
+        }
         for (index = 0u; index < count; index++) {
             waits[index].val = values[index];
             waits[index].uaddr = (uint64_t)(uintptr_t)&rings[index]->doorbell;
@@ -1400,9 +1527,9 @@ static int plx_shm_wait_on_bells(plx_shm_state_t *state, plx_meta_t **rings,
                      FUTEX_WAIT, values[0], relative, NULL, 0);
         wait_error = (rv < 0) ? errno : 0;
     }
-    if (wait_error == ETIMEDOUT) {
-        result = PLX_POLL_WAIT_EXPIRED;
-    } else if (wait_error != 0 && wait_error != EAGAIN && wait_error != EINTR) {
+    /* Even on timeout do a final scan for members outside the vector.
+     * wait_once checks the original deadline before sleeping again. */
+    if (wait_error != 0 && wait_error != EAGAIN && wait_error != EINTR && wait_error != ETIMEDOUT) {
         result = PLX_ERR_IO;
     }
 
@@ -1414,16 +1541,20 @@ out:
 static int plx_shm_wait_once(plx_ctx_t *plx, plx_shm_state_t *state,
                              const struct timespec *deadline)
 {
-    plx_meta_t *rings[PLX_MAX_SUBSCRIPTIONS];
-    uint32_t values[PLX_MAX_SUBSCRIPTIONS];
+    plx_meta_t *rings[FUTEX_WAITV_MAX];
+    uint32_t values[FUTEX_WAITV_MAX];
     struct timespec remaining;
     size_t count = plx_shm_collect_wait_rings(plx, rings);
+    bool overflow = count > FUTEX_WAITV_MAX;
     size_t index = 0u;
     uint32_t handled = 0u;
     bool contended = false;
     bool expired = false;
     int result = PLX_POLL_TIMEOUT;
 
+    if (overflow) {
+        count = FUTEX_WAITV_MAX;
+    }
     if (count == 0u) {
         goto out;
     }
@@ -1454,22 +1585,12 @@ static int plx_shm_wait_once(plx_ctx_t *plx, plx_shm_state_t *state,
         goto leave_wait;
     }
     PLX_TEST_HOOK(PLX_TEST_STAGE_PRE_WAIT, 0u);
-    result = plx_shm_wait_on_bells(state, rings, values, count, deadline,
+    result = plx_shm_wait_on_bells(state, rings, values, count, overflow, deadline,
                                   deadline != NULL ? &remaining : NULL);
 
 leave_wait:
     for (index = 0u; index < count; index++) {
         plx_shm_waiter_leave(state, rings[index]);
-    }
-    if (result == PLX_POLL_WAIT_EXPIRED) {
-        result = PLX_POLL_RETRY;
-        if (deadline != NULL) {
-            expired = false;
-            result = plx_shm_remaining(deadline, &remaining, &expired);
-            if (result == PLX_OK) {
-                result = expired ? PLX_POLL_TIMEOUT : PLX_POLL_RETRY;
-            }
-        }
     }
 out:
     return result;
