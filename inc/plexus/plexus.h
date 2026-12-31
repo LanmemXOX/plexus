@@ -55,8 +55,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 8u
-#define PLX_VERSION_PATCH 1u
-#define PLX_VERSION_STRING "0.8.1"
+#define PLX_VERSION_PATCH 2u
+#define PLX_VERSION_STRING "0.8.2"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u

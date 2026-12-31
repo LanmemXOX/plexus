@@ -492,6 +492,25 @@ def faults(lab):
         assert b("poll", 500) == sibling("poll", 500) == [1, [["x", 1, "33", "33"]]]
         assert a("wait", "x", 1000) == 0
         print("PASS delayed SET across subscriber restart with a live sibling")
+        # HELLO and WELCOME survive, but the authority lease expires.
+        # Release an old, never accepted datagram after re-admission.
+        blocked.add(18)
+        before = len(seen)
+        assert a("set", "x", 54, 1, 0) == 0
+        wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
+        delayed = next(p for _, p in seen.copy()[before:] if p[5] == 18)
+        blocked.update((3, 4))
+        assert a("wait", "x", 1800) == -14
+        wait(lambda: "members=0 " in lab.log(2).split("members=3 ")[-1])
+        before = len(seen)
+        blocked.difference_update((3, 4, 18))
+        wait(lambda: any(p[5] == 6 and p[10] == 1 and p[60] & 1
+                         for _, p in seen.copy()[before:]))
+        deliver(2, delayed)
+        assert b("poll", 100) == sibling("poll", 0) == [0, []]
+        assert a("set", "x", 55, 1, 0) == a("wait", "x", 1000) == 0
+        assert b("poll", 500) == sibling("poll", 500) == [1, [["x", 1, "37", "37"]]]
+        print("PASS grant expiry with live heartbeat, late SET rejected after re-admission")
         # Before receipt, a disappearing target must fail the current SET.
         blocked.add(18)
         before = len(seen)
@@ -566,6 +585,29 @@ def routing(lab):
     assert c("subscribe", "private") > 0 and c("poll", 60) == [0, []]
     assert c("snapshot", "private")[0] == -5
     print("PASS routing", "memif" if PMD else "UDP", "auto discovery, reverse slot order, SET/PUB, exact, static, owner conflict, local isolation")
+
+
+def routing_restart(lab):
+    args = dict(routes=[], exports=[(1, "sensor/*")])
+    lab.start(2, **args)
+    b = lab.app(2)
+    assert b("subscribe", "sensor/*") > 0
+    for generation, order in enumerate((("x", "y"), ("y", "x"))):
+        lab.start(1, **args)
+        a = lab.app(1)
+        for i, key in enumerate(order):
+            name = "sensor/" + key
+            value = generation * 10 + i + 1
+            assert a("init", name) == 0
+            for op in ("set", "publish"):
+                extra = [0] if op == "set" else []
+                assert a(op, name, value, 1, *extra) == 0
+                assert b("poll", 1000) == [1, [[name, 1, f"{value:02x}", f"{value:02x}"]]]
+                assert a("wait", name, 1000) == 0
+        if not generation:
+            lab.stop(1, crash=True)
+            wait(lambda: "partition peer=1" in lab.log(2))
+    print("PASS routing source reboot with reversed IDs, surviving wildcard and first SET/PUB")
 
 
 def routing_full(lab):
@@ -1244,7 +1286,7 @@ if __name__ == "__main__":
     else:
         cases = [(routing, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+            cases.extend([(routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])

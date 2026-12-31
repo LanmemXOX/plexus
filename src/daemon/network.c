@@ -157,6 +157,17 @@ static bool plxd_allowed(const plxd_net_t *n, unsigned id)
     return n->domain && p->last_seen && (n->members & PLXD_BIT(id)) && n->boots[id] == p->boot;
 }
 
+/* The pair of HELLO challenges is also the route generation. Only a
+ * local loss of admission rotates our challenge. Reflecting a remote
+ * rotation back at its sender would cause an endless handshake loop. */
+static void plxd_renew_session(plxd_net_t *n, unsigned id)
+{
+    plxd_peer_t *p = &n->peers[id];
+
+    memset(p, 0, sizeof(*p));
+    p->challenge = ++n->seq;
+}
+
 /* A follower loses the whole admission view on leader timeout. Peer-to-peer
  * traffic and filter updates can never prolong an authority lease. */
 static void plxd_revoke(plxd_net_t *n, unsigned id)
@@ -167,11 +178,15 @@ static void plxd_revoke(plxd_net_t *n, unsigned id)
         n->members &= ~PLXD_BIT(id);
         n->boots[id] = 0u;
     } else if (id == LEADER(n)) {
+        uint64_t previous = n->members;
         n->members = 0u;
         n->domain = 0u;
         memset(n->boots, 0, sizeof(n->boots));
         EACH_PEER(n, i) {
-            plxd_clear_filter(n, i, true);
+            if (i != id && (previous & PLXD_BIT(i))) {
+                plxd_clear_filter(n, i, true);
+                plxd_renew_session(n, i);
+            }
         }
     }
     plxd_clear_filter(n, id, true);
@@ -189,11 +204,11 @@ static void plxd_expire(plxd_net_t *n)
             fprintf(stderr, "plexusd: partition peer=%u link=down\n", i);
             n->expired++;
             plxd_revoke(n, i);
-            memset(p, 0, sizeof(*p));
-            p->challenge = ++n->seq;
+            plxd_renew_session(n, i);
         } else if (p->granted && n->now - p->granted >= lease) {
             n->expired++;
             plxd_revoke(n, i);
+            plxd_renew_session(n, i);
         } else if (p->filter_time && n->now - p->filter_time >= lease) {
             plxd_clear_filter(n, i, false);
         }
@@ -409,6 +424,9 @@ static bool plxd_accept_view(plxd_net_t *n, uint64_t seq, const uint8_t *body)
     EACH_PEER(n, i) {
         if (boots[i] != n->boots[i]) {
             plxd_clear_filter(n, i, true);
+            if (n->boots[i]) {
+                plxd_renew_session(n, i);
+            }
         }
     }
     n->members = members;
@@ -419,6 +437,9 @@ static bool plxd_accept_view(plxd_net_t *n, uint64_t seq, const uint8_t *body)
     goto out;
 reject:
     n->denied++;
+    if (n->domain) {
+        plxd_renew_session(n, LEADER(n));
+    }
     plxd_revoke(n, LEADER(n));
 out:
     return ok;

@@ -17,7 +17,8 @@
 | v0.7.4 | 888deb9 | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
 | v0.7.5 | 9707ba8 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 | v0.8.0 | 2da4caf | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
-| v0.8.1 | 当前版本 | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.8.1 | ab19c9d | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.8.2 | 当前版本 | 准入失效撤销路由代际，拒绝迟到的 SET，验证源节点重启后反序登记。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 
