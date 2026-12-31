@@ -11,7 +11,7 @@
 #define PLXD_BIT(id) (UINT64_C(1) << ((id) - 1u))
 #define PLXD_EACH(i) for ((i) = 1u; (i) <= PLXD_IDS; (i)++)
 
-enum plxd_mesh_mode { PLXD_MESH_OFF, PLXD_MESH_OBSERVE };
+enum plxd_mesh_mode { PLXD_MESH_OFF, PLXD_MESH_OBSERVE, PLXD_MESH_AUTO };
 
 typedef struct plxd_address_s {
     struct sockaddr_in udp;

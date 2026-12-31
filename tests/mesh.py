@@ -72,6 +72,120 @@ def weighted(lab):
         wire.close()
 
 
-if __name__ == "__main__" and not PMD:
-    run(observe, 6)
-    run(weighted, 3)
+def multihop(lab):
+    # Both possible paths have multiple intermediates. Keep the two branches
+    # edge-disjoint so losing the middle link exercises network-wide flooding.
+    primary = [1, 2, 3, 7]
+    alternate = [1, 4, 5, 6, 7]
+    edges = list(zip(primary, primary[1:])) + list(zip(alternate, alternate[1:]))
+    wire = topology(lab, edges)
+    args = dict(routes=[], exports=[(1, "imu/*"), (7, "return")],
+                timer=(40, 800), extra=["aggregate compact", "mesh auto"])
+
+    def packets(edge, kind, src, dst, start=0):
+        return [p for _, p in wire.frames(*edge, kind, start) if p[10:12] == bytes([src, dst])]
+
+    def converged(path):
+        return (route(lab, 1, 7) == (path[1], len(path) - 1) and
+                route(lab, 7, 1) == (path[-2], len(path) - 1))
+
+    try:
+        for i in range(7, 0, -1):
+            lab.start(i, **args)
+        wait(lambda: all("members=7f " in lab.log(i) for i in lab.nodes))
+        wait(lambda: converged(primary))
+        a, b = lab.app(1), lab.app(7)
+        assert b("subscribe", "imu/*") > 0
+        assert a("init", "imu/1") == 0
+        # The first hop may not forward a packet missing a valid distance
+        # or a packet naming the wrong immediate neighbor.
+        wire.blocked.add((1, 2, 17))
+        assert a("publish", "imu/1", 1, 1092) == 0
+        wait(lambda: packets((1, 2), 17, 1, 7))
+        sample = packets((1, 2), 17, 1, 7)[0]
+        assert len(sample) == 1172
+        for prev, hops in ((1, 0), (1, 1), (1, 2), (1, 64), (3, 3)):
+            bad = bytearray(sample)
+            bad[6:8] = bytes([prev, hops])
+            wire.inject(1, 2, bad)
+        assert b("poll", 80) == [0, []] and not packets((2, 3), 17, 1, 7)
+        wire.blocked.remove((1, 2, 17))
+        assert b("poll", 1400)[1] == [["imu/1", 1092, "01" * 32, "01"]]
+        for j, edge in enumerate(zip(primary, primary[1:])):
+            assert packets(edge, 17, 1, 7)[-1][6:8] == bytes([edge[0], 3 - j])
+        # Suppress the final target's ACK. The original delivery ID must
+        # survive a change of transit path and execute exactly once.
+        wire.blocked.add((7, 3, 19))
+        assert a("set", "imu/1", 2, 8, 0) == 0
+        wait(lambda: packets((7, 3), 19, 7, 1))
+        first = packets((7, 3), 19, 7, 1)[0]
+        assert a("wait", "imu/1", 0) == -11
+        cut = len(wire.seen)
+        start = time.monotonic()
+        wire.blocked.update(((2, 3), (3, 2)))
+        assert a("wait", "imu/1", 1800) == 0
+        elapsed = (time.monotonic() - start) * 1000
+        assert converged(alternate)
+        for j, edge in enumerate(zip(alternate, alternate[1:])):
+            frame = packets(edge, 18, 1, 7, cut)[-1]
+            assert frame[6:8] == bytes([edge[0], 4 - j]) and frame[36:44] == first[36:44]
+        assert packets((4, 1), 19, 7, 1, cut)[-1][36:44] == first[36:44]
+        assert not packets((1, 4), 7, 1, 7, cut)
+        assert b("poll", 500)[1] == [["imu/1", 8, "02" * 8, "02"]]
+        assert b("poll", 60) == [0, []]
+        assert a("subscribe", "return") > 0 and b("init", "return") == 0
+        assert b("set", "return", 3, 1092, 0) == b("wait", "return", 1200) == 0
+        assert a("poll", 500)[1][0][1:3] == [1092, "03" * 32]
+        assert a("init", "imu/2") == a("publish", "imu/2", 4, 32) == 0
+        assert b("poll", 900)[1][0][:3] == ["imu/2", 32, "04" * 32]
+        wire.blocked.difference_update(((2, 3), (3, 2), (7, 3, 19)))
+        wait(lambda: converged(primary))
+        assert a("publish", "imu/1", 5, 8) == 0
+        assert b("poll", 900)[1][0][2] == "05" * 8
+        print(f"PASS seven nodes, 3->4->3 hops, strict hop decrease, full MTU, wildcard, "
+              f"bidirectional SET, pending ACK in {elapsed:.1f} ms, no duplicate")
+    finally:
+        wire.close()
+
+
+def chain(lab):
+    # Only peers with actual addresses are probed. Nobody knows the other
+    # sites' neighbor lists. The authority is at the far end of the chain.
+    n = lab.count
+    for i in range(1, n + 1):
+        lab.start(i, candidates={i - 1, i + 1}, timer=(80, 960), extra=["mesh auto"])
+    wait(lambda: route(lab, 1, n) == (2, n - 1) and route(lab, n, 1) == (n - 1, n - 1), 8)
+    wait(lambda: all(f"members={(1 << n) - 1:x} " in lab.log(i) for i in lab.nodes), 10)
+    tx, rx = lab.app(1), lab.app(n)
+    assert tx("init", "x") == 0 and rx("subscribe", "x") > 0
+    assert tx("publish", "x", 6, 8) == 0
+    assert rx("poll", 1500)[1] == [["x", 8, "06" * 8, "06"]]
+    assert tx("set", "x", 7, 8, 0) == tx("wait", "x", 1500) == 0
+    assert rx("poll", 700)[1] == [["x", 8, "07" * 8, "07"]]
+    print(f"PASS sparse neighbor addresses, {n} nodes, {n - 1} hops, authority, PUB, SET")
+    if not PMD:
+        # A failed relay disconnects both halves. Check actual membership
+        # expiry before verifying absence of command replay on rejoin.
+        mid = n // 2
+        mark = len(lab.log(1))
+        lab.stop(mid, crash=True)
+        wait(lambda: f"members={(1 << (mid-1)) - 1:x} " in lab.log(1)[mark:])
+        wait(lambda: route(lab, 1, n) == (0, 0))
+        assert tx("set", "x", 8, 8, 0) == tx("wait", "x", 0) == 0
+        mark = len(lab.log(1))
+        lab.start(mid, candidates={mid - 1, mid + 1}, timer=(80, 960), extra=["mesh auto"])
+        wait(lambda: f"peer={n} up=1 allowed=1 filter=1 " in lab.log(1)[mark:], 10)
+        assert tx("set", "x", 9, 8, 0) == tx("wait", "x", 1500) == 0
+        assert rx("poll", 900)[1] == [["x", 8, "09" * 8, "09"]]
+        assert rx("poll", 80) == [0, []]
+        print("PASS relay crash, partition, automatic rejoin without offline SET replay")
+
+
+if __name__ == "__main__":
+    if PMD:
+        run(chain, 2)
+    else:
+        run(observe, 6)
+        run(weighted, 3)
+        run(multihop, 7)
+        run(chain, 10)

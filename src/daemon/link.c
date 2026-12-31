@@ -118,8 +118,12 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->sync_us = plxd_number(v[1], 1000000u);
         cfg->refresh_us = 1000u * plxd_number(v[2], 60000u);
         ok = cfg->sync_us >= 10u && cfg->refresh_us >= cfg->sync_us;
-    } else if (!strcmp(v[0], "mesh") && n == 2u && !cfg->mesh && !strcmp(v[1], "observe")) {
-        cfg->mesh = PLXD_MESH_OBSERVE;
+    } else if (!strcmp(v[0], "mesh") && n == 2u && !cfg->mesh &&
+               (!strcmp(v[1], "observe") || !strcmp(v[1], "auto"))) {
+        cfg->mesh = !strcmp(v[1], "auto") ? PLXD_MESH_AUTO : PLXD_MESH_OBSERVE;
+        ok = true;
+    } else if (!strcmp(v[0], "member") && n == 2u && id && !(cfg->nodes & PLXD_BIT(id))) {
+        cfg->nodes |= PLXD_BIT(id);
         ok = true;
     } else if (!strcmp(v[0], "backup") && n == 4u && id) {
         a = plxd_number(v[2], PLXD_IDS);
@@ -189,7 +193,8 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         }
     }
     if (ferror(f) || !cfg->local || !cfg->leader || !(cfg->nodes & PLXD_BIT(cfg->leader)) ||
-        cfg->nodes == PLXD_BIT(cfg->local) || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
+        !cfg->candidates || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
+        (cfg->mesh != PLXD_MESH_AUTO && cfg->nodes != (cfg->candidates | PLXD_BIT(cfg->local))) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
@@ -205,7 +210,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         cfg->catalog ^= UINT64_C(0x9cbbb79ef75f4052) + cfg->mesh;
     }
     PLXD_EACH(i) {
-        if (cfg->kbps[i] && (cfg->local == i || !(cfg->nodes & PLXD_BIT(i)))) {
+        if (cfg->kbps[i] && !(cfg->candidates & PLXD_BIT(i))) {
             goto out;
         }
         /* Backup paths are symmetric and cluster-wide. Local egress rates
@@ -221,7 +226,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
                                ((uint64_t)i << 16u) + (j << 8u) + via;
             }
         }
-        if (cfg->dpdk[0] && (cfg->nodes & PLXD_BIT(i)) && i != cfg->local && !cfg->addr[i].has_mac) {
+        if (cfg->dpdk[0] && (cfg->candidates & PLXD_BIT(i)) && !cfg->addr[i].has_mac) {
             goto out;
         }
         if (cfg->routes[i].owner) {

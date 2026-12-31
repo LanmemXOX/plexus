@@ -414,6 +414,9 @@ static void plxd_heartbeat(plxd_net_t *n)
 
     EACH_PEER(n, i) {
         p = &n->peers[i];
+        if (!n->flow.hop[i]) {
+            continue;
+        }
         p->hello = ++n->seq;
         buf[HEADER] = WIRE_VERSION;
         buf[HEADER + 1u] = WIRE_VERSION;
@@ -909,8 +912,15 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     size_t len;
     enum plxd_ingress action;
     bool ok = false;
-    bool admitted = size >= HEADER && buf[6] == SELF(n) && buf[11] && buf[11] <= PLXD_IDS &&
-                    plxd_allowed(n, id) && plxd_allowed(n, buf[11]);
+    bool admitted = false;
+
+    if (size >= HEADER && buf[11] != SELF(n) && buf[11] && buf[11] <= PLXD_IDS &&
+        buf[10] && buf[10] <= PLXD_IDS) {
+        /* Bootstrap messages can cross an unadmitted path. Applications
+         * require the relay's live grant for both end-to-end identities. */
+        admitted = plxd_allowed(n, buf[10]) && plxd_allowed(n, buf[11]) &&
+                   n->boots[buf[10]] == get(buf + 44u, 8u);
+    }
 
     action = plxd_flow_input(&n->flow, &id, buf, size, n->now, admitted);
     if (action != PLXD_LOCAL) {
@@ -1020,7 +1030,7 @@ static void plxd_sync(plxd_net_t *n, uint64_t hops)
         i = 1u + (unsigned)__builtin_ctzll(above ? above : peers);
         peers &= ~PLXD_BIT(i);
         p = &n->peers[i];
-        if (!(hops & PLXD_BIT(n->flow.hop[i])) || !plxd_allowed(n, i) || !p->send_mask ||
+        if (!n->flow.hop[i] || !(hops & PLXD_BIT(n->flow.hop[i])) || !plxd_allowed(n, i) || !p->send_mask ||
             n->now < plxd_flow_due(&n->flow, i, true)) {
             continue;
         }

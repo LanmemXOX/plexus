@@ -40,7 +40,7 @@ void plxd_flow_init(plxd_flow_t *f, plxd_link_t *link, uint64_t boot, bool quiet
     f->boot = boot;
     f->quiet = quiet;
     PLXD_EACH(i) {
-        f->hop[i] = (uint8_t)i;
+        f->hop[i] = link->cfg->mesh == PLXD_MESH_AUTO ? 0u : (uint8_t)i;
         f->paths[i][DIRECT].kbps = link->cfg->kbps[i];
     }
 }
@@ -122,6 +122,31 @@ static void plxd_feedback(plxd_path_t *path, uint64_t now, const uint8_t *buf, u
     }
 }
 
+/* Publish a whole next-hop table between network batches. Direct probes
+ * keep their counters even when another route currently wins. */
+static void plxd_install(plxd_flow_t *f, uint64_t now)
+{
+    unsigned id;
+
+    PLXD_EACH(id) {
+        const plxd_route_path_t *r = &f->mesh.routes[id];
+        plxd_path_t *path = &f->paths[id][BACKUP];
+        if (id == f->link->cfg->local) {
+            continue;
+        }
+        if (r->next != f->hop[id]) {
+            if (f->hop[id] && r->next) {
+                f->switches++;
+            }
+            f->hop[id] = r->next;
+            f->pub_due[id] = now;
+            path->ready = now;
+        }
+        path->kbps = r->kbps;
+        path->penalty = r->penalty;
+    }
+}
+
 /* A single missed round can switch to a working standby before a short
  * admission lease expires. Require consecutive healthy echoes to fail back. */
 void plxd_flow_tick(plxd_flow_t *f, uint64_t now)
@@ -164,6 +189,9 @@ void plxd_flow_tick(plxd_flow_t *f, uint64_t now)
     }
     if (cfg->mesh) {
         plxd_mesh_tick(&f->mesh, f->link, f->boot, now, f->quiet);
+        if (cfg->mesh == PLXD_MESH_AUTO) {
+            plxd_install(f, now);
+        }
     }
 }
 
@@ -187,13 +215,24 @@ bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint
     plxd_path_t *path = &f->paths[id][hop != id];
     uint64_t spacing;
 
-    buf[6] = hop == id ? 0u : (uint8_t)hop;
-    buf[7] = hop == id ? 0u : TO_RELAY;
+    if (!hop) {
+        return false;
+    }
+    if (cfg->mesh == PLXD_MESH_AUTO) {
+        buf[6] = (uint8_t)cfg->local;
+        buf[7] = f->mesh.routes[id].hops;
+    } else {
+        buf[6] = hop == id ? 0u : (uint8_t)hop;
+        buf[7] = hop == id ? 0u : TO_RELAY;
+    }
     if (!plxd_link_send(f->link, hop, buf, size)) {
         return false;
     }
     if (plxd_data(buf[5])) {
         path->sent++;
+        if (cfg->mesh == PLXD_MESH_AUTO && hop != id) {
+            f->paths[hop][DIRECT].sent++;
+        }
         spacing = plxd_spacing(size, plxd_min_rate(cfg->kbps[hop], path->kbps));
         path->ready = now + (spacing << path->penalty);
         f->ready[hop] = now + plxd_spacing(size, cfg->kbps[hop]);
@@ -214,11 +253,11 @@ bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint
     return true;
 }
 
-static enum plxd_ingress plxd_forward(plxd_flow_t *f, uint8_t *buf, size_t size, uint64_t now)
+static enum plxd_ingress plxd_forward(plxd_flow_t *f, unsigned hop, uint8_t *buf, size_t size, uint64_t now)
 {
     const plxd_config_t *cfg = f->link->cfg;
-    unsigned dst = buf[11], rate = cfg->kbps[dst];
-    uint64_t due = f->ready[dst];
+    unsigned rate = cfg->kbps[hop];
+    uint64_t due = f->ready[hop];
 
     if (buf[5] == PROBE) {
         put(buf + HEADER, plxd_min_rate(rate, (unsigned)get(buf + HEADER, 4u)), 4u);
@@ -229,18 +268,54 @@ static enum plxd_ingress plxd_forward(plxd_flow_t *f, uint8_t *buf, size_t size,
         f->congested++;
         return PLXD_HANDLED;
     }
-    buf[7] = FROM_RELAY;
-    if (plxd_link_send(f->link, dst, buf, size)) {
+    if (cfg->mesh != PLXD_MESH_AUTO) {
+        buf[7] = FROM_RELAY;
+    }
+    if (plxd_link_send(f->link, hop, buf, size)) {
         f->forwarded++;
         if (plxd_data(buf[5])) {
-            f->ready[dst] = (due > now ? due : now) + plxd_spacing(size, rate);
+            f->ready[hop] = (due > now ? due : now) + plxd_spacing(size, rate);
+            if (cfg->mesh == PLXD_MESH_AUTO) {
+                f->paths[hop][DIRECT].sent++;
+            }
         }
     }
     return PLXD_HANDLED;
 }
 
-/* Check physical neighbor, original sender, final destination and allowed
- * relay before trusting the logical source. A forwarded frame is terminal. */
+/* During convergence, accept a transit packet only when our route
+ * strictly reduces its remaining hop count. Never reflect a packet. */
+static enum plxd_ingress plxd_transit(plxd_flow_t *f, unsigned *src, uint8_t *buf,
+                                      size_t size, uint64_t now, bool admitted)
+{
+    const unsigned self = f->link->cfg->local;
+    const unsigned from = buf[10], dst = buf[11], type = buf[5];
+    const plxd_route_path_t *r = &f->mesh.routes[dst];
+    bool control = type >= HELLO && type <= GRANT;
+    bool business = (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE);
+
+    if (buf[6] != *src || !buf[7] || buf[7] >= PLXD_IDS || from == self ||
+        !(f->mesh.rows[self].mask & PLXD_BIT(*src)) || (!control && !business) ||
+        ((dst == self) != (buf[7] == 1u))) {
+        return PLXD_INVALID;
+    }
+    if (plxd_data(type)) {
+        f->paths[*src][DIRECT].received++;
+    }
+    if (dst == self) {
+        *src = from;
+        return PLXD_LOCAL;
+    }
+    if ((!control && !admitted) || !r->next || r->next == *src || r->next == from ||
+        !r->hops || r->hops >= buf[7]) {
+        return PLXD_INVALID;
+    }
+    buf[6] = (uint8_t)self;
+    buf[7] = r->hops;
+    return plxd_forward(f, r->next, buf, size, now);
+}
+
+/* Validate the physical neighbor before trusting a logical source. */
 enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, size_t size,
                                   uint64_t now, bool admitted)
 {
@@ -266,6 +341,9 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
     if (type == LINK_STATE) {
         return plxd_mesh_receive(&f->mesh, f->link, *src, buf, size, now) ? PLXD_HANDLED : PLXD_INVALID;
     }
+    if (cfg->mesh == PLXD_MESH_AUTO && !probe) {
+        return plxd_transit(f, src, buf, size, now, admitted);
+    }
     if (!via) {
         if (buf[7] || from != *src || dst != cfg->local) {
             return PLXD_INVALID;
@@ -277,7 +355,7 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
             (!admitted || !((type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE)))) {
             return PLXD_INVALID;
         }
-        return plxd_forward(f, buf, size, now);
+        return plxd_forward(f, dst, buf, size, now);
     } else if (via != *src || buf[7] != FROM_RELAY || dst != cfg->local) {
         return PLXD_INVALID;
     }

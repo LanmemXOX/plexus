@@ -1,4 +1,4 @@
-# Plexus v0.11.0 开发指南
+# Plexus v0.12.0 开发指南
 
 ## 1. 当前目标
 
@@ -41,7 +41,7 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 
 ### `src/daemon/network.c`、`flow.c`、`link.c`、`src/pmd/dpdk.c`
 
-`flow.c` 在心跳时维护每个目标的下一跳和发送预算。转发使用原始会话信息，只有最终目标才能消费业务帧。见[路径与调度](flow.md)。工作线程持有静态配置、会话和发送游标。UDP 与 PMD 共享相同的 wire 编解码。网络线程在初始化时绑定静态配置和 export 规则登记的具体 topic。`plx_snapshot` 与 `plx_poll` 复用 `plx_read_latest` 校验逻辑。
+`mesh.c` 在心跳时按双向链路状态计算路径，见[多跳转发](mesh.md)。`flow.c` 在心跳时维护每个目标的下一跳和发送预算。转发使用原始会话信息，只有最终目标才能消费业务帧。见[路径与调度](flow.md)。工作线程持有静态配置、会话和发送游标。UDP 与 PMD 共享相同的 wire 编解码。网络线程在初始化时绑定静态配置和 export 规则登记的具体 topic。`plx_snapshot` 与 `plx_poll` 复用 `plx_read_latest` 校验逻辑。
 
 ## 3. 必守约束
 

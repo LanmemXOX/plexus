@@ -2,7 +2,7 @@
 
 `make check` 运行 UTF-8 检查、demo、下列本机测试与 `tests/cluster.py` 的网络和内存用例。网络脚本分别启动独立 daemon 和应用进程，同机模拟静态双节点和三节点。保留各版的帧头校验、断链重连和域准入测试，详见[逐版验证](../doc/verification.md#逐版验证)。传入 `--memif` 并指定 `PLX_BUILD=build-dpdk` 可以使用 DPDK 虚拟端口运行双向测试和 `plxsync`。详见[双机指南](../doc/two-node.md)。
 
-`python3 tests/mesh.py` 验证[拓扑发现](../doc/mesh.md)，覆盖六节点路径变化、单向断链、通告重放和节点重启。
+`python3 tests/mesh.py` 验证[拓扑发现](../doc/mesh.md)，覆盖六节点路径变化、单向断链、通告重放、七节点跨路径重试、十节点链路分区和中继重启。`--memif` 复验双端自动模式。另见[隔离网络实验](../doc/mesh-lab.md)。
 
 `python3 tests/flow.py` 用回环 UDP 拦截各条物理边，验证 64 个小样本的紧凑批次、畸形帧整体拒绝、直连断开与恢复、备用路径冷启动、跨路径 SET 回执与去重、全断网后重入、低带宽和仅丢数据时降频。用 `PLX_BUILD=build-dpdk python3 tests/flow.py --memif` 运行双端紧凑格式与限速用例。详见[实验方法](../doc/flow.md)。
 
@@ -21,6 +21,7 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 
 | 用例 | 覆盖 |
 | --- | --- |
+| `regress_mesh` | 内存模拟 64 个节点，生产探测、通告与转发代码完成双向 63 跳、分区与恢复 |
 | `regress_baseline` | 公开类型与错误码、内部布局、256 B 发布和快照、单进程吞吐与 p99、PSS 与 arena 实占 |
 | `regress_writers reserved_pause` | 写者占槽后暂停，其他写者绕开该槽继续发布；恢复后不得覆盖新数据 |
 | `regress_writers out_of_order` | 槽位 SeqLock 变偶后暂停的写者晚完成，仅 `version > active_ver` 时推进 `active_idx`，读者保持较新版本 |

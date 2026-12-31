@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.11.0
+          test -f build/lib/libplexus.so.0.12.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -89,7 +89,7 @@ jobs:
         if: steps.trigger.outputs.enabled == 'true'
         run: timeout 60 python3 tests/flow.py
 
-      - name: Check topology discovery and weighted paths
+      - name: Check topology discovery, multi-hop forwarding and recovery
         if: steps.trigger.outputs.enabled == 'true'
         run: timeout 60 python3 tests/mesh.py
 
@@ -102,4 +102,6 @@ jobs:
           make -j2 debug BUILD_DIR=build/san CPPFLAGS=-DPLX_STRICT_ATOMIC_COPY \
             CFLAGS="-Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
             LDFLAGS="-fsanitize=address,undefined"
-          PLX_DAEMON="$PWD/build/san/bin/plexusd" timeout 90 python3 tests/cluster.py --review
+          export PLX_DAEMON="$PWD/build/san/bin/plexusd"
+          timeout 90 python3 tests/cluster.py --review
+          timeout 60 python3 tests/mesh.py

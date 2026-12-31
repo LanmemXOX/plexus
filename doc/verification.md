@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.11.0 使用本机 v21 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.12.0 使用本机 v21 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -23,7 +23,8 @@
 | v0.9.0 | [5984f38](https://github.com/LanmemXOX/plexus/commit/5984f382924646b007becb26db8942dbc3895aba) | 虚拟双机验证按需登记、丢包恢复和回显，多目标共用快照，迟轮询独立保留起点。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52913800724) |
 | v0.9.1 | [ce5c39a](https://github.com/LanmemXOX/plexus/commit/ce5c39a598921cdf932eeaa8539645d6ae95805b) | 按 topic 确认订阅起点，隔离断连与配额故障，回收自动映射，补充回调元数据。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52954927770) |
 | v0.10.0 | [b03b04d](https://github.com/LanmemXOX/plexus/commit/b03b04db8e97e51ff8004e0fda836a9961bf32bf) | [小样本聚合、三节点备用路径、带宽调度与丢包恢复](flow.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52965521141) |
-| v0.11.0 | 当前版本 | [自动发现双向链路、传播拓扑、计算最小代价路径，供观测使用。](mesh.md) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.11.0 | [47f5935](https://github.com/LanmemXOX/plexus/commit/47f593537ebfddbd0c632149df0fa933781a2ee4) | [自动发现双向链路、传播拓扑、计算最小代价路径，供观测使用。](mesh.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52968233544) |
+| v0.12.0 | 当前版本 | [按拓扑自动多跳转发，跨路径保留端到端确认，支持只配置邻居地址。](mesh.md) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 

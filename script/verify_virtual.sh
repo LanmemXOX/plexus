@@ -18,4 +18,5 @@ if [ "$mode" != udp ]; then
     make -j4 dpdk
     PLX_BUILD=build-dpdk python3 -B -u tests/cluster.py --virtual --memif
     PLX_BUILD=build-dpdk python3 -B -u tests/flow.py --memif
+    PLX_BUILD=build-dpdk python3 -B -u tests/mesh.py --memif
 fi

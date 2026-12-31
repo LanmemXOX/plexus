@@ -57,6 +57,7 @@ run_case() {
     fi
 }
 
+run_case mesh "$BIN/regress_mesh"
 run_case baseline "$BIN/regress_baseline"
 run_case review "$BIN/regress_review"
 run_case shutdown python3 -B "$TESTS_DIR/shutdown.py" "$BIN/plexusd"
