@@ -17,7 +17,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#define WIRE_VERSION 2u
 #define HEADER 52u
+#define FILTER_BYTES 24u
+_Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * 8u <= PLXD_MTU, "filter receipt fits");
 #define ITEM 20u
 #define MAX_SAMPLE (PLXD_MTU - HEADER - 8u - ITEM)
 #define GRANT_BYTES (16u + PLXD_IDS * 8u)
@@ -27,13 +30,14 @@
 #define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, EXT = 17, SET, SET_ACK };
+enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, EXT = 17, SET, SET_ACK };
 
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
     unsigned next_id;
     uint64_t hello, echo, last_seen, last_request, request, reply, granted;
     uint64_t filter_seq, filter_time, filter, data_seq;
+    uint64_t revision, floor[PLXD_IDS + 1u];
     uint64_t sent[PLXD_IDS + 1u], sent_at[PLXD_IDS + 1u];
 } plxd_peer_t;
 
@@ -57,6 +61,7 @@ struct plxd_net_s {
     plxd_sample_t samples[PLXD_IDS + 1u];
     uint64_t boot, seq, now, domain, members, local_filter, visible;
     uint64_t boots[PLXD_IDS + 1u];
+    uint64_t revision, discovered;
     uint64_t tx, rx, invalid, errors, expired, denied, drops, duplicates;
     uint64_t packets, bytes, items, skipped, applied, oversize;
 };
@@ -97,7 +102,7 @@ static bool plxd_send(plxd_net_t *n, unsigned id, uint8_t type, uint64_t dest,
 {
     bool sent;
     memcpy(p, "PLX1", 4u);
-    p[4] = 1u;
+    p[4] = WIRE_VERSION;
     p[5] = type;
     put(p + 6, 0u, 2u);
     put(p + 8, body, 2u);
@@ -123,7 +128,9 @@ static void plxd_clear_filter(plxd_net_t *n, unsigned id, bool offline)
 
     /* Missing periodic FILTER alone must not silently shrink SET fanout. */
     if (offline) {
-        plxd_sets_filter(n->sets, id, 0u, true);
+        n->discovered &= ~PLXD_BIT(id);
+        p->revision = 0u;
+        (void)plxd_sets_filter(n->sets, id, 0u, 0u);
     }
     p->filter = 0u;
     p->filter_time = 0u;
@@ -179,25 +186,35 @@ static void plxd_expire(plxd_net_t *n)
     }
 }
 
+/* Advertise immediately on a subscription change, and periodically for
+ * loss recovery. Do not disturb outstanding HELLO or ADMIT challenges. */
+static void plxd_advertise(plxd_net_t *n)
+{
+    uint8_t buf[PLXD_MTU];
+    unsigned i;
+
+    n->local_filter = plxd_sets_interest(n->sets, &n->revision);
+    put(buf + HEADER, n->boots[LEADER(n)], 8u);
+    put(buf + HEADER + 8u, n->local_filter, 8u);
+    put(buf + HEADER + 16u, n->revision, 8u);
+    EACH_PEER(n, i) {
+        if (plxd_allowed(n, i)) {
+            (void)plxd_send(n, i, FILTER, n->peers[i].remote, ++n->seq, buf, FILTER_BYTES);
+        }
+    }
+}
+
 static void plxd_heartbeat(plxd_net_t *n)
 {
     unsigned i;
     uint8_t buf[PLXD_MTU];
     plxd_peer_t *p;
-    const plxd_route_t *r;
 
-    n->local_filter = 0;
-    PLXD_EACH(i) {
-        r = &n->cfg.routes[i];
-        if (r->owner && r->owner != SELF(n) && plx_backend_interested(n->ctx, r->name)) {
-            n->local_filter |= PLXD_BIT(i);
-        }
-    }
     EACH_PEER(n, i) {
         p = &n->peers[i];
         p->hello = ++n->seq;
-        buf[HEADER] = 1u;
-        buf[HEADER + 1u] = 1u;
+        buf[HEADER] = WIRE_VERSION;
+        buf[HEADER + 1u] = WIRE_VERSION;
         (void)plxd_send(n, i, HELLO, 0, p->hello, buf, 2u);
         if (!p->last_seen) {
             continue;
@@ -206,11 +223,6 @@ static void plxd_heartbeat(plxd_net_t *n)
             p->request = ++n->seq;
             put(buf + HEADER, n->cfg.domains, 8u);
             (void)plxd_send(n, i, ADMIT, p->remote, p->request, buf, 8u);
-        }
-        if (plxd_allowed(n, i)) {
-            put(buf + HEADER, n->boots[LEADER(n)], 8u);
-            put(buf + HEADER + 8u, n->local_filter, 8u);
-            (void)plxd_send(n, i, FILTER, p->remote, ++n->seq, buf, 16u);
         }
     }
 }
@@ -325,6 +337,7 @@ static bool plxd_receive_samples(plxd_net_t *n, unsigned id, const uint8_t *b, s
         }
         n->ctx->shm.age_ns = get(b + off + 12, 8u);
         n->ctx->shm.source_version = ver;
+        n->ctx->shm.source_boot = peer->boot;
         if (plx_pub(n->ctx, route->name, b + off + ITEM, size) != PLX_OK) {
             n->drops++;
             continue;
@@ -343,7 +356,7 @@ out:
 
 /* One static owner per topic and one outstanding source operation. Cache the
  * last acceptance even after local callbacks finish, so a lost ACK is harmless. */
-#define SET_PREFIX 12u
+#define SET_PREFIX 20u
 #define SET_RETRY_US 20000u
 _Static_assert(HEADER + SET_PREFIX + PLX_SET_REMOTE_MAX <= PLXD_MTU, "SET datagram fits");
 
@@ -356,7 +369,7 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
     bool ok = false;
 
     if (len < SET_PREFIX || len > SET_PREFIX + PLX_SET_REMOTE_MAX ||
-        get(body + 10u, 2u) != len - SET_PREFIX) {
+        get(body + 10u, 2u) != len - SET_PREFIX || !get(body + 12u, 8u)) {
         goto out;
     }
     route = body[8];
@@ -368,12 +381,13 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
         status = -(int)body[9];
         if (status == PLX_OK || status == PLX_ERR_BUSY || status == PLX_ERR_NOTFOUND ||
             status == PLX_ERR_NOMEM) {
-            plxd_sets_ack(n->sets, route, peer, id, status);
+            plxd_sets_ack(n->sets, route, peer, id, get(body + 12u, 8u), status);
             ok = true;
         }
     } else if (type == SET && owner == peer && !body[9]) {
         if (n->accepted[route].boot != n->peers[peer].boot || id > n->accepted[route].id) {
-            status = plxd_sets_take(n->sets, route, body + SET_PREFIX, len - SET_PREFIX);
+            status = plxd_sets_take(n->sets, route, get(body + 12u, 8u),
+                                    body + SET_PREFIX, len - SET_PREFIX);
             /* A full inbox is transient. Retry this same ID after space opens. */
             if (status != PLX_ERR_BUSY) {
                 n->accepted[route].boot = n->peers[peer].boot;
@@ -412,22 +426,89 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
         memcpy(buf + HEADER + SET_PREFIX, tx.data, tx.len);
         EACH_PEER(n, peer) {
             if ((tx.targets & PLXD_BIT(peer)) && plxd_allowed(n, peer)) {
+                put(buf + HEADER + 12u, tx.revisions[peer], 8u);
                 (void)plxd_send(n, peer, SET, n->peers[peer].remote, tx.id, buf, SET_PREFIX + tx.len);
             }
         }
     }
 }
 
+/* Reply only after installing the SET targets. Return the committed PUB
+ * version of each owned topic at registration, in ascending topic order. */
+static bool plxd_receive_filter(plxd_net_t *n, unsigned id, uint64_t seq, uint8_t *buf)
+{
+    plxd_peer_t *p = &n->peers[id];
+    uint8_t *b = buf + HEADER;
+    uint64_t filter = get(b + 8u, 8u), revision = get(b + 16u, 8u), owned = 0u;
+    size_t off = FILTER_BYTES;
+    unsigned i;
+
+    if (!revision || (filter & ~n->cfg.topics)) {
+        return false;
+    }
+    p->filter_seq = seq;
+    if (p->revision != revision && !plxd_sets_filter(n->sets, id, filter, revision)) {
+        return true;
+    }
+    PLXD_EACH(i) {
+        if ((filter ^ p->filter) & PLXD_BIT(i)) {
+            p->sent[i] = 0u;
+        }
+        if ((filter & PLXD_BIT(i)) && n->cfg.routes[i].owner == SELF(n)) {
+            owned |= PLXD_BIT(i);
+            /* A repeated receipt must not skip PUBs sent after registration. */
+            if (p->revision != revision) {
+                p->floor[i] = plx_backend_committed(n->ctx, n->cfg.routes[i].name);
+            }
+            put(b + off, p->floor[i], 8u);
+            off += 8u;
+        }
+    }
+    p->revision = revision;
+    p->filter_time = n->now;
+    p->filter = filter;
+    n->discovered |= PLXD_BIT(id);
+    if (owned) {
+        put(b + 8u, owned, 8u);
+        (void)plxd_send(n, id, FILTER_ACK, p->remote, seq, buf, off);
+    }
+    return true;
+}
+
+static bool plxd_receive_confirmation(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
+{
+    uint64_t mask = get(b + 8u, 8u), revision = get(b + 16u, 8u);
+    unsigned i;
+    size_t off = FILTER_BYTES;
+
+    if (!mask || !revision || revision > n->revision ||
+        len != FILTER_BYTES + 8u * (size_t)__builtin_popcountll(mask)) {
+        return false;
+    }
+    PLXD_EACH(i) {
+        if ((mask & PLXD_BIT(i)) && n->cfg.routes[i].owner != id) {
+            return false;
+        }
+    }
+    PLXD_EACH(i) {
+        if (mask & PLXD_BIT(i)) {
+            plxd_sets_confirm(n->sets, i, revision, n->peers[id].boot, get(b + off, 8u));
+            off += 8u;
+        }
+    }
+    return true;
+}
+
 static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
 {
     plxd_peer_t *p = &n->peers[id];
     uint8_t *b = buf + HEADER;
-    uint64_t sender, dest, seq, boot, filter;
-    unsigned i, type;
+    uint64_t sender, dest, seq, boot;
+    unsigned type;
     size_t len;
     bool ok = false;
 
-    if (size < HEADER || memcmp(buf, "PLX1", 4u) || buf[4] != 1u || get(buf + 6, 2u) ||
+    if (size < HEADER || memcmp(buf, "PLX1", 4u) || buf[4] != WIRE_VERSION || get(buf + 6, 2u) ||
         get(buf + 8, 2u) != size - HEADER || buf[10] != id || buf[11] != SELF(n) ||
         get(buf + 12, 8u) != n->cfg.catalog) {
         goto out;
@@ -441,15 +522,15 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     if (!sender || !seq || !boot) {
         goto out;
     }
-    if (type == HELLO && !dest && len == 2u && b[0] == 1u && b[1] >= 1u) {
-        b[0] = 1u;
+    if (type == HELLO && !dest && len == 2u && b[0] == WIRE_VERSION && b[1] >= WIRE_VERSION) {
+        b[0] = WIRE_VERSION;
         ok = plxd_send(n, id, WELCOME, sender, seq, buf, 1u);
         goto out;
     }
     if (dest != p->challenge) {
         goto out;
     }
-    if (type == WELCOME && len == 1u && b[0] == 1u && seq == p->hello && seq > p->echo) {
+    if (type == WELCOME && len == 1u && b[0] == WIRE_VERSION && seq == p->hello && seq > p->echo) {
         if (p->remote != sender || p->boot != boot) {
             plxd_revoke(n, id);
             p->last_request = p->reply = p->request = p->filter_seq = p->data_seq = 0u;
@@ -471,23 +552,10 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     } else if (type == GRANT && id == LEADER(n) && len == GRANT_BYTES) {
         ok = plxd_accept_view(n, seq, b);
     } else if (plxd_allowed(n, id) && len >= 8u && get(b, 8u) == n->boots[LEADER(n)]) {
-        if (type == FILTER && len == 16u && seq > p->filter_seq) {
-            filter = get(b + 8u, 8u);
-            if (filter & ~n->cfg.topics) {
-                goto out;
-            }
-            PLXD_EACH(i) {
-                if ((filter ^ p->filter) & PLXD_BIT(i)) {
-                    p->sent[i] = 0u;
-                }
-            }
-            p->filter_seq = seq;
-            if (!p->filter_time || p->filter != filter) {
-                plxd_sets_filter(n->sets, id, filter, false);
-            }
-            p->filter_time = n->now;
-            p->filter = filter;
-            ok = true;
+        if (type == FILTER && len == FILTER_BYTES && seq > p->filter_seq) {
+            ok = plxd_receive_filter(n, id, seq, buf);
+        } else if (type == FILTER_ACK && len >= FILTER_BYTES) {
+            ok = plxd_receive_confirmation(n, id, b, len);
         } else if (type == SET || type == SET_ACK) {
             ok = plxd_receive_set(n, id, type, seq, buf, len);
         } else if (type == EXT && seq > p->data_seq) {
@@ -612,7 +680,7 @@ static bool plxd_network_loop(plxd_net_t *n)
     uint8_t buf[PLXD_MTU];
     uint64_t tick = 0, send = 0, report = 0, delay;
     struct pollfd fds[2] = {{n->link.fd, POLLIN, 0}, {plxd_sets_fd(n->sets), POLLIN, 0}};
-    uint64_t retry = 0u, fresh;
+    uint64_t retry = 0u, fresh, discovery_end = plxd_us() + n->cfg.lease_us;
     eventfd_t value;
     struct timespec timeout;
     unsigned i, src;
@@ -636,6 +704,14 @@ static bool plxd_network_loop(plxd_net_t *n)
             } else {
                 n->rx++;
             }
+        }
+        if (discovery_end && (n->now >= discovery_end ||
+            (n->discovered | PLXD_BIT(SELF(n))) == n->cfg.nodes)) {
+            plxd_sets_discovered(n->sets);
+            discovery_end = 0u;
+        }
+        if (plxd_sets_changed(n->sets) || n->now >= tick || n->members != n->visible) {
+            plxd_advertise(n);
         }
         if (n->now >= tick) {
             plxd_heartbeat(n);
@@ -737,6 +813,12 @@ out:
     return NULL;
 }
 
+static bool plxd_start_worker(plxd_net_t *n)
+{
+    plxd_sets_configure(n->sets, (uint32_t)(n->cfg.lease_us / 1000u));
+    return pthread_create(&n->thread, NULL, plxd_worker, n) == 0;
+}
+
 plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
 {
     plxd_net_t *n = calloc(1u, sizeof(*n));
@@ -747,7 +829,7 @@ plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
         atomic_init(&n->failed, false);
         n->event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         if (n->event < 0 || !plxd_parse_config(&n->cfg, file) ||
-            pthread_create(&n->thread, NULL, plxd_worker, n) != 0) {
+            !plxd_start_worker(n)) {
             if (n->event >= 0) {
                 (void)close(n->event);
             }

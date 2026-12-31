@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <linux/futex.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -13,7 +14,7 @@
 
 static int plx_set_send(int fd, plxd_set_request_t *request)
 {
-    size_t size = PLXD_SET_REQUEST_SIZE + request->len;
+    size_t size = PLXD_SET_REQUEST_SIZE;
     int flags = MSG_NOSIGNAL | (request->op == PLXD_SET_BEGIN ? MSG_DONTWAIT : 0);
     ssize_t rv;
     int result = PLX_OK;
@@ -63,7 +64,7 @@ void plx_set_complete(plx_meta_t *meta, int status)
 /* Never send a timed-out request. An accepted message has no caller deadline.
  * A null request waits for the topic to drain without reserving it. */
 int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request,
-                   int timeout_ms)
+                   plx_set_slot_t *slot, const void *data, int timeout_ms)
 {
     uint64_t until = 0u, now;
     struct timespec deadline;
@@ -86,12 +87,21 @@ int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t 
                 continue;
             }
             request->members = atomic_load(&meta->set_members);
-            if (!PLXD_SET_LOCAL(request->members) && !PLXD_SET_REMOTE(request->members)) {
-                result = PLX_ERR_NOTFOUND;
-            } else if (PLXD_SET_REMOTE(request->members) && request->len > PLX_SET_REMOTE_MAX) {
+            if (PLXD_SET_REMOTE(request->members) && request->len > PLX_SET_REMOTE_MAX) {
                 result = PLX_ERR_LIMIT;
             } else {
-                result = plx_set_send(state->control_fd, request);
+                /* The same CAS protects the payload across publishers. Publish
+                 * its length before sending the fixed-size control record. */
+                if (request->len) {
+                    memcpy(slot->data, data, request->len);
+                }
+                atomic_store(&slot->len, request->len);
+                if (!PLXD_SET_LOCAL(request->members) && !PLXD_SET_REMOTE(request->members)) {
+                    plx_set_complete(meta, PLX_OK);
+                    result = PLX_OK;
+                } else {
+                    result = plx_set_send(state->control_fd, request);
+                }
             }
             if (result != PLX_OK) {
                 plx_set_complete(meta, current);

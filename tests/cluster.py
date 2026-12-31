@@ -251,7 +251,7 @@ def basic(lab):
     wait(lambda: b("snapshot", "y")[1] == "02" * 32)
     snap = b("snapshot", "x")
     assert snap[:4] == [0, "01" * 32, 1, 1] and snap[5:] == [1, 256], snap
-    assert len(b("poll", 500)[1]) == 3
+    assert b("poll", 80) == a("poll", 80) == [0, []]
     assert b("poll", 250) == [0, []]
     assert b("snapshot", "x")[4] > snap[4] + 150000000
     assert b("unsubscribe", first) == 0
@@ -265,6 +265,7 @@ def basic(lab):
     assert b("snapshot", "x")[3] == 15001
     assert b("subscribe", "x") > 0
     wait(lambda: b("snapshot", "x")[1] == "4d")
+    assert b("poll", 50) == [0, []]
     assert a("publish", "x", 9, 1092) == 0
     wait(lambda: b("snapshot", "x")[6] == 1092)
     assert a("publish", "x", 9, 1093) == 0
@@ -318,7 +319,7 @@ def mesh(lab):
     lab.nodes[1].send_signal(signal.SIGSTOP)
     try:
         wait(lambda: all("partition peer=1" in lab.log(i) for i in (2, 3)))
-        assert b("set", "z", 14, 1, 500) == -5
+        assert b("set", "z", 14, 1, 500) == b("wait", "z", 0) == 0
         assert b("publish", "z", 6, 1) == 0
         time.sleep(0.3)
         assert d("snapshot", "z")[1] == "05"
@@ -385,6 +386,7 @@ def faults(lab):
         blocked.remove(17)
         wait(lambda: b("snapshot", "x")[1] == "29" * 32)
         assert b("snapshot", "y")[1] == "29" * 32
+        assert b("poll", 0) == [0, []]
         assert a("publish", "x", 42, 32) == 0
         wait(lambda: b("snapshot", "x")[1] == "2a" * 32)
         assert b("snapshot", "x")[2:4] == [2, 2]
@@ -427,8 +429,13 @@ def faults(lab):
         wait(lambda: sum(p[5] == 19 for _, p in seen.copy()) >= 2)
         command = next(p for _, p in seen.copy() if p[5] == 18)
         receipt = next(p for _, p in seen.copy() if p[5] == 19)
-        assert len(command) == 65 and command[60:] == bytes([1, 0, 1, 0, 45])
-        assert len(receipt) == 64 and receipt[36:44] == command[36:44]
+        assert len(command) == 73 and command[60:64] == bytes([1, 0, 1, 0])
+        assert int.from_bytes(command[64:72], "little") > 0 and command[72] == 45
+        assert len(receipt) == 72 and receipt[36:44] == command[36:44]
+        assert receipt[64:] == command[64:72]
+        wrong_revision = bytearray(receipt)
+        wrong_revision[64] ^= 128
+        deliver(1, wrong_revision)
         assert b("poll", 500) == [1, [["x", 1, "2d", "2d"]]]
         deliver(2, command)
         assert b("poll", 80) == [0, []] and not a.ready()
@@ -443,6 +450,45 @@ def faults(lab):
         assert not a.ready() and b("poll", 80) == [0, []]
         blocked.remove(19)
         assert a.finish() == 0
+        # Delay only the registration receipt past the discovery deadline.
+        # The old sample belongs to snapshots. The replayed ACK must still
+        # carry the original cutoff and wake an already sleeping poll.
+        blocked.add(6)
+        c = lab.app(2)
+        assert c("init", "y") == a("init", "y") == 0
+        assert a("publish", "y", 52, 1) == 0
+        wait(lambda: c("snapshot", "y")[1] == "34")
+        assert c("subscribe", "y") > 0
+        assert a("publish", "y", 53, 1) == 0
+        wait(lambda: c("snapshot", "y")[1] == "35")
+        c.begin("poll", 1500)
+        assert not c.ready()
+        blocked.remove(6)
+        assert c.finish() == [1, [["y", 1, "35", "35"]]]
+        print("PASS FILTER_ACK loss, immutable registration watermark and wakeup")
+        # Delay a SET past process replacement while a sibling keeps the
+        # interest bit high. Only the original surviving slot may execute it.
+        sibling = lab.app(2)
+        assert sibling("init", "x") == 0
+        assert sibling("subscribe", "x") > 0
+        blocked.add(18)
+        before = len(seen)
+        assert a("set", "x", 50, 1, 0) == 0
+        wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
+        delayed = next(p for _, p in seen.copy()[before:] if p[5] == 18)
+        b.process.kill()
+        b.process.wait(timeout=2)
+        b = lab.app(2)
+        assert b("init", "x") == 0 and b("subscribe", "x") > 0
+        blocked.remove(18)
+        assert a("wait", "x", 1000) == 0
+        assert sibling("poll", 500) == [1, [["x", 1, "32", "32"]]]
+        deliver(2, delayed)
+        assert b("poll", 80) == sibling("poll", 0) == [0, []]
+        assert a("set", "x", 51, 1, 0) == 0
+        assert b("poll", 500) == sibling("poll", 500) == [1, [["x", 1, "33", "33"]]]
+        assert a("wait", "x", 1000) == 0
+        print("PASS delayed SET across subscriber restart with a live sibling")
         # Before receipt, a disappearing target must fail the current SET.
         blocked.add(18)
         before = len(seen)
@@ -451,11 +497,11 @@ def faults(lab):
         wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
         lab.stop(2)
         assert a.finish() == -14
-        assert a("set", "x", 48, 1, 200) == -5
+        assert a("set", "x", 48, 1, 200) == a("wait", "x", 0) == 0
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172
             magic, version, kind, flags, size, src, dst, *_ = header.unpack_from(packet)
-            assert magic == b"PLX1" and version == 1 and kind in (1, 2, 3, 4, 5, 17, 18, 19)
+            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 17, 18, 19)
             assert flags == 0 and size == len(packet) - 52 and src + dst == 3
         print("PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout")
         print("PASS SET loss, ACK loss, deduplication, old receipts and target offline")
@@ -481,13 +527,138 @@ def admission_only(lab):
     print("PASS control-only mode, subscription propagation and disconnect cleanup")
 
 
+def lifecycle(lab):
+    # No polls of daemon logs, membership or sleeps between registration and SET.
+    remote = lab.count == 2
+    target = lab.count
+
+    def start(node):
+        if remote:
+            lab.start(node)
+        else:
+            lab.start(node, arena_bytes=67108864)
+
+    def app(node):
+        client = lab.app(node)
+        for name in "xy":
+            assert client("init", name) == 0
+        return client
+
+    def subscribe(client):
+        assert client("subscribe", "y") > 0
+        assert client("subscribe", "x") > 0
+
+    def kill(client):
+        client.process.kill()
+        assert client.process.wait(timeout=2) == -9
+
+    def deliver(value):
+        rc = a("set", "x", value, 1, 1000)
+        assert rc == 0, (value, rc)
+        assert a("publish", "y", value, 1) == 0
+        expected = f"{value:02x}"
+        got = []
+        end = time.monotonic() + 2
+        while len(got) < 2 and time.monotonic() < end:
+            count, rows = b("poll", 200)
+            assert count >= 0
+            got.extend((row[0], row[2]) for row in rows)
+        assert sorted(got) == [("x", expected), ("y", expected)], (value, got)
+        assert a("wait", "x", 1000) == 0
+
+    # Start with a subscriber, including a completely absent owner daemon on UDP.
+    if PMD:
+        start(1)  # memif server must exist before its client starts
+    start(target)
+    b = app(target)
+    subscribe(b)
+    if remote and not PMD:
+        start(1)
+    a = app(1)
+    deliver(1)
+
+    # Keep both the subscription and its polling context across a writer crash.
+    kill(a)
+    a = app(1)
+    deliver(2)
+    if remote and not PMD:
+        kill(a)
+        lab.stop(1, crash=True)
+        start(1)
+        a = app(1)
+        deliver(3)
+
+    # The old process exits inside an unacknowledged callback. Its replacement
+    # must neither acknowledge this SET nor inherit it.
+    assert a("set", "x", 4, 1, 0) == 0
+    b.begin("hold", 1000)
+    assert b.finish() == "in callback"
+    if not remote:
+        a.begin("set", "x", 5, 1, 2000)
+        assert not a.ready()
+    kill(b)
+    if not remote:
+        assert a.finish() == 0
+    assert a("wait", "x", 1500) == 0
+    b = app(target)
+    subscribe(b)
+    deliver(6)
+
+    # Same publisher, drop and re-add the subscriber repeatedly.
+    for value in range(7, 11):
+        kill(b)
+        b = app(target)
+        subscribe(b)
+        deliver(value)
+
+    if remote and not PMD:
+        kill(b)
+        lab.stop(target, crash=True)
+        start(target)
+        b = app(target)
+        subscribe(b)
+        deliver(11)
+    # Publisher first, reverse direction. Zero recipients consume SET
+    # immediately. An older PUB is available only through the snapshot API.
+    assert b("init", "z") == 0
+    assert b("publish", "z", 12, 1) == 0
+    for _ in range(32):
+        assert b("set", "z", 13, 1, 0) == b("wait", "z", 0) == 0
+    assert a("init", "z") == 0
+    assert a("subscribe", "z") > 0
+    wait(lambda: a("snapshot", "z")[1] == "0c")
+    assert a("poll", 50) == [0, []]
+    assert b("set", "z", 14, 1, 0) == 0
+    assert a("poll", 1000) == [1, [["z", 1, "0e", "0e"]]]
+    assert b("wait", "z", 500) == 0
+    assert b("publish", "z", 15, 1) == 0
+    assert a("poll", 1000) == [1, [["z", 1, "0f", "0f"]]]
+    print("PASS lifecycle", "memif" if PMD else "UDP" if remote else "local",
+          "subscriber first, publisher first, publisher restart, subscriber restart")
+
+
 def set_local(lab):
     lab.start(1, arena_bytes=67108864)
     a, b, d, e = (lab.app(1) for _ in range(4))
     assert a("set", "cmd", 1, 0, 100) == a("wait", "cmd", 0) == -5
     for app in (a, b, d, e):
         assert app("init", "cmd") == 0
-    assert a("set", "cmd", 1, 0, 100) == -5
+    # The first topic starts one page into this isolated arena. Inspect
+    # bytes independently while the daemon is stopped and no targets exist.
+    assert a("set", "cmd", 1, 0, 100) == a("wait", "cmd", 0) == 0
+    daemon = lab.nodes[1]
+    daemon.send_signal(signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
+        assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
+        assert a("snapshot", "cmd")[0] == -5
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v18-{lab.tag}1")
+        with arena.open("rb") as f:
+            f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
+            assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096
+    finally:
+        daemon.send_signal(signal.SIGCONT)
+    print("PASS SET without receivers writes shared memory and completes immediately")
     assert a("set", "cmd", 1, 1, -1) == a("wait", "cmd", -1) == -1
     assert a("set", "cmd", 1, 4097, 100) == -7
     first = b("subscribe", "cmd")
@@ -496,7 +667,6 @@ def set_local(lab):
     assert a("wait", "cmd", 0) == 0
 
     # Even stopping the daemon cannot delay the initial nonblocking submit.
-    daemon = lab.nodes[1]
     daemon.send_signal(signal.SIGSTOP)
     try:
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
@@ -651,21 +821,21 @@ def handshake(lab):
         peer.settimeout(2)
         lab.start(1)
 
-        def reply(version=1, wrong_session=False):
+        def reply(version=2, wrong_session=False):
             hello, addr = peer.recvfrom(1500)
             assert addr == ("127.0.0.1", lab.ports[1])
             fields = header.unpack_from(hello)
-            assert fields[:7] == (b"PLX1", 1, 1, 0, 2, 1, 2)
-            assert hello[header.size:] == b"\x01\x01"
+            assert fields[:7] == (b"PLX1", 2, 1, 0, 2, 1, 2)
+            assert hello[header.size:] == b"\x02\x02"
             catalog, challenge, dest, seq, boot = fields[7:]
             assert challenge and not dest and seq and boot
             echo = challenge ^ int(wrong_session)
             frame = header.pack(b"PLX1", version, 2, 0, 1, 2, 1, catalog, 1234, echo, seq, 987)
-            peer.sendto(frame + b"\x01", addr)
+            peer.sendto(frame + b"\x02", addr)
 
-        reply(version=2)
+        reply(version=1)
         reply(wrong_session=True)
-        reply(version=2)
+        reply(version=1)
         wait(lambda: re.search(r"invalid=[3-9]\d* ", lab.log(1)))
         assert "link=up" not in lab.log(1)
         for _ in range(50):
@@ -755,12 +925,14 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(basic, 2), (pair, 2), (set_bridge, 2)]
+        cases = [(lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
+            cases.extend([(lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--lifecycle" in sys.argv:
+            cases = [(case, count) for case, count in cases if case == lifecycle]
         if "--set" in sys.argv:
-            cases = [(case, count) for case, count in cases if case in (set_local, set_writers, set_bridge, faults, mesh)]
+            cases = [(case, count) for case, count in cases if case in (lifecycle, set_local, set_writers, set_bridge, faults, mesh)]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

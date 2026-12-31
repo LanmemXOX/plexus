@@ -9,6 +9,7 @@ typedef struct plxd_sets_s plxd_sets_t;
 
 typedef struct plxd_set_tx_s {
     uint64_t id, targets;
+    uint64_t revisions[PLXD_IDS + 1u];
     uint32_t len;
     uint8_t data[PLX_SET_REMOTE_MAX];
 } plxd_set_tx_t;
@@ -19,16 +20,24 @@ void plxd_sets_leave(plxd_sets_t *sets, unsigned client);
 void plxd_sets_bind(plxd_sets_t *sets, int route, uint32_t index);
 /* SET_BEGIN is asynchronous. All other requests receive a control reply. */
 bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned client,
-                       int fd, int route);
+                       int fd, int route, const plx_set_slot_t *slot);
 
 /* Network worker only. The worker never waits for a subscriber. */
-void plxd_sets_filter(plxd_sets_t *sets, unsigned peer, uint64_t filter, bool offline);
+void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
+void plxd_sets_discovered(plxd_sets_t *sets);
+bool plxd_sets_changed(plxd_sets_t *sets);
+uint64_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision);
+void plxd_sets_confirm(plxd_sets_t *sets, unsigned route, uint64_t revision,
+                       uint64_t boot, uint64_t floor);
+bool plxd_sets_filter(plxd_sets_t *sets, unsigned peer, uint64_t filter, uint64_t revision);
 int plxd_sets_fd(const plxd_sets_t *sets);
 void plxd_sets_report(plxd_sets_t *sets);
 uint64_t plxd_sets_fresh(plxd_sets_t *sets);
 uint64_t plxd_sets_active(const plxd_sets_t *sets);
 bool plxd_sets_send(plxd_sets_t *sets, unsigned route, plxd_set_tx_t *tx);
-void plxd_sets_ack(plxd_sets_t *sets, unsigned route, unsigned peer, uint64_t id, int status);
-int plxd_sets_take(plxd_sets_t *sets, unsigned route, const uint8_t *data, size_t len);
+void plxd_sets_ack(plxd_sets_t *sets, unsigned route, unsigned peer, uint64_t id,
+                   uint64_t revision, int status);
+int plxd_sets_take(plxd_sets_t *sets, unsigned route, uint64_t revision,
+                   const uint8_t *data, size_t len);
 
 #endif /* PLXD_SET_H_ */

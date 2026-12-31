@@ -37,6 +37,7 @@
  *   2026-12-30 v0.7.0 实验版，补充远端镜像的版本与年龄语义。
  *   2026-12-30 v0.7.1 增加 plx_set、本机逐订阅确认和远端接管回执。
  *   2026-12-30 v0.7.2 SET 写前等待，提交即返回，增加 plx_set_wait。
+ *   2026-12-31 v0.7.3 独立 SET 共享槽、跨机订阅登记确认和重启隔离。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -52,8 +53,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 7u
-#define PLX_VERSION_PATCH 2u
-#define PLX_VERSION_STRING "0.7.2"
+#define PLX_VERSION_PATCH 3u
+#define PLX_VERSION_STRING "0.7.3"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -131,6 +132,7 @@ void plx_close(plx_ctx_t *plx);
  * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
  * 备注：区域由 daemon 按页分配一次，不动态扩容；同一 topic 重复初始化必须
  *       使用相同 max_size，发布和订阅前必须先初始化。
+ *       网络源启动时，首次发现等待最多一个租约。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
@@ -150,7 +152,8 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
 /* 非阻塞提交 SET。仅当同 topic 上一条还在等待本机回调或远端接管时，
  * 才按 timeout_ms 等待可写。0 表示立即试写，负值非法。超时未提交本条。
- * 成功后可立即复用 data。没有目标返回 NOTFOUND，SET 不改变 PUB 快照。
+ * 成功后可立即复用 data。空订阅也写入共享槽并立即完成，不补发。
+ * 未初始化返回 NOTFOUND。SET 不改变 PUB 快照。
  * 本机上限 PLX_MAX_PAYLOAD，有跨机订阅时上限 PLX_SET_REMOTE_MAX。 */
 #define PLX_SET_REMOTE_MAX 1092u
 int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
@@ -198,6 +201,8 @@ int plx_topic_stats(plx_ctx_t *plx, const char *topic,
  * 返回值：成功返回唯一正订阅 ID；失败返回 PLX_ERR_* 负数错误码。
  * 备注：同一上下文可注册多个订阅；超过内部上限返回 PLX_ERR_LIMIT。
  *       不能在有限重试内读取当前已提交版本时返回 PLX_ERR_BUSY。
+ *       只回调新发布的数据。跨机登记最多等待一个租约，离线时本机仍可登记，
+ *       源端获知订阅后才会将该节点纳入后续 SET。
  */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);

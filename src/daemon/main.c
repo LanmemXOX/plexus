@@ -17,6 +17,7 @@
  *   2026-12-30 v15 支持传递描述符、容量限制和可选的网络工作线程。
  *   2026-12-30 v16 跟踪订阅与 SET 确认，支持跨机消息接管。
  *   2026-12-30 v17 单向提交 SET，断开前读完已提交的控制报文。
+ *   2026-12-31 v18 从独立共享槽读取 SET 数据，控制报文只传递描述信息。
  */
 #define _GNU_SOURCE
 #include "lib/internal.h"
@@ -154,6 +155,9 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
     if (max_size < PLX_SHM_MIN_REGION_SIZE || max_size > PLXD_MAX_ARENA_BYTES) {
         result = max_size < PLX_SHM_MIN_REGION_SIZE ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
         goto out;
+    }
+    if (max_size < PLX_SHM_REGION_BYTES) {
+        max_size = PLX_SHM_REGION_BYTES;
     }
     remainder = max_size % page_size;
     rounded = max_size;
@@ -717,9 +721,14 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&ring->state, 0u);
     atomic_init(&ring->ctrl, 0u);
     atomic_init(&ring->pub_seq, 0u);
+    atomic_init(&plx_shm_set_slot(ring)->len, 0u);
     atomic_init(&meta->doorbell, 0u);
     atomic_init(&meta->set_state, 0);
     atomic_init(&meta->set_members, 0u);
+    atomic_init(&meta->filter_ack, 0u);
+    atomic_init(&meta->filter_revision, 0u);
+    atomic_init(&meta->filter_boot, 0u);
+    atomic_init(&meta->filter_floor, 0u);
     atomic_init(&meta->publish_count, 0u);
     atomic_init(&meta->wake_calls, 0u);
     for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
@@ -745,6 +754,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
         atomic_init(&slots[index].age_ns, 0u);
         atomic_init(&slots[index].stamp_ns, 0u);
         atomic_init(&slots[index].source_version, 0u);
+        atomic_init(&slots[index].source_boot, 0u);
         for (word = 0u; word < PLX_SHM_PAYLOAD_WORDS; word++) {
             atomic_init(&slots[index].payload[word], 0u);
         }
@@ -850,7 +860,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
-        if (posix_fallocate(state->arena_fd, (off_t)offset, PLX_SHM_MIN_REGION_SIZE) != 0 ||
+        if (posix_fallocate(state->arena_fd, (off_t)offset, PLX_SHM_REGION_BYTES) != 0 ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
             (void)plxd_free_region(state, offset, region_size);
             result = PLX_ERR_NOMEM;
@@ -963,15 +973,18 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
     }
     if (r->magic == PLXD_SET_MAGIC) {
         keep = false;
-        if (io_size < (ssize_t)PLXD_SET_REQUEST_SIZE || r->version != PLX_SHM_PROTOCOL_VERSION ||
-            r->len > PLX_MAX_PAYLOAD || (size_t)io_size != PLXD_SET_REQUEST_SIZE + r->len ||
+        if (io_size != (ssize_t)PLXD_SET_REQUEST_SIZE || r->version != PLX_SHM_PROTOCOL_VERSION ||
+            r->len > PLX_MAX_PAYLOAD ||
             (r->op != PLXD_SET_BEGIN && r->len)) {
             goto out;
         }
         for (i = 0u; i < client->topic_count; i++) {
             if (client->topics[i] == r->index) {
-                route = plxd_net_route(state->net, state->topics[r->index].topic);
-                keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd, route);
+                plxd_topic_record_t *record = &state->topics[r->index];
+                plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+                route = plxd_net_route(state->net, record->topic);
+                keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd,
+                                         route, plx_shm_set_slot(ring));
                 break;
             }
         }

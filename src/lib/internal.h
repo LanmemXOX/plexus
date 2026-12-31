@@ -31,7 +31,7 @@ typedef struct plx_shm_state_s {
     struct plx_meta_s *meta;
     bool importer;
     uint64_t age_ns;
-    uint64_t source_version;
+    uint64_t source_version, source_boot;
     int control_fd;
     uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
     bool connection_known;       /* 是否已从控制响应取得连接 ID */
@@ -48,6 +48,7 @@ struct plx_subscription_s {
     plx_cb_t callback;
     void *user_data;
     plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
+    uint64_t filter_revision, filter_boot, filter_floor;
     uint64_t cursor;              /* 已消费的样本版本。 */
     plx_subscription_t *next;
 };
@@ -103,10 +104,12 @@ int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t 
                     int timeout_ms, bool wait_only);
 uint64_t plx_now_ns(void);
 int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_set_reply_t *reply);
-int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request, int timeout_ms);
+int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request,
+                   plx_set_slot_t *slot, const void *data, int timeout_ms);
 void plx_set_complete(plx_meta_t *meta, int status);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+uint64_t plx_backend_committed(plx_ctx_t *plx, const char *topic);
 bool plx_backend_interested(plx_ctx_t *plx, const char *topic);
 int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);

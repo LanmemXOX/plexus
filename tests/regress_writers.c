@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #define TOPIC_SIZE 65536u
-#define SMALL_TOPIC_SIZE 20480u /* 固定 4 槽最小页对齐区域 */
+#define SMALL_TOPIC_SIZE 20480u /* 旧版申请值，daemon 另保证 SET 槽空间 */
 #define PAYLOAD_MAGIC 0x504C5731u
 #define HEADER_SIZE 16u
 

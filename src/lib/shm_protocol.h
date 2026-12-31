@@ -16,6 +16,7 @@
  *   2026-12-30 v15 拆分 meta 与 data，独立 owner 和大对象描述符。
  *   2026-12-30 v16 增加订阅登记和 SET 控制报文，使用门铃行预留位。
  *   2026-12-30 v17 增加 SET 写入状态和订阅集合版本。
+ *   2026-12-31 v18 独立 SET 槽、网络订阅登记回执和启动发现。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -28,7 +29,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 17u
+#define PLX_SHM_PROTOCOL_VERSION 18u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -45,9 +46,9 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v17"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v17.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v17.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v18"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v18.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v18.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -100,17 +101,17 @@ enum plxd_set_op {
 typedef struct plxd_set_request_s {
     uint32_t magic, version, op, index, slot, len;
     uint64_t id, members;
-    uint8_t data[PLX_MAX_PAYLOAD];
 } plxd_set_request_t;
 
 typedef struct plxd_set_reply_s {
     int32_t status;
     uint32_t len;
     uint64_t id;
+    uint64_t revision; /* SUB_ADD on a mirror only */
     uint8_t data[PLX_MAX_PAYLOAD];
 } plxd_set_reply_t;
 
-#define PLXD_SET_REQUEST_SIZE offsetof(plxd_set_request_t, data)
+#define PLXD_SET_REQUEST_SIZE sizeof(plxd_set_request_t)
 #define PLXD_SET_REPLY_SIZE offsetof(plxd_set_reply_t, data)
 
 /* 每个槽严格 64B 对齐，头 64B + payload 4096B = 4160B (65 * 64B)，消除跨槽假共享。 */
@@ -122,7 +123,8 @@ typedef struct plx_shm_slot_s {
     _Atomic uint64_t stamp_ns;
     _Atomic uint64_t age_ns;
     _Atomic uint64_t source_version;
-    uint8_t pad[16];
+    _Atomic uint64_t source_boot;
+    uint8_t pad[8];
     _Atomic uint64_t payload[PLX_SHM_PAYLOAD_WORDS];
 } plx_shm_slot_t;
 
@@ -162,12 +164,16 @@ typedef struct plx_meta_s {
     _Atomic int32_t set_state;
     _Atomic uint64_t set_pending[PLX_SHM_WAITER_WORDS];
     _Atomic uint64_t set_members;
-    uint8_t reserved_set[16];
+    _Atomic uint32_t filter_ack; /* 登记结果的顺序锁和 futex 等待字 */
+    uint32_t discovery_ms;
+    _Atomic uint64_t filter_revision;
 
     /* 统计行：观测计数不污染门铃行。 */
     _Alignas(64) _Atomic uint64_t publish_count;
     _Atomic uint64_t wake_calls;
-    uint8_t reserved_stats[48];
+    _Atomic uint64_t filter_boot;
+    _Atomic uint64_t filter_floor;
+    uint8_t reserved_stats[32];
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
@@ -198,6 +204,21 @@ static inline void plx_shm_advance(plx_shm_ring_t *ring, uint32_t idx, uint64_t 
     ((size_t)17088u) /* 保留 v14 调用方的最小申请大小。 */
 _Static_assert(sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) <=
                PLX_SHM_MIN_REGION_SIZE, "ring fits");
+
+/* The SET writer owns this slot until the daemon drains the request.
+ * No consumer can read it directly through the PUB snapshot interface. */
+typedef struct plx_set_slot_s {
+    _Atomic uint32_t len;
+    uint8_t data[PLX_MAX_PAYLOAD];
+} plx_set_slot_t;
+
+#define PLX_SHM_SET_OFFSET (sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))
+#define PLX_SHM_REGION_BYTES (PLX_SHM_SET_OFFSET + sizeof(plx_set_slot_t))
+
+static inline plx_set_slot_t *plx_shm_set_slot(plx_shm_ring_t *ring)
+{
+    return (plx_set_slot_t *)((uint8_t *)ring + PLX_SHM_SET_OFFSET);
+}
 
 /* 调用方先以 seq_cst 递增门铃，再检查是否存在已登记的等待者。 */
 static inline bool plx_shm_has_waiters(const plx_meta_t *ring)

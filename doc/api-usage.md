@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.7.2（协议 v17）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.7.3（协议 v18）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -36,8 +36,8 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 ```c
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 7u
-#define PLX_VERSION_PATCH 2u
-#define PLX_VERSION_STRING "0.7.2"
+#define PLX_VERSION_PATCH 3u
+#define PLX_VERSION_STRING "0.7.3"
 ```
 
 ### 1.1 上限
@@ -128,7 +128,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
 | `max_size` | 行为 |
 | --- | --- |
-| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v17 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。4 KiB 页上最小区域为 20480 B |
+| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v18 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
 | 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
 | 网络表所列名称 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
 
@@ -216,7 +216,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
-2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v17 固定 4 槽）。
+2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v18 固定 4 槽）。
 3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
 4. 递增 `seq` 为偶数提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
 5. 以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时发布者直接调用 `FUTEX_WAKE(INT_MAX)`。
@@ -275,7 +275,7 @@ int rc = plx_snapshot(ctx, "imu.pose", buf, sizeof(buf), &info);
 
 ## 5.2 plx_set 与 plx_set_wait
 
-`plx_set(ctx, topic, data, len, timeout_ms)` 成功表示本条已写入本机套接字。仅在上一条尚未完成时等待写入资格。没有目标返回 `PLX_ERR_NOTFOUND`。纯本机上限 4096 B，存在跨机订阅时上限 1092 B。
+`plx_set(ctx, topic, data, len, timeout_ms)` 成功表示本条已写入本机 SET 共享槽。有目标时还会提交控制记录。仅在上一条尚未完成时等待写入资格。空订阅立即完成并返回 `PLX_OK`。未初始化返回 `PLX_ERR_NOTFOUND`。纯本机上限 4096 B，存在跨机订阅时上限 1092 B。
 
 `plx_set_wait(ctx, topic, timeout_ms)` 等待本机所有订阅回调返回和在线目标 daemon 接管。它读取该源 topic 最近一次排空的结果。两个函数均接受 0 毫秒立即尝试，忙时返回 `PLX_ERR_BUSY`。正值代表等待上限，超时返回 `PLX_ERR_TIMEOUT`，不会撤回已提交的消息。
 
@@ -305,7 +305,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 
 订阅以当时已成为 active 的样本版本为起点，不读取历史消息；尚未成为 active 的写入不计入起点。
 若有限重试内无法取得稳定的已提交版本，返回 `PLX_ERR_BUSY`，调用方可重试。
-协议 v12 起订阅不再申请共享槽位，读游标保存在进程本地。v17 另外在 daemon 登记 SET 订阅槽。
+读游标保存在进程本地，daemon 另行登记 SET 订阅槽。跨机登记按源端已提交的版本排除旧值。导出 topic 初次发现和镜像端订阅登记各自最多等待一个租约，离线时仍可在本机初始化。详见[上线与重启](two-node.md#上线与重启)。
 
 示例（`subscribe_example.c`，实测退出码 0，输出 `subscribed`）：
 
@@ -705,8 +705,7 @@ data=hello
 
 ## 10. 使用建议与常见错误
 
-- **先订阅，后发布**：当前没有历史消息缓存。发布早于订阅完成时，数据不会补投；
-  新订阅从当前已提交位置开始。
+- **上线顺序**　任一方可以先启动。订阅从登记时已提交的位置开始，历史状态可用 `plx_snapshot` 读取最新小样本。离线 SET 不补发。
 - **发布和订阅前必须 init**：两端都要对同一 topic 调用 `plx_topic_init`，
   且 `max_size` 一致；未 init 返回 `PLX_ERR_NOTFOUND`，大小不一致返回 `PLX_ERR_INVAL`。
 - **按容量选择模式**　普通模式最小 17088 B，达到 1 MiB 时切换到大对象模式。

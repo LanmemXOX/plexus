@@ -1,8 +1,8 @@
-# Plexus v0.7.2 开发指南
+# Plexus v0.7.3 开发指南
 
 ## 1. 当前目标
 
-普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v17](shared-memory-design.md)。
+普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v18](shared-memory-design.md)。
 
 ## 2. 分层
 
@@ -22,7 +22,7 @@
 
 ### `src/lib/set.c` 和 `src/daemon/set.c`
 
-前者处理订阅登记、读取、回执、非阻塞单向提交与写前等待。后者持有订阅槽和待确认队列。网络线程处理远端接管、重传与去重，回调始终由业务进程执行。详见 [SET 设计](set.md)。
+前者处理订阅登记、读取、回执、共享 SET 槽写入、非阻塞控制记录与写前等待。后者持有订阅槽和待确认队列。网络线程处理远端接管、重传与去重，回调始终由业务进程执行。详见 [SET 设计](set.md)。
 
 ### `src/lib/shm_protocol.h`
 
@@ -105,14 +105,14 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v17.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v18.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v17 固定 4 槽 SeqLock）；
+- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v18 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 

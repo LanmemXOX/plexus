@@ -396,7 +396,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         goto out;
     }
     if ((max_size < PLX_LARGE_THRESHOLD && response.region_size < max_size) ||
-        response.region_size < PLX_SHM_MIN_REGION_SIZE ||
+        response.region_size < PLX_SHM_REGION_BYTES ||
         response.region_size % page_size != 0u ||
         response.offset % page_size != 0u ||
         response.offset > (uint64_t)INT64_MAX ||
@@ -658,7 +658,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
     plx_shm_slot_t *slot = NULL;
     plx_msg_t msg;
-    uint64_t ctrl, seq, stamp, age, elapsed, now;
+    uint64_t ctrl, seq, stamp, age, elapsed, now, boot;
     uint64_t mask = UINT64_C(1) << (entry->connection_id % 64u);
     _Atomic uint64_t *pins = NULL;
     uint32_t idx, retry;
@@ -682,6 +682,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
         info->len = atomic_load_explicit(&slot->payload_len, memory_order_relaxed);
         info->remote = ring->mirror;
         info->source_version = atomic_load_explicit(&slot->source_version, memory_order_relaxed);
+        boot = atomic_load_explicit(&slot->source_boot, memory_order_relaxed);
         stamp = atomic_load_explicit(&slot->stamp_ns, memory_order_relaxed);
         age = atomic_load_explicit(&slot->age_ns, memory_order_relaxed);
         if (info->len <= capacity && info->len <= PLX_MAX_PAYLOAD) {
@@ -690,6 +691,14 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
         if (!plx_shm_active_unchanged(ring, slot, ctrl, seq) || info->version != PLX_TB_VERSION(ctrl)) {
             PLX_CPU_PAUSE();
             continue;
+        }
+        /* A delayed first mirror refresh may contain a pre-registration PUB.
+         * Keep it available to snapshots without notifying this subscription. */
+        if (subscription && ring->mirror && subscription->filter_boot == boot &&
+            info->source_version <= subscription->filter_floor) {
+            subscription->cursor = info->version;
+            result = PLX_ERR_NOTFOUND;
+            break;
         }
         msg.data = data;
         if (info->len > PLX_MAX_PAYLOAD && subscription != NULL) {
@@ -766,10 +775,8 @@ int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t 
         request.op = PLXD_SET_BEGIN;
         request.index = (uint32_t)(entry->meta - state->meta);
         request.len = (uint32_t)len;
-        if (len) {
-            memcpy(request.data, data, len);
-        }
-        result = plx_set_submit(state, entry->meta, wait_only ? NULL : &request, timeout_ms);
+        result = plx_set_submit(state, entry->meta, wait_only ? NULL : &request,
+                                plx_shm_set_slot(entry->ring), data, timeout_ms);
     }
 out:
     return result;
@@ -801,6 +808,29 @@ static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscript
     return result == PLX_ERR_NOTFOUND ? PLX_OK : result;
 }
 
+/* Capture one acknowledged registration, including both parts of the
+ * source watermark. After this point later registrations are independent. */
+static bool plx_filter_ready(plx_meta_t *meta, uint32_t ack, plx_subscription_t *subscription)
+{
+    uint64_t goal = subscription ? subscription->filter_revision : 1u;
+    uint64_t boot, floor;
+
+    if ((ack & 1u) || atomic_load(&meta->filter_revision) < goal) {
+        return false;
+    }
+    boot = atomic_load(&meta->filter_boot);
+    floor = atomic_load(&meta->filter_floor);
+    if (ack != atomic_load(&meta->filter_ack)) {
+        return false;
+    }
+    if (subscription) {
+        subscription->filter_boot = boot;
+        subscription->filter_floor = floor;
+        subscription->filter_revision = 0u;
+    }
+    return true;
+}
+
 /* 订阅只交付游标之后的最新样本。 */
 static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscription,
                            bool *received, bool *contended)
@@ -815,6 +845,15 @@ static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscript
             (UINT64_C(1) << (state->connection_id % 64u))) {
             result = plx_receive_set(state, subscription, received);
             if (*received || result != PLX_OK) {
+                goto out;
+            }
+        }
+        /* Registration can finish locally while the source is offline.
+         * Do not turn a delayed snapshot into a new PUB in the meantime. */
+        if (subscription->filter_revision) {
+            plx_meta_t *meta = subscription->topic_entry->meta;
+            if (!plx_filter_ready(meta, atomic_load(&meta->filter_ack), subscription)) {
+                result = PLX_OK;
                 goto out;
             }
         }
@@ -976,6 +1015,29 @@ void plx_backend_destroy(plx_ctx_t *plx)
     }
 }
 
+/* Only initialization can wait for discovery. A missing owner must never
+ * prevent a local subscription. Heartbeats keep advertising it afterwards.
+ * Read the owner boot and PUB watermark from a single acknowledged view. */
+static void plx_wait_filter(plx_meta_t *meta, plx_subscription_t *subscription)
+{
+    uint64_t until = plx_now_ns() + (uint64_t)meta->discovery_ms * 1000000u;
+    struct timespec deadline = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
+    uint32_t ack;
+    long rv;
+
+    for (;;) {
+        ack = atomic_load(&meta->filter_ack);
+        if (plx_filter_ready(meta, ack, subscription)) {
+            break;
+        }
+        rv = syscall(SYS_futex, &meta->filter_ack, FUTEX_WAIT_BITSET, ack,
+                     &deadline, NULL, FUTEX_BITSET_MATCH_ANY);
+        if (rv < 0 && errno != EAGAIN && errno != EINTR) {
+            break;
+        }
+    }
+}
+
 /*
  * 功能：向 daemon 申请并缓存一个固定 topic 写入区域。
  * 入参 plx：上下文，不得为空。
@@ -1005,6 +1067,12 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
         goto out;
     }
     result = plx_shm_map_topic(state, topic, max_size);
+    if (result == PLX_OK && !state->importer) {
+        entry = plx_shm_find_topic(state, topic);
+        if (!entry->ring->mirror && entry->meta->discovery_ms) {
+            plx_wait_filter(entry->meta, NULL);
+        }
+    }
 
 out:
     return result;
@@ -1095,6 +1163,9 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     }
     atomic_store_explicit(&slot->stamp_ns, plx_now_ns(), memory_order_relaxed);
     atomic_store_explicit(&slot->age_ns, state->age_ns, memory_order_relaxed);
+    if (ring->mirror) {
+        atomic_store_explicit(&slot->source_boot, state->source_boot, memory_order_relaxed);
+    }
     atomic_store_explicit(&slot->source_version, ring->mirror ? state->source_version : my_version,
                           memory_order_relaxed);
     atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
@@ -1166,6 +1237,10 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
                 result = plx_set_control(state, &request, &reply);
                 if (result == PLX_OK) {
                     subscription->set_slot = (uint32_t)reply.id;
+                    if (reply.revision) {
+                        subscription->filter_revision = reply.revision;
+                        plx_wait_filter(topic_entry->meta, subscription);
+                    }
                 }
                 goto out;
             }
@@ -1188,6 +1263,14 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     request.index = (uint32_t)(subscription->topic_entry->meta - plx->shm.meta);
     request.slot = subscription->set_slot;
     return plx_set_control(&plx->shm, &request, &reply);
+}
+
+/* The active version is committed. A reserved pub_seq may never publish. */
+uint64_t plx_backend_committed(plx_ctx_t *plx, const char *topic)
+{
+    plx_shm_topic_t *entry = plx_shm_find_topic(&plx->shm, topic);
+
+    return plx_shm_topic_ready(entry) ? PLX_TB_VERSION(atomic_load(&entry->ring->ctrl)) : 0u;
 }
 
 /* 网络工作线程读取本地订阅集合，不包含单纯的 topic_init。 */
