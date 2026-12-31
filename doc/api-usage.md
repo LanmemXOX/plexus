@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.8.3（协议 v19）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.9.0（协议 v20）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -35,9 +35,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 8u
-#define PLX_VERSION_PATCH 3u
-#define PLX_VERSION_STRING "0.8.3"
+#define PLX_VERSION_MINOR 9u
+#define PLX_VERSION_PATCH 0u
+#define PLX_VERSION_STRING "0.9.0"
 ```
 
 ### 1.1 上限
@@ -128,7 +128,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
 | `max_size` | 行为 |
 | --- | --- |
-| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v19 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
+| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v20 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
 | 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
 | 网络表所列名称 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
 
@@ -141,7 +141,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 - 全局 arena 或 topic 记录耗尽返回 `PLX_ERR_NOMEM`。
 - daemon 不存在、协议失败或映射失败返回 `PLX_ERR_IO` / `PLX_ERR_PROTO`。
 
-所有发布端与订阅端都必须调用此接口，区域由 daemon 统一分配。
+发布端按完整名称调用此接口。精确和通配订阅均可直接登记，回调返回实际名称。
 
 示例（`topic_init_example.c`，实测退出码 0，输出 `topic demo.basic initialized with 65536 bytes`）：
 
@@ -216,7 +216,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 shared memory 路径：
 
 1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
-2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v19 固定 4 槽）。
+2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v20 固定 4 槽）。
 3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
 4. 递增 `seq` 为偶数提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
 5. 以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时发布者直接调用 `FUTEX_WAKE(INT_MAX)`。
@@ -308,7 +308,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
 
 ### 通配订阅
 
-`*` 匹配零个或多个字符，可以跨越 `/`。匹配区分大小写，覆盖整个名称。可以使用多个星号。`?` 和方括号没有特殊含义。星号只用于订阅表达式，不能用在具体 topic、发布、快照或静态路由名中。
+`*` 匹配零个或多个字符，可以跨越 `/`。匹配区分大小写，覆盖整个名称。可以使用多个星号。`?` 和方括号没有特殊含义。星号可用于订阅表达式与导出规则，不能用在具体 topic、发布、快照或静态路由名中。
 
 | 模式 | 匹配示例 | 排除示例 |
 | --- | --- | --- |

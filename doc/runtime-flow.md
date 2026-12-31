@@ -1,4 +1,4 @@
-# v0.8.3 运行流程
+# v0.9.0 运行流程
 
 ```text
 plexusd
@@ -7,7 +7,7 @@ plexusd
   │     ├─ 订阅登记、SET 入队、回调确认与释放写入资格
   │     └─ 断连 → 回收 owner、兴趣位、读者位和等待位 → 释放引用
   └─ 可选工作线程 → 打开 UDP 或 DPDK → 建立私有客户端映射 → eventfd 通知就绪
-        ├─ HELLO / WELCOME → ADMIT / GRANT → 成员视图 → FILTER / FILTER_ACK 登记与 PUB 起点
+        ├─ HELLO / WELCOME → ADMIT / GRANT → 成员视图 → OFFER 登记新名称 → FILTER / FILTER_ACK 登记与 PUB 起点
         ├─ SET → 目标 daemon 保存完整消息和订阅清单 → SET_ACK
         ├─ 发送周期到达 → 按对端兴趣采样 → 限长打包 → 单跳发送
         ├─ 接收 → 版本与会话校验 → 本机镜像发布 → 发布者直唤
@@ -24,7 +24,7 @@ plexusd
     └─ plx_close → 解除映射 → 断连
 ```
 
-本机与网络分别见 [v19 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
+本机与网络分别见 [v20 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
 
 ---
 

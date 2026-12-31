@@ -71,6 +71,13 @@ struct plxd_net_s {
     plx_ctx_t *ctx;
     plxd_peer_t peers[PLXD_IDS + 1u];
     plxd_sample_t samples[PLXD_IDS + 1u];
+    /* Private scratch for a single sampling tick, shared across destinations. */
+    struct {
+        plx_snapshot_t snap;
+        int status;
+        uint8_t bytes[MAX_SAMPLE];
+    } batch[PLXD_IDS + 1u];
+    uint64_t reads, reused, offers;
     uint64_t boot, seq, now, domain, members, local_filter, visible;
     uint64_t boots[PLXD_IDS + 1u];
     uint64_t revision, discovered;
@@ -331,6 +338,7 @@ static void plxd_advertise(plxd_net_t *n)
             size_t len = strlen(n->routes[wire].name);
             buf[HEADER + 8u] = (uint8_t)wire;
             memcpy(buf + HEADER + 9u, n->routes[wire].name, len);
+            n->offers++;
             (void)plxd_send(n, i, OFFER, p->remote, ++n->seq, buf, 9u + len);
             todo &= todo - 1u;
         }
@@ -804,10 +812,10 @@ static void plxd_sync(plxd_net_t *n)
 {
     unsigned i, j;
     size_t used;
-    uint8_t buf[PLXD_MTU], data[MAX_SAMPLE];
+    uint8_t buf[PLXD_MTU];
     plxd_peer_t *p;
-    plx_snapshot_t snap;
-    uint64_t todo, above;
+    plx_snapshot_t *snap;
+    uint64_t todo, above, sampled = 0u;
     int rv;
 
     EACH_PEER(n, i) {
@@ -822,25 +830,34 @@ static void plxd_sync(plxd_net_t *n)
             above = todo & (UINT64_MAX << p->next_id);
             j = 1u + (unsigned)__builtin_ctzll(above ? above : todo);
             todo &= ~PLXD_BIT(j);
-            rv = plx_backend_snapshot_entry(n->ctx, n->mapped[j], data, sizeof(data), &snap);
+            snap = &n->batch[j].snap;
+            if (!(sampled & PLXD_BIT(j))) {
+                n->batch[j].status = plx_backend_snapshot_entry(n->ctx, n->mapped[j],
+                                                               n->batch[j].bytes, MAX_SAMPLE, snap);
+                sampled |= PLXD_BIT(j);
+                n->reads++;
+            } else {
+                n->reused++;
+            }
+            rv = n->batch[j].status;
             if (rv == PLX_ERR_LIMIT) {
                 n->oversize++;
                 continue;
             }
-            if (rv != PLX_OK || (snap.version == p->sent[j] && n->now - p->sent_at[j] < n->cfg.refresh_us)) {
+            if (rv != PLX_OK || (snap->version == p->sent[j] && n->now - p->sent_at[j] < n->cfg.refresh_us)) {
                 continue;
             }
-            if (used + ITEM + snap.len > sizeof(buf)) {
+            if (used + ITEM + snap->len > sizeof(buf)) {
                 p->next_id = j - 1u;
                 break;
             }
             buf[used] = j;
             buf[used + 1] = 0;
-            put(buf + used + 2, snap.len, 2u);
-            put(buf + used + 4, snap.version, 8u);
-            put(buf + used + 12, snap.age_ns, 8u);
-            memcpy(buf + used + ITEM, data, snap.len);
-            used += ITEM + snap.len;
+            put(buf + used + 2, snap->len, 2u);
+            put(buf + used + 4, snap->version, 8u);
+            put(buf + used + 12, snap->age_ns, 8u);
+            memcpy(buf + used + ITEM, n->batch[j].bytes, snap->len);
+            used += ITEM + snap->len;
         }
         if (used > HEADER + 8u) {
             plxd_flush(n, i, buf, used);
@@ -858,10 +875,11 @@ static void plxd_report(plxd_net_t *n)
             " interest=%" PRIx64 " tx=%" PRIu64 " rx=%" PRIu64 " invalid=%" PRIu64
             " denied=%" PRIu64 " expired=%" PRIu64 " errors=%" PRIu64 " drops=%" PRIu64
             " packets=%" PRIu64 " bytes=%" PRIu64 " items=%" PRIu64 " skipped=%" PRIu64
-            " applied=%" PRIu64 " duplicate=%" PRIu64 " oversize=%" PRIu64 " unconfirmed=%" PRIu64 "\n",
+            " applied=%" PRIu64 " duplicate=%" PRIu64 " oversize=%" PRIu64 " unconfirmed=%" PRIu64
+            " reads=%" PRIu64 " reused=%" PRIu64 " offers=%" PRIu64 "\n",
             SELF(n), n->domain, n->members, n->local_filter, n->tx, n->rx, n->invalid,
             n->denied, n->expired, n->errors, n->drops, n->packets, n->bytes, n->items,
-            n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed);
+            n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed, n->reads, n->reused, n->offers);
     EACH_PEER(n, i) {
         p = &n->peers[i];
         fprintf(stderr, "plexusd: peer=%u up=%u allowed=%u filter=%" PRIx64 " echo_age_us=%" PRIu64 "\n",

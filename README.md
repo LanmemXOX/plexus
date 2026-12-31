@@ -1,13 +1,23 @@
 # Plexus
 
-Plexus **v0.8.3 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.9.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_subscribe(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　本机协议升至 v19，需一起更新本机 daemon 和应用。网络协议沿用 v2。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　本机协议升至 v20，需一起更新本机 daemon 和应用。网络协议沿用 v2。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+
+## 虚拟双机验证
+
+```sh
+sh script/verify_virtual.sh udp
+# 已安装 DPDK 和 memif PMD 时，可同时跑两组
+sh script/verify_virtual.sh all
+```
+
+每个节点单独运行 daemon 和业务进程。示例用 `export 1 imu.*` 和 `export 2 controller.*` 约定源，在应用首次初始化完整名称时登记编号。两个方向都以 `final=10000` 为验收条件。测试不需要接管物理网卡。故障用例和指标见[双机实验指南](doc/two-node.md)。
 
 ## 快速开始
 
@@ -30,12 +40,13 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
-| v0.7.4 | `plx_subscribe` 支持 `*`，自动发现并映射具体 topic。普通发布与 SET 均支持本机和跨节点通配订阅。 |
-| v0.7.5 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 |
-| v0.8.0 | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 |
-| v0.8.1 | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 |
-| v0.8.2 | 准入失效撤销路由代际，拒绝迟到的 SET，验证源节点重启后反序登记。 |
+| v0.9.0 | 虚拟双机验证按需登记、丢包恢复和回显，多目标共用快照，迟轮询独立保留起点。 |
 | v0.8.3 | 远端 SET 无有效回执时有限重试，持续队满仍背压，迟到包失效实验。 |
+| v0.8.2 | 准入失效撤销路由代际，拒绝迟到的 SET，验证源节点重启后反序登记。 |
+| v0.8.1 | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 |
+| v0.8.0 | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 |
+| v0.7.5 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 |
+| v0.7.4 | `plx_subscribe` 支持 `*`，自动发现并映射具体 topic。普通发布与 SET 均支持本机和跨节点通配订阅。 |
 | v0.7.3 | 支持任意上线顺序和单方进程重启。SET 使用独立共享槽，空订阅立即完成。跨机登记确认，订阅只接收新值。 |
 | v0.7.2 | SET 写前等待，提交即返回。新增 `plx_set_wait`、多写者仲裁和远端队满重试。 |
 | v0.7.1 | 增加 `plx_set`、逐订阅确认、远端接管队列和丢包重传。本机协议升至 v16。 |
@@ -104,7 +115,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.8.3   # 版本化库文件
+build/lib/libplexus.so.0.9.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -146,14 +157,14 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 | 文档 | 说明 |
 | --- | --- |
-| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v19 全局 arena、4 槽 SeqLock 与通知设计 |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v20 全局 arena、4 槽 SeqLock 与通知设计 |
 | [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
 | [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
 | [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.8.3 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.9.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

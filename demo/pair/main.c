@@ -119,17 +119,18 @@ int main(int argc, char **argv)
     state.origin = !strcmp(argv[1], "a");
     state.run = now_ns();
     state.ctx = plx_open(NULL);
-    if (!state.ctx || plx_topic_init(state.ctx, "imu.pose", 65536) ||
-        plx_topic_init(state.ctx, "imu.rate", 65536) ||
-        plx_topic_init(state.ctx, "controller.status", 65536)) {
+    if (!state.ctx) {
         goto out;
     }
     if (state.origin) {
-        if (plx_subscribe(state.ctx, "controller.status", on_value, &state) > 0 && run_origin(&state)) {
+        if (plx_topic_init(state.ctx, "imu.pose", 65536) == PLX_OK &&
+            plx_topic_init(state.ctx, "imu.rate", 65536) == PLX_OK &&
+            plx_subscribe(state.ctx, "controller.status", on_value, &state) > 0 && run_origin(&state)) {
             result = 0;
         }
     } else {
-        if (plx_subscribe(state.ctx, "imu.pose", on_value, &state) <= 0 ||
+        if (plx_topic_init(state.ctx, "controller.status", 65536) != PLX_OK ||
+            plx_subscribe(state.ctx, "imu.pose", on_value, &state) <= 0 ||
             plx_subscribe(state.ctx, "imu.rate", on_value, &state) <= 0) {
             goto out;
         }

@@ -42,7 +42,7 @@ typedef struct plxd_delivery_s {
 typedef struct plxd_binding_s {
     struct plxd_binding_s *next, *peer;
     plxd_match_t match;
-    uint64_t joined;
+    uint64_t joined, boot, floor;
     unsigned client, slot;
 } plxd_binding_t;
 
@@ -509,6 +509,16 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
     if (slot >= PLX_MAX_SUBSCRIPTIONS || !(sub = s->slots[client][slot])) {
         return PLX_ERR_INVAL;
     }
+    if (r->op == PLXD_SUB_ORIGIN) {
+        for (b = s->bindings[r->index]; b; b = b->peer) {
+            if (b->client == client && b->slot == slot && b->boot) {
+                reply->id = b->boot;
+                reply->revision = b->floor;
+                return PLX_OK;
+            }
+        }
+        return PLX_ERR_NOTFOUND;
+    }
     if (r->op == PLXD_SUB_LIST) {
         if (!sub->pattern[0] || r->index != PLXD_WATCH_INDEX(client)) {
             return PLX_ERR_INVAL;
@@ -694,7 +704,25 @@ void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask)
 void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
                        uint64_t boot, uint64_t floor)
 {
-    plxd_confirm(&s->meta[s->imports[route] - 1u], revision, boot, floor);
+    unsigned index = s->imports[route] - 1u;
+    plx_meta_t *meta = &s->meta[index];
+    plxd_binding_t *b;
+
+    if (revision <= atomic_load(&meta->filter_revision)) {
+        return;
+    }
+    /* A later registration can replace the shared watermark before an
+     * earlier reader ever polls. Preserve the first confirmed cutoff for
+     * that binding, including when its mapping has not yet been fetched. */
+    (void)pthread_mutex_lock(&s->lock);
+    for (b = s->bindings[index]; b; b = b->peer) {
+        if (!b->boot && b->match.revision && b->match.revision <= revision) {
+            b->boot = boot;
+            b->floor = floor;
+        }
+    }
+    (void)pthread_mutex_unlock(&s->lock);
+    plxd_confirm(meta, revision, boot, floor);
 }
 
 /* A zero revision revokes an entire peer. A normal filter change must not

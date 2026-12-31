@@ -52,7 +52,7 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 任一订阅进程非零退出、daemon 中途退出或 `FANOUT_N` 非法都会让脚本以非零状态结束。
 产物位于 `tests/build/`，由 `make -C tests clean` 清理，不属于提交内容。
 
-协议 v19 每个 topic 固定 4 槽 SeqLock 池，头部 256 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
+协议 v20 每个 topic 固定 4 槽 SeqLock 池，头部 256 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
 
 带 sanitizer 运行时（构建与运行使用同一组环境变量，避免脚本内 clean 后重编成默认配置）：
 
@@ -65,3 +65,9 @@ FANOUT_N=8 sh tests/run_regress.sh
 
 构建日志保留在 `tests/build.log`；可用 `ldd tests/build/bin/regress_notify | grep -E 'asan|ubsan'`
 确认 sanitizer 已链接。
+
+## 虚拟网络与路由
+
+执行 `sh script/verify_virtual.sh udp` 或 `sh script/verify_virtual.sh memif`。后者需要 DPDK 开发环境、memif PMD 和两个可用逻辑 CPU。使用 `all` 依次执行两种后端。无需配置物理接口。单独复验名称登记可用 `python3 tests/cluster.py --routing`。
+
+两种后端均运行不同编号顺序、首条 SET、延迟首次 poll、精确和通配订阅、动态回显与队满背压。UDP 还验证 64 个满帧名称的公平轮转、三节点快照共享、重启后反序占用编号、仅准入失效、持续丢失回执和消息、路由登记丢失以及一万次连续写入无重复登记。

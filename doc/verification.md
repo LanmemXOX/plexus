@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 使用 v19，网络协议仍为 v2。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -14,14 +14,21 @@
 | v0.7.1 | [d81be39](https://github.com/LanmemXOX/plexus/commit/d81be392dfafe444f038877b4f69546c56a4d1a1) | 本机逐订阅回执、目标 daemon 接管、队列上限、三节点断链与重传去重 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52718964128) |
 | v0.7.2 | [22664b1](https://github.com/LanmemXOX/plexus/commit/22664b12cda40d6f037db5567fc8782c46cf30dd) | SET 写前等待、非阻塞提交、末条确认、超时隔离和远端队满重试 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52722364501) |
 | v0.7.3 | [5b69b9f](https://github.com/LanmemXOX/plexus/commit/5b69b9f5f2ac931c6d52338bfea80b0dae052aea) | 双方上线顺序、独立重启、空订阅写入、仅回调新值、登记回执与延迟消息 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52878832492) |
-| v0.7.4 | 888deb9 | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
-| v0.7.5 | 9707ba8 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
-| v0.8.0 | 2da4caf | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
-| v0.8.1 | ab19c9d | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
-| v0.8.2 | 36a07bc | 准入失效撤销路由代际，拒绝迟到的 SET，验证源节点重启后反序登记。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
-| v0.8.3 | 当前版本 | 远端 SET 无有效回执时有限重试，持续队满仍背压，迟到包失效实验。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.7.4 | [888deb9](https://github.com/LanmemXOX/plexus/commit/888deb96b0ba4912cee28f90db1773ae987a11cb) | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52882104498) |
+| v0.7.5 | [9707ba8](https://github.com/LanmemXOX/plexus/commit/9707ba8a0edb297187ed201b04b78894da1a3d1a) | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52911896630) |
+| v0.8.0 | [2da4caf](https://github.com/LanmemXOX/plexus/commit/2da4caf117234db7c557d38ce76f6c589e213490) | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52912447400) |
+| v0.8.1 | [ab19c9d](https://github.com/LanmemXOX/plexus/commit/ab19c9d9643651a0a202430f3330741fe6fbef8d) | 缓存共享区域和目标位图，验证 64 个满帧路由轮转及退订。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52912622742) |
+| v0.8.2 | [36a07bc](https://github.com/LanmemXOX/plexus/commit/36a07bc83d481c78924f05656fb1b869ead6338f) | 准入失效撤销路由代际，拒绝迟到的 SET，验证源节点重启后反序登记。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52912810325) |
+| v0.8.3 | [7e632ec](https://github.com/LanmemXOX/plexus/commit/7e632eca1c50401bc444b87bd232310f990bdf55) | 远端 SET 无有效回执时有限重试，持续队满仍背压，迟到包失效实验。 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52913412947) |
+| v0.9.0 | 当前版本 | 虚拟双机验证按需登记、丢包恢复和回显，多目标共用快照，迟轮询独立保留起点。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
+
+## v0.9.0 虚拟协议实验
+
+运行 `sh script/verify_virtual.sh all`。UDP 回环与 DPDK memif 都使用两套 daemon、独立的业务进程和按导出规则建立的路由。两端到达最终序号 10000。中间状态可以被更新覆盖。UDP 中继暂扣 OFFER，恢复并确认路由后连续写入 10000 次，校验末尾源版本且未看到新的 OFFER 或内嵌名称。三节点测试检查相同源样本复用、不同发布源和独立投递。未接管物理网卡。
+
+v0.8.3 的[首次检查](https://github.com/LanmemXOX/plexus/actions/runs/52913047620)在短时丢包恢复用例失败。随后改用中继观察到的重复回执推进测试。确认窗口和持续丢包的失败断言保持不变。
 
 ## v0.7.4 通配订阅 · v19
 

@@ -831,7 +831,8 @@ static bool plx_filter_ready(plx_meta_t *meta, uint32_t ack, plx_subscription_t 
     uint64_t goal = subscription ? subscription->filter_revision : 1u;
     uint64_t boot, floor;
 
-    if ((ack & 1u) || atomic_load(&meta->filter_revision) < goal) {
+    uint64_t revision = atomic_load(&meta->filter_revision);
+    if ((ack & 1u) || revision < goal) {
         return false;
     }
     boot = atomic_load(&meta->filter_boot);
@@ -840,6 +841,7 @@ static bool plx_filter_ready(plx_meta_t *meta, uint32_t ack, plx_subscription_t 
         return false;
     }
     if (subscription) {
+        subscription->origin_pending = revision > goal;
         subscription->filter_boot = boot;
         subscription->filter_floor = floor;
         subscription->filter_revision = 0u;
@@ -872,6 +874,21 @@ static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscript
                 result = PLX_OK;
                 goto out;
             }
+        }
+        if (subscription->origin_pending) {
+            plxd_set_request_t request = {
+                .op = PLXD_SUB_ORIGIN,
+                .slot = subscription->set_slot,
+                .index = (uint32_t)(subscription->topic_entry->meta - state->meta)
+            };
+            plxd_set_reply_t reply;
+            result = plx_set_control(state, &request, &reply);
+            if (result != PLX_OK) {
+                goto out;
+            }
+            subscription->filter_boot = reply.id;
+            subscription->filter_floor = reply.revision;
+            subscription->origin_pending = false;
         }
         result = plx_read_latest(subscription->topic_entry, subscription->cursor,
                                  payload, sizeof(payload), &info, subscription);

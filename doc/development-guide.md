@@ -1,8 +1,8 @@
-# Plexus v0.8.3 开发指南
+# Plexus v0.9.0 开发指南
 
 ## 1. 当前目标
 
-普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v19](shared-memory-design.md)。
+普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v20](shared-memory-design.md)。
 
 ## 2. 分层
 
@@ -41,12 +41,12 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 
 ### `src/daemon/network.c`、`link.c`、`src/pmd/dpdk.c`
 
-工作线程持有静态配置、会话和发送游标。UDP 与 PMD 共享相同的 wire 编解码。网络线程只访问显式注册的 topic。`plx_snapshot` 与 `plx_poll` 复用 `plx_read_latest` 校验逻辑。
+工作线程持有静态配置、会话和发送游标。UDP 与 PMD 共享相同的 wire 编解码。网络线程在初始化时绑定静态配置和 export 规则登记的具体 topic。`plx_snapshot` 与 `plx_poll` 复用 `plx_read_latest` 校验逻辑。
 
 ## 3. 必守约束
 
 1. `plx_pub` 写入限于所分配的 ring 与对应大对象段；
-2. 发布或订阅前必须成功调用公共 `plx_topic_init`，未初始化 topic 不得使用；
+2. 发布前先对完整名称调用 `plx_topic_init`。精确和通配订阅通过 `plx_subscribe` 自动发现映射。
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
 4. `plx_pub` 热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
 5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 `ctrl` / `pub_seq` 或消息；
@@ -105,14 +105,14 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v19.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v20.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v19 固定 4 槽 SeqLock）；
+- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v20 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 

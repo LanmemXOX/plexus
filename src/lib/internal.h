@@ -44,6 +44,7 @@ typedef struct plx_shm_state_s {
 struct plx_subscription_s {
     plx_sub_id_t id;
     bool watch; /* Pattern owner followed by its concrete bindings. */
+    bool origin_pending; /* A newer filter receipt overtook this binding. */
     uint32_t matches;
     uint64_t watch_revision;
     uint32_t set_slot; /* daemon 的连接内订阅槽，支持同名多订阅。 */

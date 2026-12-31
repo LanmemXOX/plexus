@@ -230,6 +230,8 @@ def pair(lab):
     stats = {k: int(v) for k, v in re.findall(r"(packets|bytes|items|skipped)=(\d+)", row)}
     assert 0 < stats["packets"] < stats["items"] <= 2 * stats["packets"]
     assert stats["skipped"] > 0
+    assert 2 <= int(re.search(r"offers=(\d+)", row)[1]) < 100
+    assert lab.log(1).count("owner=1 name=imu.") == 2
     print("PASS pair", stats)
 
 
@@ -366,8 +368,8 @@ def faults(lab):
     thread = threading.Thread(target=forward)
     thread.start()
     try:
-        lab.start(1)
-        lab.start(2)
+        lab.start(1, exports=[(1, "late/*")])
+        lab.start(2, exports=[(1, "late/*")])
         a, b = lab.app(1), lab.app(2)
         for name in "xy":
             assert a("init", name) == b("init", name) == 0
@@ -408,7 +410,7 @@ def faults(lab):
         # datagrams are invalid even with a higher source version.
         old = [p for _, p in frames() if p[60] == 1 and p[80] == 43][-1]
         lab.stop(1)
-        lab.start(1)
+        lab.start(1, exports=[(1, "late/*")])
         a = lab.app(1)
         assert a("init", "x") == a("publish", "x", 44, 32) == 0
         wait(lambda: b("snapshot", "x")[1] == "2c" * 32)
@@ -542,6 +544,25 @@ def faults(lab):
         assert a("set", "x", 55, 1, 0) == a("wait", "x", 1000) == 0
         assert b("poll", 500) == sibling("poll", 500) == [1, [["x", 1, "37", "37"]]]
         print("PASS grant expiry with live heartbeat, late SET rejected after re-admission")
+        # Drop the first route announcements. After the receiver confirms
+        # its mapping, a sustained burst must use only existing route IDs.
+        listener = lab.app(2)
+        assert listener("subscribe", "late/*") > 0
+        blocked.add(7)
+        before = len(seen)
+        a.begin("init", "late/7")
+        wait(lambda: sum(p[5] == 7 for _, p in seen.copy()[before:]) >= 2)
+        blocked.remove(7)
+        assert a.finish() == 0
+        assert a("set", "late/7", 70, 1, 0) == a("wait", "late/7", 800) == 0
+        assert listener("poll", 800) == [1, [["late/7", 1, "46", "46"]]]
+        before = len(seen)
+        assert a("burst", "late/7", 10000) == 0
+        wait(lambda: listener("snapshot", "late/7")[3] == 10000)
+        window = seen.copy()[before:]
+        assert any(p[5] == 17 for _, p in window)
+        assert not any(p[5] == 7 or b"late/7" in p for _, p in window)
+        print("PASS routing OFFER loss, 10000 writes, no new OFFERs or inline names")
         # Before receipt, a disappearing target must fail the current SET.
         blocked.add(18)
         before = len(seen)
@@ -554,7 +575,7 @@ def faults(lab):
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172
             magic, version, kind, flags, size, src, dst, *_ = header.unpack_from(packet)
-            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 17, 18, 19, 20)
+            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 7, 17, 18, 19, 20)
             assert flags == 0 and size == len(packet) - 52 and src + dst == 3
         print("PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout")
         print("PASS SET loss, ACK loss, deduplication, old receipts and target offline")
@@ -616,6 +637,27 @@ def routing(lab):
     assert c("subscribe", "private") > 0 and c("poll", 60) == [0, []]
     assert c("snapshot", "private")[0] == -5
     print("PASS routing", "memif" if PMD else "UDP", "auto discovery, reverse slot order, SET/PUB, exact, static, owner conflict, local isolation")
+
+
+def routing_late_poll(lab):
+    # The first subscriber does not poll while bindings, versions and
+    # another subscription overtake its original registration receipt.
+    for node in (1, 2):
+        lab.start(node, routes=[], exports=[(1, "dev/*")])
+    a, b, late = lab.app(1), lab.app(2), lab.app(2)
+    assert b("subscribe", "dev/*") > 0
+    names = [f"dev/{i}" for i in range(3)]
+    for i, name in enumerate(names):
+        assert a("init", name) == a("publish", name, i + 1, 1) == 0
+    assert late("subscribe", "dev/*") > 0
+    for name in names:
+        wait(lambda: late("snapshot", name)[0] == 0)
+    assert late("poll", 60) == [0, []]
+    assert sorted(b("poll", 800)[1]) == [[name, 1, f"0{i+1}", f"0{i+1}"]
+                                        for i, name in enumerate(names)]
+    assert a("publish", names[0], 4, 1) == 0
+    assert late("poll", 800) == b("poll", 800) == [1, [[names[0], 1, "04", "04"]]]
+    print("PASS routing late first poll, independent registration cutoffs")
 
 
 def routing_restart(lab):
@@ -682,7 +724,12 @@ def routing_mesh(lab):
         assert sender("init", name) == sender("set", name, value, 1, 0) == 0
         assert c("poll", 1000) == [1, [[name, 1, f"0{value}", f"0{value}"]]]
         assert sender("wait", name, 500) == 0
-    print("PASS routing three nodes, no static topics, two owners")
+    # Both destinations should use the same source read in a sampling tick.
+    assert b("subscribe", "dev/a/3") > 0
+    assert a("publish", "dev/a/3", 5, 1) == 0
+    assert b("poll", 1000) == c("poll", 1000) == [1, [["dev/a/3", 1, "05", "05"]]]
+    wait(lambda: re.search(r"reused=[1-9]", lab.log(1)))
+    print("PASS routing three nodes, two owners, shared snapshot for two peers")
 
 
 def wildcard(lab):
@@ -1042,7 +1089,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v19-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v20-{lab.tag}1")
         with arena.open("rb") as f:
             f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096
@@ -1316,12 +1363,16 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(routing, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
+        cases = [(routing, 2), (routing_late_poll, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
             cases.extend([(routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--virtual" in sys.argv:
+            cases = [(case, count) for case, count in cases
+                     if case.__name__.startswith("routing") or
+                     case in (faults, pair, lifecycle, set_bridge, wildcard) and count == 2]
         if "--routing" in sys.argv:
             cases = [(case, count) for case, count in cases if case.__name__.startswith("routing")]
         if "--wildcard" in sys.argv:

@@ -1,8 +1,8 @@
-# Plexus v0.8.3 共享内存设计 · v19
+# Plexus v0.9.0 共享内存设计 · v20
 
 ## 对象和生命周期
 
-`src/lib/shm_protocol.h` 定义本机 v19 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v19`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v19.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
+`src/lib/shm_protocol.h` 定义本机 v20 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v20`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v20.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
 
 `plx_topic_init` 通过进程持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，最多 1024 个 topic，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 
@@ -16,9 +16,13 @@
 
 ## 通配订阅
 
-v19 在通知表末尾给每条控制连接保留一个目录门铃，共增加 128 KiB。`PLXD_OP_WATCH` 登记精确名称或星号模式，可以从空目录开始，无需为模式分配 ring。daemon 按订阅 ID 保存具体成员列表，同时按 topic 索引反向查找 SET 确认对象。字符串匹配只在登记和创建新 topic 时进行。每个订阅 ID 在一个具体 topic 上最多绑定一次。
+v19 起在通知表末尾给每条控制连接保留一个目录门铃，共增加 128 KiB。`PLXD_OP_WATCH` 登记精确名称或星号模式，可以从空目录开始，无需为模式分配 ring。daemon 按订阅 ID 保存具体成员列表，同时按 topic 索引反向查找 SET 确认对象。字符串匹配只在登记和创建新 topic 时进行。每个订阅 ID 在一个具体 topic 上最多绑定一次。
 
 新 topic 的第一份可写映射返回之前，daemon 先固定全部匹配关系和读取起点，再更新目录版本并唤醒等待者。客户端经 `PLXD_SUB_LIST` 分页读取新增成员，直接使用已登记的版本建立各自的游标。即使第一次 `plx_poll` 晚于写入，也能读到新值。连接断开或按 ID 退订时，daemon 移除整个模式下的兴趣位和待确认项，同时保留其他匹配同一 topic 的订阅。
+
+## v20 跨节点订阅起点
+
+每个具体绑定单独保存首次 FILTER_ACK 对应的源 boot 和已提交版本。不同订阅的登记回执共用一项通知元数据。读者第一次轮询时，如果共享回执已被更新的登记覆盖，就通过 PLXD_SUB_ORIGIN 读回自己绑定的起点。未被覆盖的读者直接使用通知表。此查询仅在绑定初始化时需要。升级后一起重启本机 daemon 和应用，数据槽布局保持不变。
 
 ## 确认消息
 
