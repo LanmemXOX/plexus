@@ -76,6 +76,8 @@ struct plx_shm_topic_s {
     uint32_t connection_id;
     int large_fd;
     uint8_t *large;
+    bool explicit_init;
+    size_t reserved[PLX_SHM_SLOT_COUNT];
     plx_shm_topic_t *next;
 };
 
@@ -294,9 +296,18 @@ static void plx_shm_control_close(plx_shm_state_t *state)
     state->connection_known = false;
 }
 
+void plx_backend_invalidate(plx_shm_state_t *state)
+{
+    state->invalid = true;
+    if (state->control_fd >= 0) {
+        (void)shutdown(state->control_fd, SHUT_RDWR);
+    }
+    plx_shm_control_close(state);
+}
+
 /* 通过进程级 SOCK_SEQPACKET 控制连接申请固定 topic 区域。 */
 static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
-                                 size_t max_size,
+                                 size_t max_size, bool explicit_init,
                                  plxd_init_response_t *response, int fds[3])
 {
     union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int) * 3u)]; } control;
@@ -313,7 +324,8 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
     request.magic = PLX_SHM_PROTOCOL_MAGIC;
     request.version = PLX_SHM_PROTOCOL_VERSION;
     request.request_size = sizeof(request);
-    request.operation = max_size ? PLXD_OP_INIT_TOPIC : PLXD_OP_WATCH;
+    request.operation = !max_size ? PLXD_OP_WATCH :
+                        explicit_init ? PLXD_OP_INIT_TOPIC : PLXD_OP_MAP;
     request.max_size = max_size;
     memcpy(request.topic, topic, strlen(topic) + 1u);
     result = plx_shm_control_connect(state);
@@ -362,15 +374,14 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
 
 close_fail:
     /* 控制面失败一律让上下文失效，调用方必须重新 plx_open，避免旧 ID 继续写共享内存。 */
-    state->invalid = true;
-    plx_shm_control_close(state);
+    plx_backend_invalidate(state);
 out:
     return result;
 }
 
 /* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
 static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
-                             size_t max_size, plx_subscription_t *watch)
+                             size_t max_size, plx_subscription_t *watch, bool explicit_init)
 {
     plxd_init_response_t response;
     plx_shm_topic_t *entry = NULL;
@@ -387,7 +398,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
 
     memset(&response, 0, sizeof(response));
     memset(&info, 0, sizeof(info));
-    result = plx_shm_request_topic(state, topic, max_size, &response, fds);
+    result = plx_shm_request_topic(state, topic, max_size, explicit_init, &response, fds);
     if (result != PLX_OK) {
         goto out;
     }
@@ -480,6 +491,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     }
     memcpy(entry->topic, topic, strlen(topic) + 1u);
     entry->requested_size = max_size;
+    entry->explicit_init = explicit_init;
     entry->region_size = response.region_size;
     entry->generation = atomic_load_explicit(&ring->generation,
                                              memory_order_acquire);
@@ -501,6 +513,11 @@ map_fail:
     rv = munmap(ring, mapping_size);
     (void)rv; /* 映射失败路径不覆盖首个错误。 */
 out:
+    /* A successful reply already holds references on the server. If
+     * mapping failed, disconnect instead of silently leaking its quota. */
+    if (result != PLX_OK && response.status == PLX_OK && fds[0] >= 0) {
+        plx_backend_invalidate(state);
+    }
     for (i = 0u; i < 3u; i++) {
         if (fds[i] >= 0) {
             (void)close(fds[i]);
@@ -667,7 +684,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
     plx_shm_ring_t *ring = entry->ring;
     plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
     plx_shm_slot_t *slot = NULL;
-    plx_msg_t msg;
+    plx_msg_t msg = {0};
     uint64_t ctrl, seq, stamp, age, elapsed, now, boot;
     uint64_t mask = UINT64_C(1) << (entry->connection_id % 64u);
     _Atomic uint64_t *pins = NULL;
@@ -728,23 +745,59 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
             result = PLX_ERR_LIMIT;
             break;
         }
+        now = plx_now_ns();
+        elapsed = now >= stamp ? now - stamp : 0u;
+        info->age_ns = elapsed > UINT64_MAX - age ? UINT64_MAX : age + elapsed;
         if (subscription != NULL) {
             subscription->cursor = info->version;
             msg.topic = subscription->topic;
             msg.len = info->len;
+            msg.kind = PLX_MSG_PUB;
+            msg.remote = info->remote;
+            msg.version = info->version;
+            msg.source_version = info->source_version;
+            msg.stamp_ns = stamp;
+            msg.age_ns = info->age_ns;
             subscription->callback(&msg, subscription->user_data);
             if (pins != NULL) {
                 (void)atomic_fetch_and(pins, ~mask);
             }
-        } else {
-            now = plx_now_ns();
-            elapsed = now >= stamp ? now - stamp : 0u;
-            info->age_ns = elapsed > UINT64_MAX - age ? UINT64_MAX : age + elapsed;
         }
         result = PLX_OK;
         break;
     }
     return result;
+}
+
+static int plx_refresh_watch(plx_shm_state_t *state, plx_subscription_t *watch);
+
+/* On a cache miss, a watch may have received its first match before poll.
+ * Never mutate the list from a callback in the middle of a scan. */
+static int plx_lookup_read(plx_ctx_t *plx, const char *topic, plx_shm_topic_t **entry)
+{
+    plx_shm_state_t *state = &plx->shm;
+    plx_subscription_t *sub;
+
+    if (state->invalid) {
+        return PLX_ERR_PROTO;
+    }
+    *entry = plx_shm_find_topic(state, topic);
+    if (!*entry && !atomic_load(&plx->poll_guard)) {
+        for (sub = plx->subscriptions; sub; sub = sub->next) {
+            if (sub->watch && sub->watch_revision !=
+                atomic_load(&state->meta[PLXD_WATCH_INDEX(state->connection_id)].watch_revision)) {
+                int result = plx_refresh_watch(state, sub);
+                if (result != PLX_OK) {
+                    return result;
+                }
+                *entry = plx_shm_find_topic(state, topic);
+                if (*entry) {
+                    break;
+                }
+            }
+        }
+    }
+    return PLX_OK;
 }
 
 /* 无游标读取，详见公共头文件。 */
@@ -754,8 +807,10 @@ int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
     int result = PLX_ERR_INVAL;
 
     if (plx != NULL && data != NULL && info != NULL && plx_internal_valid_topic(topic, NULL)) {
-        entry = plx_shm_find_topic(&plx->shm, topic);
-        result = plx_backend_snapshot_entry(plx, entry, data, capacity, info);
+        result = plx_lookup_read(plx, topic, &entry);
+        if (result == PLX_OK) {
+            result = plx_backend_snapshot_entry(plx, entry, data, capacity, info);
+        }
     }
     return result;
 }
@@ -804,7 +859,7 @@ static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscript
 {
     plxd_set_request_t request = {0};
     plxd_set_reply_t reply;
-    plx_msg_t msg;
+    plx_msg_t msg = {0};
     int result;
 
     request.op = PLXD_SET_READ;
@@ -816,6 +871,9 @@ static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscript
         msg.topic = subscription->topic;
         msg.data = reply.data;
         msg.len = reply.len;
+        msg.kind = PLX_MSG_SET;
+        msg.remote = subscription->topic_entry->ring->mirror;
+        msg.delivery_id = reply.id;
         subscription->callback(&msg, subscription->user_data);
         *received = true;
         request.op = PLXD_SET_ACK;
@@ -920,7 +978,7 @@ static int plx_add_match(plx_shm_state_t *state, plx_subscription_t *watch,
     topic = state->meta[match->index].topic;
     entry = plx_shm_find_topic(state, topic);
     if (!entry) {
-        result = plx_shm_map_topic(state, topic, match->size, NULL);
+        result = plx_shm_map_topic(state, topic, match->size, NULL, false);
         if (result != PLX_OK) {
             return result;
         }
@@ -1091,32 +1149,48 @@ void plx_backend_init(plx_ctx_t *plx)
     state->waitv_supported = true;
 }
 
-/*
- * 功能：释放所有 topic 映射、控制连接和全局 arena fd。
- * 入参 plx：已初始化的上下文，不得为空。
- * 返回值：无。
- */
+static void plx_unmap_entry(plx_shm_topic_t *entry)
+{
+    if (entry->large) {
+        (void)munmap(entry->large, entry->requested_size * PLX_SHM_SLOT_COUNT);
+        (void)close(entry->large_fd);
+    }
+    (void)munmap(entry->ring, (size_t)entry->region_size);
+    free(entry);
+}
+
+/* No reader can be inside a callback during unsubscribe. A later watch
+ * page can map the same name again if that binding was not fetched yet. */
+void plx_backend_prune(plx_ctx_t *plx)
+{
+    plx_shm_state_t *state = &plx->shm;
+    plx_shm_topic_t **link = &state->topics;
+    plx_subscription_t *sub;
+
+    while (*link) {
+        plx_shm_topic_t *entry = *link;
+        for (sub = plx->subscriptions; sub && sub->topic_entry != entry; sub = sub->next) {
+        }
+        if (entry->explicit_init || sub) {
+            link = &entry->next;
+        } else {
+            *link = entry->next;
+            if (state->last_topic == entry) {
+                state->last_topic = NULL;
+            }
+            plx_unmap_entry(entry);
+        }
+    }
+}
+
 void plx_backend_destroy(plx_ctx_t *plx)
 {
     plx_shm_state_t *state = &plx->shm;
-    plx_shm_topic_t *entry = NULL;
-    plx_shm_topic_t *next = NULL;
-    int rv = 0;
-
-    entry = state->topics;
-    while (entry != NULL) {
-        next = entry->next;
-        if (entry->large != NULL) {
-            (void)munmap(entry->large, entry->requested_size * PLX_SHM_SLOT_COUNT);
-            (void)close(entry->large_fd);
-        }
-        rv = munmap(entry->ring, (size_t)entry->region_size);
-        (void)rv; /* 继续释放剩余 topic。 */
-        free(entry);
-        entry = NULL;
-        entry = next;
+    while (state->topics) {
+        plx_shm_topic_t *entry = state->topics;
+        state->topics = entry->next;
+        plx_unmap_entry(entry);
     }
-    state->topics = NULL;
     state->last_topic = NULL;
     plx_shm_control_close(state);
     if (state->meta != NULL) {
@@ -1173,10 +1247,20 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
             result = PLX_ERR_INVAL;
         } else if (!ready) {
             result = PLX_ERR_NOTFOUND;
+        } else if (!entry->explicit_init) {
+            plxd_init_response_t response;
+            int fds[3] = {-1, -1, -1};
+            result = plx_shm_request_topic(state, topic, max_size, true, &response, fds);
+            for (unsigned i = 0u; i < 3u; i++) {
+                if (fds[i] >= 0) {
+                    (void)close(fds[i]);
+                }
+            }
+            entry->explicit_init = result == PLX_OK;
         }
         goto out;
     }
-    result = plx_shm_map_topic(state, topic, max_size, NULL);
+    result = plx_shm_map_topic(state, topic, max_size, NULL, true);
     if (result == PLX_OK && !state->importer) {
         entry = plx_shm_find_topic(state, topic);
         if (!entry->ring->mirror && entry->meta->discovery_ms) {
@@ -1265,10 +1349,17 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
                 my_version + 1u, memory_order_acq_rel, memory_order_relaxed));
     my_version++;
     if (len > PLX_MAX_PAYLOAD) {
-        if (posix_fallocate(entry->large_fd, slot_idx * entry->requested_size, len) != 0) {
-            atomic_store_explicit(&ring->owner[slot_idx], 0u, memory_order_release);
-            result = PLX_ERR_NOMEM;
-            goto out;
+        /* Each mapping remembers only extents it reserved successfully.
+         * The backing file never shrinks during a topic generation. */
+        size_t used = entry->reserved[slot_idx];
+        if (len > used) {
+            if (posix_fallocate(entry->large_fd, slot_idx * entry->requested_size + used,
+                                len - used) != 0) {
+                atomic_store_explicit(&ring->owner[slot_idx], 0u, memory_order_release);
+                result = PLX_ERR_NOMEM;
+                goto out;
+            }
+            entry->reserved[slot_idx] = len;
         }
         memcpy(entry->large + slot_idx * entry->requested_size, data, len);
     } else {
@@ -1336,7 +1427,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
             return PLX_ERR_PROTO;
         }
         subscription->set_slot = UINT32_MAX;
-        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription);
+        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription, false);
         if (result == PLX_OK) {
             result = plx_refresh_watch(state, subscription);
         }
@@ -1460,7 +1551,10 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
         result = PLX_ERR_PROTO;
         goto out;
     }
-    entry = plx_shm_find_topic(state, topic);
+    result = plx_lookup_read(plx, topic, &entry);
+    if (result != PLX_OK) {
+        goto out;
+    }
     ready = plx_shm_topic_ready(entry);
     if (!ready) {
         result = PLX_ERR_NOTFOUND;
@@ -1622,6 +1716,9 @@ static int plx_shm_wait_once(plx_ctx_t *plx, plx_shm_state_t *state,
                                   deadline != NULL ? &remaining : NULL);
 
 leave_wait:
+    if (state->invalid) {
+        return result;
+    }
     for (index = 0u; index < count; index++) {
         plx_shm_waiter_leave(state, rings[index]);
     }

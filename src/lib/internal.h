@@ -100,6 +100,8 @@ extern void (*plx_test_hook)(int stage, uint64_t position);
 /* 以下为后端实现钩子，语义与公共头文件一致：
  * 前两个管理内嵌状态，其余用于映射、收发及统计。 */
 void plx_backend_init(plx_ctx_t *plx);
+void plx_backend_invalidate(plx_shm_state_t *state);
+void plx_backend_prune(plx_ctx_t *plx);
 void plx_backend_destroy(plx_ctx_t *plx);
 int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,

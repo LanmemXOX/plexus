@@ -19,6 +19,7 @@
  *   2026-12-31 v18 独立 SET 槽、网络订阅登记回执和启动发现。
  *   2026-12-31 v19 通配订阅成员列表和目录变化通知。
  *   2026-12-31 v20 允许查询每个订阅登记的初始源版本。
+ *   v21 区分显式初始化与订阅自动映射，退订释放自动映射。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -31,7 +32,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 20u
+#define PLX_SHM_PROTOCOL_VERSION 21u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -47,11 +48,12 @@
 
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_OP_WATCH 2u
+#define PLXD_OP_MAP 3u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v20"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v20.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v20.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v21"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v21.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v21.lock"
 
 enum {
     PLX_SHM_RING_READY = 1

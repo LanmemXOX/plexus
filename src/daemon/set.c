@@ -63,6 +63,7 @@ struct plxd_sets_s {
     uint32_t imports[PLXD_IDS + 1u], exports[PLXD_IDS + 1u];
     uint64_t peers[PLXD_IDS + 1u][PLXD_IDS + 1u]; /* route, peer -> join epoch */
     uint64_t targets[PLXD_IDS + 1u];
+    uint64_t requested[PLXD_IDS + 1u];
     uint64_t serial, revision, revisions[PLXD_IDS + 1u];
     _Atomic bool changed;
     uint32_t discovery_ms;
@@ -243,13 +244,21 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
 
 /* On input, a nonzero revision denotes a mirror. Assign the actual
  * registration revision while holding the same lock as FILTER generation. */
-static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_t *match)
+static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_t *match,
+                     plxd_attach_fn attach, void *state)
 {
     plxd_binding_t *b = calloc(1u, sizeof(*b));
     plx_meta_t *meta = &s->meta[match->index];
 
     if (!b) {
         return PLX_ERR_NOMEM;
+    }
+    if (attach) {
+        int result = attach(state, sub->client, match->index);
+        if (result != PLX_OK) {
+            free(b);
+            return result;
+        }
     }
     b->client = sub->client;
     b->slot = sub->slot;
@@ -333,7 +342,7 @@ int plxd_sets_watch(plxd_sets_t *s, unsigned client, const char *pattern,
         s->watches = sub;
         *slot = sub->slot;
         for (i = 0u; i < count; i++) {
-            result = plxd_bind(s, sub, &matches[i]);
+            result = plxd_bind(s, sub, &matches[i], NULL, NULL);
             if (result != PLX_OK) {
                 plxd_drop_slot(s, client, sub->slot);
                 break;
@@ -358,10 +367,7 @@ void plxd_sets_expand(plxd_sets_t *s, const plxd_match_t *match,
         if (!plxd_matches(sub->pattern, s->meta[match->index].topic)) {
             continue;
         }
-        result = attach(state, sub->client, match->index);
-        if (result == PLX_OK) {
-            result = plxd_bind(s, sub, match);
-        }
+        result = plxd_bind(s, sub, match, attach, state);
         if (result != PLX_OK) {
             sub->error = result;
         }
@@ -496,7 +502,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
 
         result = plxd_new_subscription(s, client, &sub);
         if (result == PLX_OK) {
-            result = plxd_bind(s, sub, &match);
+            result = plxd_bind(s, sub, &match, NULL, NULL);
             if (result != PLX_OK) {
                 plxd_drop_slot(s, client, sub->slot);
             } else {
@@ -575,9 +581,8 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
 }
 
 bool plxd_sets_request(plxd_sets_t *s, const plxd_set_request_t *r, unsigned client,
-                       int fd, int route, const plx_set_slot_t *slot)
+                       plxd_set_reply_t *reply, int route, const plx_set_slot_t *slot)
 {
-    plxd_set_reply_t reply = {0};
     plx_meta_t *meta = &s->meta[r->index];
     int result = PLX_ERR_INVAL;
     bool keep = true;
@@ -596,14 +601,10 @@ bool plxd_sets_request(plxd_sets_t *s, const plxd_set_request_t *r, unsigned cli
             }
         }
     } else {
-        reply.status = plxd_subscription(s, client, r, &reply, route);
+        reply->status = plxd_subscription(s, client, r, reply, route);
         plxd_collect(s);
     }
     (void)pthread_mutex_unlock(&s->lock);
-    if (r->op != PLXD_SET_BEGIN) {
-        keep = send(fd, &reply, PLXD_SET_REPLY_SIZE + reply.len, MSG_NOSIGNAL | MSG_DONTWAIT) ==
-               (ssize_t)(PLXD_SET_REPLY_SIZE + reply.len);
-    }
     return keep;
 }
 
@@ -649,7 +650,7 @@ bool plxd_sets_changed(plxd_sets_t *s)
 }
 
 /* Read the complete filter and its revision as one snapshot. */
-uint64_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision)
+uint64_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *joins)
 {
     unsigned route;
     uint64_t mask = 0u;
@@ -657,10 +658,32 @@ uint64_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision)
     (void)pthread_mutex_lock(&s->lock);
     *revision = s->revision;
     PLXD_EACH(route) {
-        if (s->imports[route] &&
-            PLXD_SET_LOCAL(atomic_load(&s->meta[s->imports[route] - 1u].set_members))) {
-            mask |= PLXD_BIT(route);
+        plxd_binding_t *head, *pending;
+        unsigned index;
+        if (!s->imports[route]) {
+            continue;
         }
+        index = s->imports[route] - 1u;
+        head = s->bindings[index];
+        if (!head) {
+            s->requested[route] = 0u;
+            continue;
+        }
+        /* Retain the first outstanding registration until its ACK arrives.
+         * Later subscribers get a separate cutoff, even on the same route. */
+        pending = NULL;
+        if (s->requested[route] > atomic_load(&s->meta[index].filter_revision)) {
+            for (pending = head; pending && pending->joined > s->requested[route]; pending = pending->peer) {
+            }
+            if (pending && pending->boot) {
+                pending = NULL;
+            }
+        }
+        if (!pending) {
+            s->requested[route] = head->joined;
+        }
+        joins[route] = s->requested[route];
+        mask |= PLXD_BIT(route);
     }
     (void)pthread_mutex_unlock(&s->lock);
     return mask;
@@ -704,22 +727,32 @@ void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask)
 void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
                        uint64_t boot, uint64_t floor)
 {
-    unsigned index = s->imports[route] - 1u;
-    plx_meta_t *meta = &s->meta[index];
+    unsigned index;
+    plx_meta_t *meta;
     plxd_binding_t *b;
 
+    (void)pthread_mutex_lock(&s->lock);
+    if (!route || route > PLXD_IDS || !s->imports[route]) {
+        (void)pthread_mutex_unlock(&s->lock);
+        return;
+    }
+    index = s->imports[route] - 1u;
+    meta = &s->meta[index];
     if (revision <= atomic_load(&meta->filter_revision)) {
+        (void)pthread_mutex_unlock(&s->lock);
         return;
     }
     /* A later registration can replace the shared watermark before an
      * earlier reader ever polls. Preserve the first confirmed cutoff for
      * that binding, including when its mapping has not yet been fetched. */
-    (void)pthread_mutex_lock(&s->lock);
     for (b = s->bindings[index]; b; b = b->peer) {
         if (!b->boot && b->match.revision && b->match.revision <= revision) {
             b->boot = boot;
             b->floor = floor;
         }
+    }
+    if (s->bindings[index] && s->bindings[index]->joined > revision) {
+        atomic_store(&s->changed, true);
     }
     (void)pthread_mutex_unlock(&s->lock);
     plxd_confirm(meta, revision, boot, floor);
@@ -835,7 +868,7 @@ bool plxd_sets_ack(plxd_sets_t *s, unsigned route, unsigned peer, uint64_t id,
     if (matches && status != PLX_ERR_BUSY) {
         d->targets &= ~PLXD_BIT(peer);
         if (status != PLX_OK) {
-            d->status = status;
+            d->status = status == PLX_ERR_NOTFOUND ? PLX_ERR_DELIVERY : status;
         }
         plxd_collect(s);
     }

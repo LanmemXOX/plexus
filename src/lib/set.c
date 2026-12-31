@@ -49,8 +49,7 @@ int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_se
             goto out;
         }
     }
-    state->invalid = true;
-    (void)shutdown(state->control_fd, SHUT_RDWR);
+    plx_backend_invalidate(state);
 out:
     return result;
 }
@@ -101,6 +100,12 @@ int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t 
                     result = PLX_OK;
                 } else {
                     result = plx_set_send(state->control_fd, request);
+                    if (result == PLX_ERR_IO) {
+                        /* The daemon reclaims the reservation on disconnect.
+                         * The old connection ID may already have been reused. */
+                        plx_backend_invalidate(state);
+                        break;
+                    }
                 }
             }
             if (result != PLX_OK) {

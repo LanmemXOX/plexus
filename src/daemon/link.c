@@ -130,6 +130,15 @@ out:
     return ok;
 }
 
+/* Export rules form an unordered set. Canonicalize before hashing. */
+static int plxd_compare_rules(const void *a, const void *b)
+{
+    const plxd_route_t *x = a, *y = b;
+
+    return x->owner == y->owner ? strcmp(x->name, y->name) :
+           x->owner < y->owner ? -1 : 1;
+}
+
 /* Static topic IDs allow one exact 64-bit filter per node. A mismatch in
  * ownership or catalog fails the handshake instead of reinterpreting IDs. */
 bool plxd_parse_config(plxd_config_t *cfg, const char *file)
@@ -183,6 +192,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
             cfg->catalog = cfg->catalog * UINT64_C(1099511628211) + i * 128u + cfg->routes[i].owner;
         }
     }
+    qsort(cfg->rules, cfg->rule_count, sizeof(cfg->rules[0]), plxd_compare_rules);
     for (i = 0u; i < cfg->rule_count; i++) {
         const plxd_route_t *rule = &cfg->rules[i];
         if (!(cfg->nodes & PLXD_BIT(rule->owner))) {

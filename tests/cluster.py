@@ -28,7 +28,9 @@ U = c.c_uint64
 
 
 class Message(c.Structure):
-    _fields_ = [("topic", S), ("data", P), ("size", Z)]
+    _fields_ = [("topic", S), ("data", P), ("size", Z), ("kind", c.c_uint32),
+                ("remote", c.c_uint32), ("version", U), ("source", U),
+                ("stamp", U), ("age", U), ("delivery", U)]
 
 
 class Snapshot(c.Structure):
@@ -40,11 +42,14 @@ def client_loop():
     lib = c.CDLL(str(BUILD / "lib/libplexus.so"))
     callback = c.CFUNCTYPE(None, c.POINTER(Message), P)
     received = []
-    pin_test = hold = False
+    pin_test = hold = metadata = False
 
     @callback
     def record(msg, _):
         m = msg.contents
+        if metadata:
+            received.append([m.kind, m.remote, m.version, m.source, m.stamp, m.age, m.delivery])
+            return
         if hold:
             print(json.dumps("in callback"), flush=True)
             sys.stdin.readline()
@@ -84,7 +89,8 @@ def client_loop():
         elif op == "set":
             payload = bytes([args[0]]) * args[1]
             result = publish_set(ctx, name, payload, len(payload), args[2])
-        elif op in ("poll", "pin", "hold"):
+        elif op in ("poll", "pin", "hold", "meta"):
+            metadata = op == "meta"
             hold = op == "hold"
             pin_test = op == "pin"
             received.clear()
@@ -135,7 +141,7 @@ class Lab:
     def log(self, i):
         return (self.path / f"{i}.log").read_text()
 
-    def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), **kw):
+    def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), network=False, **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
@@ -160,7 +166,7 @@ class Lab:
             cpu = sorted(os.sched_getaffinity(0))[i - 1]
             lines.append(f"dpdk {cpu} net_memif0,role={role},socket={self.tag},mac=02:00:00:00:00:0{i}")
         cfg.write_text("\n".join(lines) + "\n")
-        args = [BIN] if kw else [BIN, "--net", cfg]
+        args = [BIN] if kw and not network else [BIN, "--net", cfg]
         for k, v in kw.items():
             args += ["--" + k.replace("_", "-"), str(v)]
         with (self.path / f"{i}.log").open("w") as log:
@@ -197,7 +203,7 @@ class Lab:
         if p.poll() is None:
             p.send_signal(signal.SIGKILL if crash else signal.SIGTERM)
         rc = p.wait(timeout=6)
-        assert rc == (-9 if crash else 0), self.log(i)
+        assert rc == (-9 if crash else 0), (rc, self.log(i))
 
     def cleanup(self):
         for p in self.clients:
@@ -497,11 +503,19 @@ def faults(lab):
         assert c("subscribe", "y") > 0
         assert a("publish", "y", 53, 1) == 0
         wait(lambda: c("snapshot", "y")[1] == "35")
+        # An unrelated X registration while Y's receipt is lost must
+        # never move Y's original cutoff beyond the second publication.
+        extra = lab.app(2)
+        before = len(seen)
+        assert extra("subscribe", "x") > 0
+        wait(lambda: any(p[5] == 6 and p[10] == 1 for _, p in seen.copy()[before:]))
         c.begin("poll", 1500)
         assert not c.ready()
         blocked.remove(6)
         assert c.finish() == [1, [["y", 1, "35", "35"]]]
-        print("PASS FILTER_ACK loss, immutable registration watermark and wakeup")
+        extra.process.stdin.close()
+        extra.process.wait(timeout=2)
+        print("PASS FILTER_ACK loss, independent topic watermarks and wakeup")
         # Delay a SET past process replacement while a sibling keeps the
         # interest bit high. Only the original surviving slot may execute it.
         sibling = lab.app(2)
@@ -575,7 +589,7 @@ def faults(lab):
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172
             magic, version, kind, flags, size, src, dst, *_ = header.unpack_from(packet)
-            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 7, 17, 18, 19, 20)
+            assert magic == b"PLX1" and version == 3 and kind in (1, 2, 3, 4, 5, 6, 7, 17, 18, 19, 20)
             assert flags == 0 and size == len(packet) - 52 and src + dst == 3
         print("PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout")
         print("PASS SET loss, ACK loss, deduplication, old receipts and target offline")
@@ -607,7 +621,7 @@ def routing(lab):
     rules = [(1, "node-info/*"), (2, "reply/*"), (2, "node-info/conflict*")]
     args = dict(routes=[(1, "fixed")], exports=rules)
     lab.start(1, **args)
-    lab.start(2, **args)
+    lab.start(2, **dict(args, exports=list(reversed(rules))))
     a, b = lab.app(1), lab.app(2)
     first, second = "node-info/7", "node-info/cpu/rate"
     assert b("subscribe", "node-info/*") > 0
@@ -636,6 +650,15 @@ def routing(lab):
     assert a("init", "private") == a("publish", "private", 12, 1) == 0
     assert c("subscribe", "private") > 0 and c("poll", 60) == [0, []]
     assert c("snapshot", "private")[0] == -5
+    assert a("publish", "fixed", 13, 1) == 0
+    status, messages = b("meta", 1000)
+    assert status == 1 and len(messages) == 1, messages
+    meta = messages[0]
+    assert meta[:4] == [1, 1, 1, 1] and meta[4] > 0 and meta[5] >= 0 and meta[6] == 0, meta
+    assert a("set", "fixed", 14, 1, 0) == 0
+    status, messages = b("meta", 1000)
+    assert status == 1 and len(messages) == 1, messages
+    assert messages[0][:6] == [2, 1, 0, 0, 0, 0] and messages[0][6] > 0
     print("PASS routing", "memif" if PMD else "UDP", "auto discovery, reverse slot order, SET/PUB, exact, static, owner conflict, local isolation")
 
 
@@ -1089,7 +1112,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v20-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v21-{lab.tag}1")
         with arena.open("rb") as f:
             f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096
@@ -1259,17 +1282,17 @@ def handshake(lab):
         peer.settimeout(2)
         lab.start(1)
 
-        def reply(version=2, wrong_session=False):
+        def reply(version=3, wrong_session=False):
             hello, addr = peer.recvfrom(1500)
             assert addr == ("127.0.0.1", lab.ports[1])
             fields = header.unpack_from(hello)
-            assert fields[:7] == (b"PLX1", 2, 1, 0, 2, 1, 2)
-            assert hello[header.size:] == b"\x02\x02"
+            assert fields[:7] == (b"PLX1", 3, 1, 0, 2, 1, 2)
+            assert hello[header.size:] == b"\x03\x03"
             catalog, challenge, dest, seq, boot = fields[7:]
             assert challenge and not dest and seq and boot
             echo = challenge ^ int(wrong_session)
             frame = header.pack(b"PLX1", version, 2, 0, 1, 2, 1, catalog, 1234, echo, seq, 987)
-            peer.sendto(frame + b"\x02", addr)
+            peer.sendto(frame + b"\x03", addr)
 
         reply(version=1)
         reply(wrong_session=True)
@@ -1338,6 +1361,102 @@ def growth(lab):
     print("PASS growth through 1537 topics, held mappings, large capacity")
 
 
+def review_disconnect(lab):
+    lab.start(1, arena_bytes=67108864)
+    a, b = lab.app(1), lab.app(1)
+    assert a("init", "cmd") == 0 and b("subscribe", "cmd") > 0
+    lab.stop(1, crash=True)
+    assert a("set", "cmd", 1, 1, 0) == -12
+    assert a("publish", "cmd", 2, 1) == a("wait", "cmd", 0) == -9
+    lab.start(1, arena_bytes=67108864)
+    assert a("init", "cmd") == -9
+    print("PASS disconnected SET invalidates the old context")
+
+
+def review_quota(lab):
+    lab.start(1, client_bytes=65536)
+    rx, a, b = lab.app(1), lab.app(1), lab.app(1)
+    assert a("init", "a") == b("init", "b") == 0
+    x = rx("subscribe", "a*")
+    y = rx("subscribe", "a")
+    assert 0 < x < y and rx("unsubscribe", x) == 0
+    assert rx("subscribe", "b") == -7
+    assert a("publish", "a", 9, 1) == 0
+    assert rx("poll", 200) == [1, [["a", 1, "09", "09"]]]
+    assert rx("unsubscribe", y) == 0
+    for name in ("b", "a") * 8:
+        sub = rx("subscribe", name)
+        assert sub > 0 and rx("unsubscribe", sub) == 0, (name, sub)
+    sub = rx("subscribe", "a")
+    assert sub > 0 and rx("init", "a") == rx("unsubscribe", sub) == 0
+    assert rx("publish", "a", 1, 1) == 0 and rx("subscribe", "b") == -7
+    print("PASS automatic mapping release, overlap and explicit pin")
+
+
+def review_unpolled(lab):
+    lab.start(1, client_bytes=65536)
+    rx, a = lab.app(1), lab.app(1)
+    sub = rx("subscribe", "new/*")
+    assert sub > 0
+    assert a("init", "new/1") == a("publish", "new/1", 1, 1) == 0
+    assert rx("snapshot", "new/1")[:2] == [0, "01"]
+    assert rx("poll", 0) == [1, [["new/1", 1, "01", "01"]]]
+    assert rx("unsubscribe", sub) == 0 and rx("snapshot", "new/1")[0] == -5
+    assert rx("init", "next") == 0
+    print("PASS first snapshot before poll does not advance watch cursor")
+
+
+def review_overflow(lab):
+    # The receiver has one extra local name, so it cannot accept the last OFFER.
+    args = dict(routes=[(1, f"fixed/{i}") for i in range(63)], exports=[(1, "f/*")])
+    lab.start(2, **args)
+    b = lab.app(2)
+    assert b("init", "f/occupied") == 0
+    lab.start(1, **args)
+    a = lab.app(1)
+    wait(lambda: "allowed=1" in lab.log(1))
+    assert a("init", "f/overflow") == a("publish", "f/overflow", 1, 1) == 0
+    wait(lambda: any(3 <= int(v) for v in re.findall(r"offers=(\d+)", lab.log(1))))
+    offers = int(re.findall(r"offers=(\d+)", lab.log(1))[-1])
+    assert offers <= 8, offers
+    assert b("subscribe", "fixed/0") > 0
+    assert a("init", "fixed/0") == a("set", "fixed/0", 8, 1, 0) == 0
+    assert b("poll", 600) == [1, [["fixed/0", 1, "08", "08"]]]
+    print("PASS full remote table, OFFER backoff and existing route delivery", offers)
+
+
+def review_offline(lab):
+    args = dict(routes=[], exports=[(1, "s/*")])
+    for i in (1, 2):
+        lab.start(i, **args)
+    a, b = lab.app(1), lab.app(2)
+    assert b("subscribe", "s/*") > 0
+    wait(lambda: "allowed=1" in lab.log(1))
+    assert a("init", "s/0") == 0
+    start = time.monotonic()
+    for i in range(1, 5):
+        assert a("init", f"s/{i}") == 0
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.85, elapsed  # four full leases would take 1.12 s
+    assert a("set", "s/4", 9, 1, 0) == 0
+    assert b("poll", 800) == [1, [["s/4", 1, "09", "09"]]]
+    print("PASS offline third peer, four registrations in", round(elapsed, 3), "s")
+
+
+def review_worker(lab):
+    args = dict(routes=[], exports=[(1, "w/*")], network=True, client_bytes=65536)
+    for i in (1, 2):
+        lab.start(i, **args)
+    for i in range(3):
+        a, b = lab.app(1), lab.app(2)
+        name = f"w/{i}"
+        assert b("subscribe", name) > 0 and a("init", name) == 0
+        assert a("set", name, 5, 1, 0) == 0
+        assert b("poll", 600) == [1, [[name, 1, "05", "05"]]]
+        assert a("init", "other") == -7
+    print("PASS network worker independent of per-client quota")
+
+
 def memory(lab):
     lab.start(1, client_bytes=2200000, arena_bytes=131072)
     a, b = lab.app(1), lab.app(1)
@@ -1368,7 +1487,8 @@ if __name__ == "__main__":
             cases.extend([(routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
-                          (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+                          (mesh, 3), (faults, 2), (review_disconnect, 1), (review_quota, 1), (review_offline, 3),
+                          (review_worker, 2), (review_unpolled, 1), (review_overflow, 2), (memory, 1), (admission_only, 2), (growth, 1)])
         if "--virtual" in sys.argv:
             cases = [(case, count) for case, count in cases
                      if case.__name__.startswith("routing") or
@@ -1381,6 +1501,9 @@ if __name__ == "__main__":
             cases = [(case, count) for case, count in cases if case in (lifecycle, exact_discovery)]
         if "--set" in sys.argv:
             cases = [(case, count) for case, count in cases if case in (lifecycle, set_local, set_writers, set_bridge, faults, mesh)]
+        if "--review" in sys.argv:
+            cases = [(case, count) for case, count in cases
+                     if case.__name__.startswith("review_") or case == faults]
         for case, count in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 lab = Lab(Path(tmp), count)

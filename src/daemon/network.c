@@ -17,10 +17,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#define WIRE_VERSION 2u
+#define WIRE_VERSION 3u
 #define HEADER 52u
 #define FILTER_BYTES 24u
-_Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * 8u <= PLXD_MTU, "filter receipt fits");
+#define FILTER_PREFIX (FILTER_BYTES + 8u)
+#define FILTER_MAX (FILTER_PREFIX + PLXD_IDS * 8u)
+#define RECEIPT_ITEM 16u
+_Static_assert(HEADER + FILTER_MAX <= PLXD_MTU, "route revisions fit");
+_Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * RECEIPT_ITEM <= PLXD_MTU, "filter receipt fits");
 #define ITEM 20u
 #define MAX_SAMPLE (PLXD_MTU - HEADER - 8u - ITEM)
 #define GRANT_BYTES (16u + PLXD_IDS * 8u)
@@ -41,7 +45,12 @@ typedef struct plxd_peer_s {
     uint8_t local[PLXD_IDS + 1u];
     uint64_t hello, echo, last_seen, last_request, request, reply, granted;
     uint64_t filter_seq, filter_time, filter, data_seq;
-    uint64_t revision, floor[PLXD_IDS + 1u];
+    uint64_t revision, floor[PLXD_IDS + 1u], joined[PLXD_IDS + 1u];
+    uint64_t offer_due[PLXD_IDS + 1u];
+    unsigned offer_shift[PLXD_IDS + 1u];
+    uint64_t deferred_seq, deferred_at;
+    size_t deferred_len;
+    uint8_t deferred[FILTER_MAX];
     uint64_t sent[PLXD_IDS + 1u], sent_at[PLXD_IDS + 1u];
 } plxd_peer_t;
 
@@ -51,6 +60,7 @@ typedef struct plxd_sample_s {
 
 struct plxd_net_s {
     plxd_config_t cfg;
+    bool quiet;
     /* The control thread appends immutable entries. The network thread
      * only reads entries after acquiring the corresponding published bit. */
     plxd_route_t directory[PLXD_IDS + 1u];
@@ -80,7 +90,9 @@ struct plxd_net_s {
     uint64_t reads, reused, offers;
     uint64_t boot, seq, now, domain, members, local_filter, visible;
     uint64_t boots[PLXD_IDS + 1u];
-    uint64_t revision, discovered;
+    uint64_t revision, discovered, joins[PLXD_IDS + 1u];
+    uint64_t discovery_due[PLXD_IDS + 1u], load_due[PLXD_IDS + 1u];
+    uint64_t filter_retry, retry_due[PLXD_IDS + 1u];
     uint64_t tx, rx, invalid, errors, expired, denied, drops, duplicates;
     uint64_t packets, bytes, items, skipped, applied, oversize, unconfirmed;
 };
@@ -150,6 +162,10 @@ static void plxd_clear_filter(plxd_net_t *n, unsigned id, bool offline)
         n->discovered &= ~PLXD_BIT(id);
         p->revision = 0u;
         p->known = p->confirmed = 0u;
+        p->deferred_seq = 0u;
+        memset(p->joined, 0, sizeof(p->joined));
+        memset(p->offer_due, 0, sizeof(p->offer_due));
+        memset(p->offer_shift, 0, sizeof(p->offer_shift));
         memset(p->local, 0, sizeof(p->local));
         (void)plxd_sets_filter(n->sets, id, 0u, 0u);
     }
@@ -252,15 +268,22 @@ static unsigned plxd_local(const plxd_net_t *n, unsigned peer, unsigned wire)
 
 /* Map each concrete name once. Never expose a route to the data plane
  * before its mapping and matching SET subscriptions are available. */
-static bool plxd_load(plxd_net_t *n)
+static void plxd_load(plxd_net_t *n)
 {
     uint64_t added = atomic_load(&n->published) & ~n->loaded;
     while (added) {
         unsigned i = 1u + (unsigned)__builtin_ctzll(added);
         const plxd_route_t *r = &n->directory[i];
+        added &= added - 1u;
+        if (n->now < n->load_due[i]) {
+            continue;
+        }
         if (plx_topic_init(n->ctx, r->name, 65536u) != PLX_OK) {
-            fprintf(stderr, "plexusd: cannot map route %s\n", r->name);
-            return false;
+            if (!n->load_due[i]) {
+                fprintf(stderr, "plexusd: cannot map route %s, retrying\n", r->name);
+            }
+            n->load_due[i] = n->now + n->cfg.lease_us;
+            continue;
         }
         n->mapped[i] = plx_backend_bind(n->ctx, r->name);
         n->routes[i] = *r;
@@ -268,12 +291,38 @@ static bool plxd_load(plxd_net_t *n)
         if (r->owner == SELF(n)) {
             n->exports |= PLXD_BIT(i);
             n->pending |= PLXD_BIT(i);
+            n->discovery_due[i] = n->now + n->cfg.lease_us;
         }
         fprintf(stderr, "plexusd: route=%u owner=%u name=%s\n", i, r->owner, r->name);
         n->advertise = true;
-        added &= added - 1u;
     }
-    return true;
+}
+
+/* Only the startup window waits for peers still joining the domain.
+ * A later registration is gated by live peers and its own deadline. */
+static void plxd_discover(plxd_net_t *n, bool starting)
+{
+    uint64_t ready = n->pending;
+    uint64_t pending;
+    unsigned i;
+
+    EACH_PEER(n, i) {
+        if (starting || plxd_allowed(n, i)) {
+            ready &= n->peers[i].confirmed;
+        }
+    }
+    pending = n->pending & ~ready;
+    while (pending) {
+        i = 1u + (unsigned)__builtin_ctzll(pending);
+        pending &= pending - 1u;
+        if (n->now >= n->discovery_due[i]) {
+            ready |= PLXD_BIT(i);
+        }
+    }
+    if (ready) {
+        plxd_sets_discovered(n->sets, ready);
+        n->pending &= ~ready;
+    }
 }
 
 /* OFFER carries the sender's slot and a full name. The inverse mapping
@@ -302,9 +351,10 @@ static bool plxd_offer(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
             return false;
         }
     }
-    if (plx_topic_init(n->ctx, name, 65536u) != PLX_OK || !plxd_load(n)) {
+    if (plx_topic_init(n->ctx, name, 65536u) != PLX_OK) {
         return false;
     }
+    plxd_load(n);
     PLXD_EACH(i) {
         if (n->routes[i].owner == id && !strcmp(n->routes[i].name, name)) {
             if (memchr(p->local + 1u, (int)i, PLXD_IDS)) {
@@ -325,7 +375,7 @@ static void plxd_advertise(plxd_net_t *n)
     unsigned i, wire;
     uint64_t todo, mask;
     n->advertise = false;
-    n->local_filter = plxd_sets_interest(n->sets, &n->revision);
+    n->local_filter = plxd_sets_interest(n->sets, &n->revision, n->joins);
     put(buf + HEADER, n->boots[LEADER(n)], 8u);
     EACH_PEER(n, i) {
         plxd_peer_t *p = &n->peers[i];
@@ -336,11 +386,19 @@ static void plxd_advertise(plxd_net_t *n)
         while (todo) {
             wire = 1u + (unsigned)__builtin_ctzll(todo);
             size_t len = strlen(n->routes[wire].name);
+            unsigned shift = p->offer_shift[wire];
+            todo &= todo - 1u;
+            if (n->now < p->offer_due[wire]) {
+                continue;
+            }
+            p->offer_due[wire] = n->now + (n->cfg.tick_us << shift);
+            if (shift < 6u) {
+                p->offer_shift[wire]++;
+            }
             buf[HEADER + 8u] = (uint8_t)wire;
             memcpy(buf + HEADER + 9u, n->routes[wire].name, len);
             n->offers++;
             (void)plxd_send(n, i, OFFER, p->remote, ++n->seq, buf, 9u + len);
-            todo &= todo - 1u;
         }
         mask = n->local_filter & n->cfg.topics;
         todo = p->known;
@@ -354,8 +412,15 @@ static void plxd_advertise(plxd_net_t *n)
         put(buf + HEADER + 8u, mask, 8u);
         put(buf + HEADER + 16u, n->revision, 8u);
         put(buf + HEADER + FILTER_BYTES, p->known, 8u);
-        (void)plxd_send(n, i, FILTER, p->remote, ++n->seq, buf,
-                        FILTER_BYTES + (n->cfg.rule_count ? 8u : 0u));
+        size_t off = FILTER_PREFIX;
+        todo = mask;
+        while (todo) {
+            wire = 1u + (unsigned)__builtin_ctzll(todo);
+            todo &= todo - 1u;
+            put(buf + HEADER + off, n->joins[plxd_local(n, i, wire)], 8u);
+            off += 8u;
+        }
+        (void)plxd_send(n, i, FILTER, p->remote, ++n->seq, buf, off);
     }
 }
 
@@ -597,6 +662,7 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
     while (active) {
         route = 1u + (unsigned)__builtin_ctzll(active);
         active &= active - 1u;
+        n->retry_due[route] = n->now + SET_RETRY_US;
         if (!plxd_sets_send(n->sets, route, &tx)) {
             continue;
         }
@@ -630,49 +696,66 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
     }
 }
 
-/* Reply only after installing the SET targets. Return the committed PUB
- * version of each owned topic at registration, in ascending topic order. */
-static bool plxd_receive_filter(plxd_net_t *n, unsigned id, uint64_t seq, uint8_t *buf)
+/* The global revision snapshots SET membership. A PUB cutoff belongs to
+ * one topic's registration, independently of other filter changes. */
+static bool plxd_receive_filter(plxd_net_t *n, unsigned id, uint64_t seq, uint8_t *buf, size_t len)
 {
     plxd_peer_t *p = &n->peers[id];
     uint8_t *b = buf + HEADER;
     uint64_t filter = get(b + 8u, 8u), revision = get(b + 16u, 8u), owned = 0u;
-    size_t off = FILTER_BYTES;
+    uint64_t confirmed = get(b + FILTER_BYTES, 8u);
+    uint64_t joins[PLXD_IDS + 1u] = {0};
+    size_t off = FILTER_PREFIX;
     unsigned i;
 
-    uint64_t confirmed = n->cfg.rule_count ? get(b + FILTER_BYTES, 8u) : 0u;
-    if (!revision || (confirmed & ~n->exports) || (filter & ~(n->cfg.topics | confirmed))) {
+    if (!revision || revision < p->revision || (confirmed & ~n->exports) ||
+        (filter & ~(n->cfg.topics | confirmed)) ||
+        len != FILTER_PREFIX + 8u * (size_t)__builtin_popcountll(filter)) {
         return false;
     }
-    p->filter_seq = seq;
-    if ((p->revision != revision || p->confirmed != confirmed) && !plxd_sets_filter(n->sets, id, filter, revision)) {
+    PLXD_EACH(i) {
+        if (filter & PLXD_BIT(i)) {
+            joins[i] = get(b + off, 8u);
+            if (!joins[i] || joins[i] > revision) {
+                return false;
+            }
+            off += 8u;
+        }
+    }
+    if ((p->revision != revision || p->confirmed != confirmed || p->filter != filter) &&
+        !plxd_sets_filter(n->sets, id, filter, revision)) {
+        /* Preserve the newest full snapshot while a local SET is reserved.
+         * Do not advance filter_seq or confirm discovery before installation. */
+        if (p->deferred_seq != seq) {
+            p->deferred_seq = seq;
+            p->deferred_len = len;
+            p->deferred_at = n->now;
+            memcpy(p->deferred, b, len);
+        }
+        if (!n->filter_retry) {
+            n->filter_retry = n->now + 1000u;
+        }
         return true;
     }
+    p->deferred_seq = 0u;
+    p->filter_seq = seq;
+    off = FILTER_BYTES;
     PLXD_EACH(i) {
         if ((filter ^ p->filter) & PLXD_BIT(i)) {
             p->sent[i] = 0u;
         }
-        if ((filter & PLXD_BIT(i)) && n->routes[i].owner == SELF(n)) {
+        if (joins[i] && n->routes[i].owner == SELF(n)) {
             owned |= PLXD_BIT(i);
-            /* A repeated receipt must not skip PUBs sent after registration. */
-            if (p->revision != revision || ((confirmed & ~p->confirmed) & PLXD_BIT(i))) {
+            if (p->joined[i] != joins[i]) {
+                p->joined[i] = joins[i];
                 p->floor[i] = plx_backend_committed(n->mapped[i]);
             }
-            put(b + off, p->floor[i], 8u);
-            off += 8u;
+            put(b + off, joins[i], 8u);
+            put(b + off + 8u, p->floor[i], 8u);
+            off += RECEIPT_ITEM;
         }
     }
     p->confirmed = confirmed;
-    if (n->pending) {
-        uint64_t ready = n->pending;
-        EACH_PEER(n, i) {
-            ready &= n->peers[i].confirmed;
-        }
-        if (ready) {
-            plxd_sets_discovered(n->sets, ready);
-            n->pending &= ~ready;
-        }
-    }
     p->revision = revision;
     p->filter_time = n->now;
     p->send_mask = owned;
@@ -685,6 +768,25 @@ static bool plxd_receive_filter(plxd_net_t *n, unsigned id, uint64_t seq, uint8_
     return true;
 }
 
+static void plxd_retry_filters(plxd_net_t *n)
+{
+    unsigned i;
+    uint8_t buf[PLXD_MTU];
+
+    n->filter_retry = 0u;
+    EACH_PEER(n, i) {
+        plxd_peer_t *p = &n->peers[i];
+        if (p->deferred_seq) {
+            if (!plxd_allowed(n, i) || n->now - p->deferred_at >= n->cfg.lease_us) {
+                p->deferred_seq = 0u;
+                continue;
+            }
+            memcpy(buf + HEADER, p->deferred, p->deferred_len);
+            (void)plxd_receive_filter(n, i, p->deferred_seq, buf, p->deferred_len);
+        }
+    }
+}
+
 static bool plxd_receive_confirmation(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
 {
     uint64_t mask = get(b + 8u, 8u), revision = get(b + 16u, 8u);
@@ -692,18 +794,26 @@ static bool plxd_receive_confirmation(plxd_net_t *n, unsigned id, const uint8_t 
     size_t off = FILTER_BYTES;
 
     if (!mask || !revision || revision > n->revision ||
-        len != FILTER_BYTES + 8u * (size_t)__builtin_popcountll(mask)) {
+        len != FILTER_BYTES + RECEIPT_ITEM * (size_t)__builtin_popcountll(mask)) {
         return false;
     }
     PLXD_EACH(i) {
-        if ((mask & PLXD_BIT(i)) && n->routes[plxd_local(n, id, i)].owner != id) {
-            return false;
+        if (mask & PLXD_BIT(i)) {
+            unsigned route = plxd_local(n, id, i);
+            uint64_t join = get(b + off, 8u);
+            if (!route || n->routes[route].owner != id || !join || join > revision ||
+                join > n->joins[route]) {
+                return false;
+            }
+            off += RECEIPT_ITEM;
         }
     }
+    off = FILTER_BYTES;
     PLXD_EACH(i) {
         if (mask & PLXD_BIT(i)) {
-            plxd_sets_confirm(n->sets, plxd_local(n, id, i), revision, n->peers[id].boot, get(b + off, 8u));
-            off += 8u;
+            plxd_sets_confirm(n->sets, plxd_local(n, id, i), get(b + off, 8u),
+                              n->peers[id].boot, get(b + off + 8u, 8u));
+            off += RECEIPT_ITEM;
         }
     }
     return true;
@@ -764,9 +874,9 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     } else if (plxd_allowed(n, id) && len >= 8u && get(b, 8u) == n->boots[LEADER(n)]) {
         if (type == OFFER) {
             ok = plxd_offer(n, id, b, len);
-        } else if (type == FILTER && len == FILTER_BYTES + (n->cfg.rule_count ? 8u : 0u) &&
-                   seq > p->filter_seq) {
-            ok = plxd_receive_filter(n, id, seq, buf);
+        } else if (type == FILTER && len >= FILTER_PREFIX && seq > p->filter_seq &&
+                   seq > p->deferred_seq) {
+            ok = plxd_receive_filter(n, id, seq, buf, len);
         } else if (type == FILTER_ACK && len >= FILTER_BYTES) {
             ok = plxd_receive_confirmation(n, id, b, len);
         } else if (type == SET || type == SET_ACK || type == RETIRE) {
@@ -832,6 +942,12 @@ static void plxd_sync(plxd_net_t *n)
             todo &= ~PLXD_BIT(j);
             snap = &n->batch[j].snap;
             if (!(sampled & PLXD_BIT(j))) {
+                /* Skip unchanged slots before paying for a full snapshot.
+                 * The normal post-copy validation still decides what to send. */
+                if (p->sent[j] && n->now - p->sent_at[j] < n->cfg.refresh_us &&
+                    plx_backend_committed(n->mapped[j]) == p->sent[j]) {
+                    continue;
+                }
                 n->batch[j].status = plx_backend_snapshot_entry(n->ctx, n->mapped[j],
                                                                n->batch[j].bytes, MAX_SAMPLE, snap);
                 sampled |= PLXD_BIT(j);
@@ -871,6 +987,9 @@ static void plxd_report(plxd_net_t *n)
     plxd_peer_t *p;
     plxd_sample_t *sample;
 
+    if (n->quiet) {
+        return;
+    }
     fprintf(stderr, "plexusd: net node=%u domain=%" PRIx64 " members=%" PRIx64
             " interest=%" PRIx64 " tx=%" PRIu64 " rx=%" PRIu64 " invalid=%" PRIu64
             " denied=%" PRIu64 " expired=%" PRIu64 " errors=%" PRIu64 " drops=%" PRIu64
@@ -902,7 +1021,7 @@ static bool plxd_network_loop(plxd_net_t *n)
     uint8_t buf[PLXD_MTU];
     uint64_t tick = 0, send = 0, report = 0, delay;
     struct pollfd fds[2] = {{n->link.fd, POLLIN, 0}, {plxd_sets_fd(n->sets), POLLIN, 0}};
-    uint64_t retry = 0u, fresh, discovery_end = plxd_us() + n->cfg.lease_us;
+    uint64_t retry = 0u, fresh, active, discovery_end = plxd_us() + n->cfg.lease_us;
     eventfd_t value;
     struct timespec timeout;
     unsigned i, src;
@@ -915,9 +1034,8 @@ static bool plxd_network_loop(plxd_net_t *n)
             ok = false;
             break;
         }
-        if (n->cfg.rule_count && atomic_load(&n->published) != n->loaded && !plxd_load(n)) {
-            ok = false;
-            break;
+        if (n->cfg.rule_count && atomic_load(&n->published) != n->loaded) {
+            plxd_load(n);
         }
         plxd_expire(n);
         for (i = 0u; i < BURST; i++) {
@@ -936,6 +1054,12 @@ static bool plxd_network_loop(plxd_net_t *n)
             plxd_sets_discovered(n->sets, n->cfg.topics);
             discovery_end = 0u;
         }
+        if (n->filter_retry && n->now >= n->filter_retry) {
+            plxd_retry_filters(n);
+        }
+        if (n->pending) {
+            plxd_discover(n, discovery_end != 0u);
+        }
         if (plxd_sets_changed(n->sets) || n->advertise || n->now >= tick || n->members != n->visible) {
             plxd_advertise(n);
         }
@@ -948,13 +1072,20 @@ static bool plxd_network_loop(plxd_net_t *n)
             fds[1].revents = 0;
         }
         fresh = plxd_sets_fresh(n->sets);
-        if (plxd_sets_active(n->sets)) {
-            if (n->now >= retry) {
-                plxd_send_sets(n, plxd_sets_active(n->sets));
-                retry = n->now + SET_RETRY_US;
-            } else if (fresh) {
-                plxd_send_sets(n, fresh);
+        active = plxd_sets_active(n->sets);
+        if (active && (fresh || n->now >= retry)) {
+            uint64_t todo = active & ~fresh;
+            retry = n->now + SET_RETRY_US;
+            while (todo) {
+                unsigned route = 1u + (unsigned)__builtin_ctzll(todo);
+                todo &= todo - 1u;
+                if (n->retry_due[route] <= n->now) {
+                    fresh |= PLXD_BIT(route);
+                } else if (n->retry_due[route] < retry) {
+                    retry = n->retry_due[route];
+                }
             }
+            plxd_send_sets(n, fresh & active);
         }
         if (n->cfg.sync_us && n->now >= send) {
             plxd_sync(n);
@@ -963,13 +1094,18 @@ static bool plxd_network_loop(plxd_net_t *n)
         if (n->now >= report || n->members != n->visible) {
             n->visible = n->members;
             plxd_report(n);
-            plxd_sets_report(n->sets);
+            if (!n->quiet) {
+                plxd_sets_report(n->sets);
+            }
             report = n->now + 1000000u;
         }
         if (fds[0].fd >= 0 && i < BURST) {
             delay = n->cfg.sync_us && send < tick ? send : tick;
             if (plxd_sets_active(n->sets) && retry < delay) {
                 delay = retry;
+            }
+            if (n->filter_retry && n->filter_retry < delay) {
+                delay = n->filter_retry;
             }
             n->now = plxd_us();
             delay = delay > n->now ? delay - n->now : 0u;
@@ -1049,12 +1185,13 @@ static bool plxd_start_worker(plxd_net_t *n)
     return pthread_create(&n->thread, NULL, plxd_worker, n) == 0;
 }
 
-plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
+plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets, bool quiet)
 {
     plxd_net_t *n = calloc(1u, sizeof(*n));
 
     if (n != NULL) {
         n->sets = sets;
+        n->quiet = quiet;
         atomic_init(&n->stop, false);
         atomic_init(&n->published, 0u);
         atomic_init(&n->failed, false);
@@ -1129,6 +1266,7 @@ void plxd_net_stop(plxd_net_t *net)
 {
     if (net != NULL) {
         atomic_store(&net->stop, true);
+        (void)eventfd_write(plxd_sets_fd(net->sets), 1u);
         (void)pthread_join(net->thread, NULL);
         (void)close(net->event);
         free(net);

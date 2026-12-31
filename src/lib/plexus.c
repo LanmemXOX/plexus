@@ -92,7 +92,7 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
  * 功能：打开并初始化一个 Plexus 上下文。
  * 入参 cfg：NULL 使用默认配置；非 NULL 时校验 size 字段。
  * 返回值：成功返回上下文指针，失败返回 NULL。
- * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
+ * 备注：同一进程可打开多个独立上下文。每个上下文只由一个线程操作。
  *       传输资源由共享内存后端持有，首次 topic_init 或通配订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
@@ -287,6 +287,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     subscription->user_data = ud;
     result = plx_backend_subscribe(plx, subscription);
     if (result != PLX_OK) {
+        plx_backend_prune(plx);
         goto out;
     }
     tail = subscription;
@@ -314,7 +315,7 @@ out:
  * 入参 plx：具有有效订阅的上下文。
  * 入参 id：plx_subscribe 返回的订阅 ID。
  * 返回值：成功 PLX_OK，上下文为空或未找到 ID 则返回 PLX_ERR_NOTFOUND。
- * 备注：topic 映射仍由上下文持有，不随退订释放。
+ * 备注：显式初始化的 topic 继续保留，自动映射随最后一个绑定释放。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
 {
@@ -325,6 +326,9 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
     if (plx == NULL) {
         result = PLX_ERR_NOTFOUND;
         goto out;
+    }
+    if (atomic_load(&plx->poll_guard)) {
+        return PLX_ERR_BUSY;
     }
     link = &plx->subscriptions;
     while (*link != NULL && (*link)->id != id) {
@@ -345,6 +349,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         free(subscription);
     }
     plx->subscription_count--;
+    plx_backend_prune(plx);
 
 out:
     return result;

@@ -28,13 +28,13 @@ void plxd_sets_expand(plxd_sets_t *sets, const plxd_match_t *match,
 
 /* SET_BEGIN is asynchronous. All other requests receive a control reply. */
 bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned client,
-                       int fd, int route, const plx_set_slot_t *slot);
+                       plxd_set_reply_t *reply, int route, const plx_set_slot_t *slot);
 
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
 void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask);
 bool plxd_sets_changed(plxd_sets_t *sets);
-uint64_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision);
+uint64_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision, uint64_t *joins);
 void plxd_sets_confirm(plxd_sets_t *sets, unsigned route, uint64_t revision,
                        uint64_t boot, uint64_t floor);
 bool plxd_sets_filter(plxd_sets_t *sets, unsigned peer, uint64_t filter, uint64_t revision);

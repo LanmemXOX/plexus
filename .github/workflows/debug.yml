@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.9.0
+          test -f build/lib/libplexus.so.0.9.1
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -84,3 +84,14 @@ jobs:
           python3 tests/encoding.py
           sh tests/run_regress.sh
           timeout 90 python3 tests/cluster.py
+
+      - name: Check daemon with strict atomic copy and ASan/UBSan
+        if: steps.trigger.outputs.enabled == 'true'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          make -j2 debug BUILD_DIR=build/san CPPFLAGS=-DPLX_STRICT_ATOMIC_COPY \
+            CFLAGS="-Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=address,undefined"
+          PLX_DAEMON="$PWD/build/san/bin/plexusd" timeout 90 python3 tests/cluster.py --review

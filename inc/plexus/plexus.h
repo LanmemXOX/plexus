@@ -55,8 +55,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 9u
-#define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.9.0"
+#define PLX_VERSION_PATCH 1u
+#define PLX_VERSION_STRING "0.9.1"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -86,11 +86,17 @@ typedef struct plx_topic_stats_s {
     uint64_t wakes;
 } plx_topic_stats_t;
 
-/* 三个字段的生命周期都只覆盖本次回调，回调返回后不得继续持有。 */
+enum { PLX_MSG_PUB = 1, PLX_MSG_SET = 2 };
+
+/* 仅在本次回调中有效。PUB 的时间与版本取自本次读取的同一槽，
+ * stamp_ns 使用本机单调时钟，镜像的 age_ns 不计在途时间。
+ * SET 的时间与版本字段为零，delivery_id 为本机 daemon 投递编号。 */
 typedef struct plx_msg_s {
     const char *topic;
     const void *data;
     size_t len;
+    uint32_t kind, remote;
+    uint64_t version, source_version, stamp_ns, age_ns, delivery_id;
 } plx_msg_t;
 
 typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
@@ -113,7 +119,7 @@ enum {
  * 功能：创建独立上下文。
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
- * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
+ * 备注：同一进程可打开多个独立上下文。每个上下文只由一个线程操作。
  *       上下文使用 plx_close 释放；首次 topic_init 或首次订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
@@ -220,7 +226,8 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
  * 入参 id：plx_subscribe 返回的订阅 ID。
  * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
  *         清理失败返回 PLX_ERR_IO。
- * 备注：清理失败保留订阅状态，可使用相同 ID 重试；close 仍会尽力清理。
+ * 备注：最后一个绑定退出后释放订阅自动获得的映射和配额。
+ *       显式 topic_init 的映射保留到 close。回调内退订返回 BUSY。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 

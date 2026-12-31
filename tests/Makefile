@@ -23,7 +23,7 @@ TEST_LDLIBS := -pthread -lrt
 LIB_SRCS := $(sort $(wildcard ../src/lib/*.c))
 LIB_OBJS := $(patsubst ../src/lib/%.c,$(OBJ_DIR)/lib/%.o,$(LIB_SRCS))
 DAEMON_OBJ := $(patsubst ../src/daemon/%.c,$(OBJ_DIR)/daemon_%.o,$(wildcard ../src/daemon/*.c))
-TESTS := regress_baseline regress_writers regress_waiters regress_notify regress_fanout
+TESTS := regress_review regress_baseline regress_writers regress_waiters regress_notify regress_fanout
 TEST_OBJS := $(patsubst %,$(OBJ_DIR)/%.o,$(TESTS))
 DEPS := $(LIB_OBJS:.o=.d) $(DAEMON_OBJ:.o=.d) $(TEST_OBJS:.o=.d)
 
@@ -38,12 +38,14 @@ all: $(LIB) $(DAEMON) $(addprefix $(BIN_DIR)/,$(TESTS))
 $(LIB): $(LIB_OBJS) | $(LIB_DIR)
 	$(CC) -shared -o $@ $(LIB_OBJS) $(LDFLAGS) $(TEST_LDLIBS)
 
-$(DAEMON): $(DAEMON_OBJ) $(LIB) | $(BIN_DIR)
-	$(CC) -o $@ $(DAEMON_OBJ) -L$(LIB_DIR) -lplexus \
+$(DAEMON): $(DAEMON_OBJ) $(OBJ_DIR)/control_faults.o $(LIB) | $(BIN_DIR)
+	$(CC) -o $@ $(DAEMON_OBJ) $(OBJ_DIR)/control_faults.o -Wl,--wrap=send,--wrap=sendmsg -L$(LIB_DIR) -lplexus \
 		-Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) $(TEST_LDLIBS)
 
+$(BIN_DIR)/regress_review: $(OBJ_DIR)/daemon_set.o
+
 $(BIN_DIR)/%: $(OBJ_DIR)/%.o $(LIB) | $(BIN_DIR)
-	$(CC) -o $@ $< -L$(LIB_DIR) -lplexus \
+	$(CC) -o $@ $(filter %.o,$^) -L$(LIB_DIR) -lplexus \
 		-Wl,-rpath,'$$ORIGIN/../lib' $(LDFLAGS) $(TEST_LDLIBS)
 
 $(OBJ_DIR)/lib/%.o: ../src/lib/%.c | $(OBJ_DIR)
