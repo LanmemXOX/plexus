@@ -112,8 +112,13 @@ int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t 
 void plx_set_complete(plx_meta_t *meta, int status);
 int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
-uint64_t plx_backend_committed(plx_ctx_t *plx, const char *topic);
-bool plx_backend_interested(plx_ctx_t *plx, const char *topic);
+/* Stable until plx_close. For the daemon's single-threaded mirror context. */
+plx_shm_topic_t *plx_backend_bind(plx_ctx_t *plx, const char *topic);
+uint64_t plx_backend_committed(plx_shm_topic_t *entry);
+bool plx_backend_interested(plx_ctx_t *plx, plx_shm_topic_t *entry);
+int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void *data, size_t len);
+int plx_backend_snapshot_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, void *data,
+                               size_t capacity, plx_snapshot_t *info);
 int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,

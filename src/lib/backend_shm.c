@@ -755,15 +755,21 @@ int plx_snapshot(plx_ctx_t *plx, const char *topic, void *data, size_t capacity,
 
     if (plx != NULL && data != NULL && info != NULL && plx_internal_valid_topic(topic, NULL)) {
         entry = plx_shm_find_topic(&plx->shm, topic);
-        if (plx->shm.invalid) {
-            result = PLX_ERR_PROTO;
-        } else if (!plx_shm_topic_ready(entry)) {
-            result = PLX_ERR_NOTFOUND;
-        } else {
-            result = plx_read_latest(entry, 0u, data, capacity, info, NULL);
-        }
+        result = plx_backend_snapshot_entry(plx, entry, data, capacity, info);
     }
     return result;
+}
+
+int plx_backend_snapshot_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, void *data,
+                               size_t capacity, plx_snapshot_t *info)
+{
+    if (plx->shm.invalid) {
+        return PLX_ERR_PROTO;
+    }
+    if (!plx_shm_topic_ready(entry)) {
+        return PLX_ERR_NOTFOUND;
+    }
+    return plx_read_latest(entry, 0u, data, capacity, info, NULL);
 }
 
 /* SET has an independent cursor. A PUB or snapshot can never satisfy its ACK. */
@@ -1176,8 +1182,12 @@ out:
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len)
 {
+    return plx_backend_publish_entry(plx, plx_shm_find_topic(&plx->shm, topic), data, len);
+}
+
+int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void *data, size_t len)
+{
     plx_shm_state_t *state = &plx->shm;
-    plx_shm_topic_t *entry = NULL;
     plx_shm_ring_t *ring = NULL;
     plx_shm_slot_t *slots = NULL;
     plx_shm_slot_t *slot = NULL;
@@ -1190,7 +1200,6 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
     bool acquired = false;
     int result = PLX_OK;
 
-    entry = plx_shm_find_topic(state, topic);
     ready = plx_shm_topic_ready(entry);
     if (!ready) {
         result = PLX_ERR_NOTFOUND;
@@ -1384,18 +1393,20 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     return plx_set_control(&plx->shm, &request, &reply);
 }
 
-/* The active version is committed. A reserved pub_seq may never publish. */
-uint64_t plx_backend_committed(plx_ctx_t *plx, const char *topic)
+plx_shm_topic_t *plx_backend_bind(plx_ctx_t *plx, const char *topic)
 {
-    plx_shm_topic_t *entry = plx_shm_find_topic(&plx->shm, topic);
+    return plx_shm_find_topic(&plx->shm, topic);
+}
 
+/* The active version is committed. A reserved pub_seq may never publish. */
+uint64_t plx_backend_committed(plx_shm_topic_t *entry)
+{
     return plx_shm_topic_ready(entry) ? PLX_TB_VERSION(atomic_load(&entry->ring->ctrl)) : 0u;
 }
 
 /* 网络工作线程读取本地订阅集合，不包含单纯的 topic_init。 */
-bool plx_backend_interested(plx_ctx_t *plx, const char *topic)
+bool plx_backend_interested(plx_ctx_t *plx, plx_shm_topic_t *entry)
 {
-    plx_shm_topic_t *entry = plx_shm_find_topic(&plx->shm, topic);
     size_t i = 0u;
     bool interested = false;
 

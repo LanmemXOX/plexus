@@ -62,6 +62,7 @@ struct plxd_sets_s {
     plxd_binding_t *bindings[PLXD_META_COUNT];
     uint32_t imports[PLXD_IDS + 1u], exports[PLXD_IDS + 1u];
     uint64_t peers[PLXD_IDS + 1u][PLXD_IDS + 1u]; /* route, peer -> join epoch */
+    uint64_t targets[PLXD_IDS + 1u];
     uint64_t serial, revision, revisions[PLXD_IDS + 1u];
     _Atomic bool changed;
     uint32_t discovery_ms;
@@ -411,12 +412,19 @@ static int plxd_enqueue(plxd_sets_t *s, unsigned index, unsigned route, bool inb
         tail = &(*tail)->next;
     }
     if (route) {
-        PLXD_EACH(peer) {
-            if (s->peers[route][peer] && s->peers[route][peer] <= epoch) {
-                remote++;
-                targets |= PLXD_BIT(peer);
+        targets = s->targets[route];
+        /* A peer may join between the writer's reservation and this request. */
+        if (epoch != PLXD_SET_EPOCH(atomic_load(&meta->set_members))) {
+            uint64_t todo = targets;
+            while (todo) {
+                peer = 1u + (unsigned)__builtin_ctzll(todo);
+                todo &= todo - 1u;
+                if (s->peers[route][peer] > epoch) {
+                    targets &= ~PLXD_BIT(peer);
+                }
             }
         }
+        remote = (unsigned)__builtin_popcountll(targets);
         if (targets && len > PLX_SET_REMOTE_MAX) {
             result = PLX_ERR_LIMIT;
             goto out;
@@ -717,6 +725,7 @@ bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, uint64_t filter, uint64_t r
         if (s->exports[route] && present != (s->peers[route][peer] != 0u)) {
             epoch = plxd_membership(&s->meta[s->exports[route] - 1u], 0, present ? 1 : -1);
             s->peers[route][peer] = present ? epoch : 0u;
+            s->targets[route] ^= PLXD_BIT(peer);
         }
     }
     for (d = s->head; d; d = d->next) {

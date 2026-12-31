@@ -568,6 +568,37 @@ def routing(lab):
     print("PASS routing", "memif" if PMD else "UDP", "auto discovery, reverse slot order, SET/PUB, exact, static, owner conflict, local isolation")
 
 
+def routing_full(lab):
+    # All 64 bits, including the sign bit. Each snapshot fills a datagram.
+    for node in (1, 2):
+        lab.start(node, routes=[], exports=[(1, "full/*")])
+    a, b = lab.app(1), lab.app(2)
+    sub = b("subscribe", "full/*")
+    assert sub > 0
+    names = [f"full/{i}" for i in range(64)]
+    for name in names:
+        assert a("init", name) == 0
+    assert a("init", "full/overflow") == -7
+    assert a("init", "private") == 0
+    for i, name in enumerate(names):
+        assert a("publish", name, i, 1092) == 0
+    seen = set()
+    end = time.monotonic() + 4
+    while len(seen) < 64 and time.monotonic() < end:
+        status, rows = b("poll", 300)
+        assert status >= 0
+        for name, length, _, last in rows:
+            assert length == 1092 and names[int(last, 16)] == name
+            seen.add(name)
+    assert seen == set(names), set(names) - seen
+    assert a("set", names[-1], 64, 1, 0) == a("wait", names[-1], 500) == 0
+    assert b("poll", 500) == [1, [[names[-1], 1, "40", "40"]]]
+    assert b("unsubscribe", sub) == 0
+    wait(lambda: "allowed=1 filter=0 " in lab.log(1).split("name=full/63")[-1])
+    assert a("set", names[-1], 65, 1, 0) == a("wait", names[-1], 0) == 0
+    print("PASS routing 64 slots, quota, MTU rotation, high bit SET and withdrawal")
+
+
 def routing_mesh(lab):
     rules = [(1, "dev/a/*"), (2, "dev/b/*")]
     for node in range(1, 4):
@@ -1213,7 +1244,7 @@ if __name__ == "__main__":
     else:
         cases = [(routing, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+            cases.extend([(routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
