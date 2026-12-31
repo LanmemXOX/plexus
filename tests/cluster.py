@@ -423,10 +423,11 @@ def faults(lab):
         time.sleep(0.42)
         blocked.update((18, 19))
         assert a("set", "x", 45, 1, 0) == 0
-        assert a("set", "x", 99, 1, 80) == -13
+        assert a("set", "x", 99, 1, 25) == -13
         a.begin("wait", "x", 2200)
         wait(lambda: sum(p[5] == 18 for _, p in seen.copy()) >= 2)
-        assert not a.ready() and b("poll", 0) == [0, []]
+        assert not select.select([a.process.stdout], [], [], 0)[0]
+        assert b("poll", 0) == [0, []]
         blocked.remove(18)
         blocked.remove(5)
         wait(lambda: sum(p[5] == 19 for _, p in seen.copy()) >= 2)
@@ -440,9 +441,15 @@ def faults(lab):
         wrong_revision[64] ^= 128
         deliver(1, wrong_revision)
         assert b("poll", 500) == [1, [["x", 1, "2d", "2d"]]]
+        # Wait for the duplicate's receipt instead of spending most of the
+        # 280 ms retry window sleeping in poll and readiness checks.
+        before = len(seen)
         deliver(2, command)
-        assert b("poll", 80) == [0, []] and not a.ready()
+        wait(lambda: any(p[5] == 19 for _, p in seen.copy()[before:]))
+        assert b("poll", 0) == [0, []]
+        assert not select.select([a.process.stdout], [], [], 0)[0]
         blocked.remove(19)
+        deliver(1, receipt)
         assert a.finish() == 0
         blocked.add(19)
         assert a("set", "x", 46, 1, 0) == 0
