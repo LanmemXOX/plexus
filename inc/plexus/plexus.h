@@ -39,6 +39,7 @@
  *   2026-12-30 v0.7.2 SET 写前等待，提交即返回，增加 plx_set_wait。
  *   2026-12-31 v0.7.3 独立 SET 共享槽、跨机订阅登记确认和重启隔离。
  *   2026-12-31 v0.7.4 通配订阅和按具体 topic 投递。
+ *   2026-12-31 v0.7.5 精确订阅支持等待发布端初始化。
  */
 
 #ifndef PLEXUS_PLEXUS_H_
@@ -54,8 +55,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 7u
-#define PLX_VERSION_PATCH 4u
-#define PLX_VERSION_STRING "0.7.4"
+#define PLX_VERSION_PATCH 5u
+#define PLX_VERSION_STRING "0.7.5"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -113,7 +114,7 @@ enum {
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
  * 备注：一个进程只应打开一个上下文；重复打开属于调用方误用。
- *       上下文使用 plx_close 释放；首次 topic_init 或通配订阅时连接 daemon。
+ *       上下文使用 plx_close 释放；首次 topic_init 或首次订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -132,7 +133,7 @@ void plx_close(plx_ctx_t *plx);
  * 入参 max_size：常规模式为 ring 区域大小，达到 PLX_LARGE_THRESHOLD 后为大对象上限。
  * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
  * 备注：区域由 daemon 按页分配一次，不动态扩容；同一 topic 重复初始化必须
- *       使用相同 max_size。发布和精确订阅前先初始化，通配订阅自动映射。
+ *       使用相同 max_size。发布前先初始化，订阅端自动发现和映射。
  *       网络源启动时，首次发现等待最多一个租约。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);

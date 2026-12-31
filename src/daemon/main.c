@@ -858,7 +858,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
     }
     if (request->operation == PLXD_OP_WATCH) {
-        if (request->max_size || !strchr(request->topic, '*')) {
+        if (request->max_size) {
             return PLX_ERR_INVAL;
         }
         return plxd_watch(state, client, request->topic, response);

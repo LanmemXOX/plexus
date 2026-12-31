@@ -254,11 +254,13 @@ static int case_missed_wake(const char *topic)
     return rc;
 }
 
-/* 无订阅时 poll 的错误语义，以及订阅未初始化 topic 的错误语义。 */
+/* 无订阅时 poll 的错误语义，以及无发布者时的精确订阅。 */
 static int case_no_topic(const char *topic)
 {
     plx_ctx_t *plx = NULL;
     int rv = 0;
+    rx_state_t rx = {0};
+    plx_sub_id_t sub;
 
     plx = plx_open(NULL);
     if (plx == NULL) {
@@ -269,18 +271,14 @@ static int case_no_topic(const char *topic)
         fprintf(stderr, "poll rv=%d\n", rv);
         return fail("poll without subscription must be PLX_ERR_INVAL");
     }
-    rv = (int)plx_subscribe(plx, topic, on_msg, NULL);
-    if (rv != PLX_ERR_NOTFOUND) {
-        fprintf(stderr, "subscribe rv=%d\n", rv);
-        return fail("subscribe on uninitialized topic must be NOTFOUND");
+    sub = plx_subscribe(plx, topic, on_msg, &rx);
+    if (sub <= 0 || plx_poll(plx, 0) != 0 ||
+        plx_pub(plx, topic, "x", 1u) != PLX_ERR_NOTFOUND ||
+        plx_set(plx, topic, "x", 1u, 0) != PLX_ERR_NOTFOUND ||
+        plx_unsubscribe(plx, sub) != PLX_OK) {
+        return fail("subscribe must not allocate a missing topic");
     }
-    rv = plx_pub(plx, topic, "x", 1u);
-    if (rv != PLX_ERR_NOTFOUND) {
-        fprintf(stderr, "pub rv=%d\n", rv);
-        return fail("publish on uninitialized topic must be NOTFOUND");
-    }
-    printf("no_topic ok: poll=%d subscribe=%d pub=%d\n", PLX_ERR_INVAL,
-           PLX_ERR_NOTFOUND, PLX_ERR_NOTFOUND);
+    printf("no_topic ok: pending exact subscription, no topic allocation\n");
     plx_close(plx);
     return 0;
 }

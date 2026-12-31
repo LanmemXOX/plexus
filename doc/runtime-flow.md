@@ -1,4 +1,4 @@
-# v0.7.4 运行流程
+# v0.7.5 运行流程
 
 ```text
 plexusd
@@ -14,7 +14,7 @@ plexusd
         └─ 到期 → 撤销授权与过滤 → 重新握手和同步当前值
 
 业务进程
-  plx_open → plx_topic_init → 共享映射
+  plx_open → 发布方 plx_topic_init，订阅方直接 plx_subscribe
     ├─ plx_pub → 抢占独立 owner → 写槽 → 版本和槽号共同提交 → meta 门铃
     ├─ plx_set → 等上一条释放写入资格 → 写独立槽 → 有目标时单向通知 daemon → 返回
     ├─ plx_set_wait → 等本机全部订阅回调返回及在线目标 daemon 接管

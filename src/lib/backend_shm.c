@@ -1296,6 +1296,12 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     bool state_ok = false;
     int result = PLX_OK;
 
+    /* An unmapped exact name uses the same discovery path as a wildcard.
+     * Only the publisher needs to know the size of a future topic. */
+    if (!subscription->watch) {
+        topic_entry = plx_shm_find_topic(state, subscription->topic);
+        subscription->watch = topic_entry == NULL;
+    }
     if (subscription->watch) {
         plx_subscription_t *sub;
         uint64_t start = plx_now_ns();
@@ -1322,7 +1328,6 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
         }
         return PLX_OK;
     }
-    topic_entry = plx_shm_find_topic(state, subscription->topic);
     ready = plx_shm_topic_ready(topic_entry);
     if (!ready) {
         result = PLX_ERR_NOTFOUND;

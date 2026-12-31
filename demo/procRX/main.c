@@ -17,7 +17,6 @@
 
 #define DEMO_TOPIC_BASIC "demo.basic"
 #define DEMO_TOPIC_SECOND "demo.second"
-#define DEMO_TOPIC_SIZE (64u * 1024u)
 #define DEMO_SUBSCRIPTION_COUNT 2u
 
 struct demo_expect_s {
@@ -91,7 +90,6 @@ int main(void)
     size_t index = 0u;
     size_t ready = 0u;
     bool failed = false;
-    int init_status = PLX_OK;
     int poll_status = 0;
     int unsubscribe_status = 0;
     int result = 0;
@@ -111,24 +109,13 @@ int main(void)
     (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲失败不影响收包逻辑。 */
     /* 行缓冲设置失败不阻断演示 */
 
-    /* RX 同样只创建 lib 上下文，不启动 daemon，也不发送注册报文。 */
+    /* RX 直接登记精确名称，由发布者决定区域大小。 */
     plx = plx_open(NULL);
     if (plx == NULL) {
         fprintf(stderr, "procRX: plx_open failed\n");
         /* 错误输出失败不改变退出状态 */
         result = 1;
         goto out;
-    }
-
-    for (index = 0u; index < DEMO_SUBSCRIPTION_COUNT; index++) {
-        init_status = plx_topic_init(plx, expects[index].topic, DEMO_TOPIC_SIZE);
-        if (init_status != PLX_OK) {
-            fprintf(stderr, "procRX: plx_topic_init failed for %s: %d\n",
-                          expects[index].topic, init_status);
-            /* 错误输出失败不改变退出状态 */
-            result = 1;
-            goto out;
-        }
     }
 
     for (index = 0u; index < DEMO_SUBSCRIPTION_COUNT; index++) {

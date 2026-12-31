@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.7.4 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.7.5 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
@@ -31,6 +31,7 @@ make check
 | 版本 | 核心变化 |
 | --- | --- |
 | v0.7.4 | `plx_subscribe` 支持 `*`，自动发现并映射具体 topic。普通发布与 SET 均支持本机和跨节点通配订阅。 |
+| v0.7.5 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 |
 | v0.7.3 | 支持任意上线顺序和单方进程重启。SET 使用独立共享槽，空订阅立即完成。跨机登记确认，订阅只接收新值。 |
 | v0.7.2 | SET 写前等待，提交即返回。新增 `plx_set_wait`、多写者仲裁和远端队满重试。 |
 | v0.7.1 | 增加 `plx_set`、逐订阅确认、远端接管队列和丢包重传。本机协议升至 v16。 |
@@ -63,7 +64,7 @@ Plexus/
 ├── demo/
 │   ├── procTX/           初始化 topic 并发布
 │   ├── pair/             双机回显与 RTT 示例
-│   └── procRX/           初始化同一 topic、订阅并校验
+│   └── procRX/           直接订阅并校验
 ├── script/               双进程 + daemon 演示脚本
 ├── tests/                确定性回归测试与一键入口（run_regress.sh）
 ├── perf/                 多 topic / 多进程组压测工具
@@ -74,7 +75,7 @@ Plexus/
 
 `plx_open`、`plx_close`、`plx_topic_init`、`plx_pub`、`plx_set`、`plx_set_wait`、`plx_snapshot`、`plx_topic_stats`、`plx_subscribe`、`plx_unsubscribe`、`plx_poll`。
 
-发布和精确订阅前先初始化具体 topic。
+发布端在完整名称确定后、首次发布前初始化一次。订阅端直接登记精确名称或包含星号的模式。
 
 ```c
 plx_topic_init(plx, "demo.basic", 64u * 1024u);
@@ -99,7 +100,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.7.4   # 版本化库文件
+build/lib/libplexus.so.0.7.5   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -148,7 +149,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.7.4 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.7.5 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

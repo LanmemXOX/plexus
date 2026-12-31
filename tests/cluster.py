@@ -642,7 +642,9 @@ def wildcard_many(lab):
     lab.start(1, arena_bytes=67108864)
     a, b = lab.app(1), lab.app(1)
     assert a("init", "bad*") == a("publish", "bad*", 1, 1) == a("set", "*", 1, 1, 0) == -1
-    assert b("subscribe", "missing") == -5
+    missing = b("subscribe", "missing")
+    assert missing > 0 and b("poll", 0) == [0, []]
+    assert b("unsubscribe", missing) == 0
     names = [f"sensor/{i}/rate" for i in range(193)]
     for name in names + ["sensor/1/rate2", "sensor/1/state", "not-sensor/1/rate"]:
         assert a("init", name, 17088) == 0
@@ -730,6 +732,36 @@ def wildcard_mesh(lab):
     print("PASS wildcard three nodes, one subscription across two remote owners and a local owner")
 
 
+def exact_discovery(lab):
+    # No RX init. The publisher chooses a size only once the full name is known.
+    lab.start(1, arena_bytes=67108864)
+    tx, rx = lab.app(1), lab.app(1)
+    name = "node-info/1"
+    watch = rx("subscribe", name)
+    assert watch > 0 and rx("poll", 0) == [0, []]
+    assert tx("publish", name, 1, 1) == tx("set", name, 1, 1, 0) == -5
+    rx.begin("poll", 1800)
+    assert not rx.ready()
+    for other in ("node-info", "node-info/10", "node-info/1/child"):
+        assert tx("init", other) == tx("publish", other, 99, 1) == 0
+    assert not rx.ready()
+    assert tx("init", name, 32768) == tx("publish", name, 1, 1) == 0
+    assert rx.finish() == [1, [[name, 1, "01", "01"]]]
+    big = "node-info/2"
+    assert rx("subscribe", big) > 0
+    assert tx("init", big, 2100000) == 0
+    assert tx("set", big, 2, 1, 0) == 0
+    assert tx("wait", big, 0) == -11
+    assert rx("poll", 500) == [1, [[big, 1, "02", "02"]]]
+    assert tx("wait", big, 500) == 0
+    assert tx("publish", big, 3, 8000) == 0
+    assert rx("poll", 500) == [1, [[big, 8000, "03" * 32, "03"]]]
+    assert rx("unsubscribe", watch) == 0
+    assert tx("set", name, 4, 1, 0) == tx("wait", name, 0) == 0
+    assert rx("poll", 25) == [0, []]
+    print("PASS exact discovery, no RX init, sizes, first PUB/SET, wakeup, precision and unsubscribe")
+
+
 def lifecycle(lab):
     # No polls of daemon logs, membership or sleeps between registration and SET.
     remote = lab.count == 2
@@ -741,7 +773,7 @@ def lifecycle(lab):
         else:
             lab.start(node, arena_bytes=67108864)
 
-    def app(node):
+    def publisher(node):
         client = lab.app(node)
         for name in "xy":
             assert client("init", name) == 0
@@ -773,22 +805,22 @@ def lifecycle(lab):
     if PMD:
         start(1)  # memif server must exist before its client starts
     start(target)
-    b = app(target)
+    b = lab.app(target)
     subscribe(b)
     if remote and not PMD:
         start(1)
-    a = app(1)
+    a = publisher(1)
     deliver(1)
 
     # Keep both the subscription and its polling context across a writer crash.
     kill(a)
-    a = app(1)
+    a = publisher(1)
     deliver(2)
     if remote and not PMD:
         kill(a)
         lab.stop(1, crash=True)
         start(1)
-        a = app(1)
+        a = publisher(1)
         deliver(3)
 
     # The old process exits inside an unacknowledged callback. Its replacement
@@ -803,14 +835,14 @@ def lifecycle(lab):
     if not remote:
         assert a.finish() == 0
     assert a("wait", "x", 1500) == 0
-    b = app(target)
+    b = lab.app(target)
     subscribe(b)
     deliver(6)
 
     # Same publisher, drop and re-add the subscriber repeatedly.
     for value in range(7, 11):
         kill(b)
-        b = app(target)
+        b = lab.app(target)
         subscribe(b)
         deliver(value)
 
@@ -818,7 +850,7 @@ def lifecycle(lab):
         kill(b)
         lab.stop(target, crash=True)
         start(target)
-        b = app(target)
+        b = lab.app(target)
         subscribe(b)
         deliver(11)
     # Publisher first, reverse direction. Zero recipients consume SET
@@ -827,7 +859,6 @@ def lifecycle(lab):
     assert b("publish", "z", 12, 1) == 0
     for _ in range(32):
         assert b("set", "z", 13, 1, 0) == b("wait", "z", 0) == 0
-    assert a("init", "z") == 0
     assert a("subscribe", "z") > 0
     wait(lambda: a("snapshot", "z")[1] == "0c")
     assert a("poll", 50) == [0, []]
@@ -1132,12 +1163,12 @@ if __name__ == "__main__":
         if not PMD:
             cases.extend([(wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
-                          (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
+                          (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
         if "--wildcard" in sys.argv:
             cases = [(case, count) for case, count in cases if case.__name__.startswith("wildcard")]
         if "--lifecycle" in sys.argv:
-            cases = [(case, count) for case, count in cases if case == lifecycle]
+            cases = [(case, count) for case, count in cases if case in (lifecycle, exact_discovery)]
         if "--set" in sys.argv:
             cases = [(case, count) for case, count in cases if case in (lifecycle, set_local, set_writers, set_bridge, faults, mesh)]
         for case, count in cases:

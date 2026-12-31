@@ -14,7 +14,8 @@
 | v0.7.1 | [d81be39](https://github.com/LanmemXOX/plexus/commit/d81be392dfafe444f038877b4f69546c56a4d1a1) | 本机逐订阅回执、目标 daemon 接管、队列上限、三节点断链与重传去重 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52718964128) |
 | v0.7.2 | [22664b1](https://github.com/LanmemXOX/plexus/commit/22664b12cda40d6f037db5567fc8782c46cf30dd) | SET 写前等待、非阻塞提交、末条确认、超时隔离和远端队满重试 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52722364501) |
 | v0.7.3 | [5b69b9f](https://github.com/LanmemXOX/plexus/commit/5b69b9f5f2ac931c6d52338bfea80b0dae052aea) | 双方上线顺序、独立重启、空订阅写入、仅回调新值、登记回执与延迟消息 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/52878832492) |
-| v0.7.4 | 当前版本 | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
+| v0.7.4 | 888deb9 | 通配订阅、193 个匹配项、空订阅发现、独立确认、跨节点多源和重启 | [按提交查看](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml?query=branch%3Amain+event%3Apush) |
+| v0.7.5 | 当前版本 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 
