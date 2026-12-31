@@ -30,6 +30,8 @@ typedef struct plxd_config_s {
     char dpdk[256];
     plxd_address_t addr[PLXD_IDS + 1u];
     plxd_route_t routes[PLXD_IDS + 1u];
+    unsigned rule_count;
+    plxd_route_t rules[PLXD_IDS]; /* owner and export pattern, fixed at startup */
 } plxd_config_t;
 
 typedef struct plxd_link_s {

@@ -135,7 +135,7 @@ class Lab:
     def log(self, i):
         return (self.path / f"{i}.log").read_text()
 
-    def start(self, i, mask=1, demo=False, control=False, routes=None, **kw):
+    def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
@@ -148,6 +148,7 @@ class Lab:
             routes = [(1, "x"), (1, "y"), (2, "z")]
         lines += [f"domain 1 {mask}", "timer 40 280"]
         lines += [f"topic {idx} {owner} {topic}" for idx, (owner, topic) in enumerate(routes, 1)]
+        lines += [f"export {owner} {pattern}" for owner, pattern in exports]
         if not control:
             lines.append("sync 10000 100")
         if demo:
@@ -527,6 +528,57 @@ def admission_only(lab):
     b.process.wait()
     wait(lambda: "allowed=1 filter=0 " in lab.log(1).split("allowed=1 filter=1 ")[-1])
     print("PASS control-only mode, subscription propagation and disconnect cleanup")
+
+
+def routing(lab):
+    # Force different local IDs by pre-mapping in reverse order. No full
+    # dynamic name appears in either config.
+    rules = [(1, "node-info/*"), (2, "reply/*"), (2, "node-info/conflict*")]
+    args = dict(routes=[(1, "fixed")], exports=rules)
+    lab.start(1, **args)
+    lab.start(2, **args)
+    a, b = lab.app(1), lab.app(2)
+    first, second = "node-info/7", "node-info/cpu/rate"
+    assert b("subscribe", "node-info/*") > 0
+    assert a("subscribe", "reply/ok") > 0
+    assert b("init", second) == 0
+    assert b("publish", second, 1, 1) == b("set", second, 1, 1, 0) == -1
+    assert a("init", "node-info/conflict") == -1
+    assert a("init", first, 32768) == -1
+    assert a("init", first) == 0
+    assert a("set", first, 7, 1, 0) == a("wait", first, 1000) == 0
+    assert b("poll", 1000) == [1, [[first, 1, "07", "07"]]]
+    assert a("init", second) == a("publish", second, 8, 1) == 0
+    assert b("poll", 1000) == [1, [[second, 1, "08", "08"]]]
+    assert b("init", "reply/ok") == b("set", "reply/ok", 9, 1, 0) == 0
+    assert a("poll", 1000) == [1, [["reply/ok", 1, "09", "09"]]]
+    assert b("wait", "reply/ok", 500) == 0
+    assert a("init", "fixed") == 0 and b("subscribe", "fixed") > 0
+    assert a("set", "fixed", 10, 1, 0) == 0
+    assert b("poll", 1000) == [1, [["fixed", 1, "0a", "0a"]]]
+    # Publisher first. A late subscription only sees the next write.
+    c = lab.app(2)
+    assert c("subscribe", second) > 0 and c("poll", 50) == [0, []]
+    assert a("set", second, 11, 1, 0) == 0
+    assert b("poll", 1000) == c("poll", 1000) == [1, [[second, 1, "0b", "0b"]]]
+    assert a("wait", second, 1000) == 0
+    assert a("init", "private") == a("publish", "private", 12, 1) == 0
+    assert c("subscribe", "private") > 0 and c("poll", 60) == [0, []]
+    assert c("snapshot", "private")[0] == -5
+    print("PASS routing", "memif" if PMD else "UDP", "auto discovery, reverse slot order, SET/PUB, exact, static, owner conflict, local isolation")
+
+
+def routing_mesh(lab):
+    rules = [(1, "dev/a/*"), (2, "dev/b/*")]
+    for node in range(1, 4):
+        lab.start(node, routes=[], exports=rules)
+    a, b, c = [lab.app(i) for i in range(1, 4)]
+    assert c("subscribe", "dev/*") > 0
+    for sender, name, value in [(a, "dev/a/3", 1), (b, "dev/b/9", 2)]:
+        assert sender("init", name) == sender("set", name, value, 1, 0) == 0
+        assert c("poll", 1000) == [1, [[name, 1, f"0{value}", f"0{value}"]]]
+        assert sender("wait", name, 500) == 0
+    print("PASS routing three nodes, no static topics, two owners")
 
 
 def wildcard(lab):
@@ -1159,12 +1211,14 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
+        cases = [(routing, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+            cases.extend([(routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--routing" in sys.argv:
+            cases = [(case, count) for case, count in cases if case.__name__.startswith("routing")]
         if "--wildcard" in sys.argv:
             cases = [(case, count) for case, count in cases if case.__name__.startswith("wildcard")]
         if "--lifecycle" in sys.argv:

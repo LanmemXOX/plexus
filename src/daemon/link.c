@@ -86,6 +86,12 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->leader = id;
         cfg->domains = plxd_number(v[2], UINT64_MAX);
         ok = id && cfg->domains;
+    } else if (!strcmp(v[0], "export") && n == 3u && id &&
+               cfg->rule_count < PLXD_IDS && strlen(v[2]) <= PLX_MAX_TOPIC) {
+        plxd_route_t *rule = &cfg->rules[cfg->rule_count++];
+        rule->owner = id;
+        memcpy(rule->name, v[2], strlen(v[2]) + 1u);
+        ok = true;
     } else if (!strcmp(v[0], "topic") && n == 4u && id && !cfg->routes[id].owner) {
         owner = plxd_number(v[2], PLXD_IDS);
         if (!owner || !plx_internal_valid_topic(v[3], NULL)) {
@@ -156,7 +162,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         }
     }
     if (ferror(f) || !cfg->local || !cfg->leader || !(cfg->nodes & PLXD_BIT(cfg->leader)) ||
-        cfg->nodes == PLXD_BIT(cfg->local) || (cfg->sync_us && !cfg->topics) ||
+        cfg->nodes == PLXD_BIT(cfg->local) || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
@@ -176,6 +182,14 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
             cfg->catalog ^= plx_internal_topic_hash(cfg->routes[i].name);
             cfg->catalog = cfg->catalog * UINT64_C(1099511628211) + i * 128u + cfg->routes[i].owner;
         }
+    }
+    for (i = 0u; i < cfg->rule_count; i++) {
+        const plxd_route_t *rule = &cfg->rules[i];
+        if (!(cfg->nodes & PLXD_BIT(rule->owner))) {
+            goto out;
+        }
+        cfg->catalog ^= plx_internal_topic_hash(rule->name);
+        cfg->catalog = cfg->catalog * UINT64_C(1099511628211) + rule->owner;
     }
     ok = true;
 out:

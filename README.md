@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.7.5 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.8.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
@@ -32,6 +32,7 @@ make check
 | --- | --- |
 | v0.7.4 | `plx_subscribe` 支持 `*`，自动发现并映射具体 topic。普通发布与 SET 均支持本机和跨节点通配订阅。 |
 | v0.7.5 | 精确订阅自动发现，发布者按完整名称准备区域，订阅者无需指定容量。 |
+| v0.8.0 | 按 export 规则在初始化时登记完整名称，跨节点自动映射，保留静态表。 |
 | v0.7.3 | 支持任意上线顺序和单方进程重启。SET 使用独立共享槽，空订阅立即完成。跨机登记确认，订阅只接收新值。 |
 | v0.7.2 | SET 写前等待，提交即返回。新增 `plx_set_wait`、多写者仲裁和远端队满重试。 |
 | v0.7.1 | 增加 `plx_set`、逐订阅确认、远端接管队列和丢包重传。本机协议升至 v16。 |
@@ -87,7 +88,7 @@ plx_topic_init(plx, "demo.basic", 64u * 1024u);
 plx_sub_id_t id = plx_subscribe(plx, "node-info/*", on_info, NULL);
 ```
 
-`node-info/*` 只匹配带斜杠的后缀。`node-info*` 还包括 `node-info` 和 `node-info2`。跨机使用相同写法，网络配置按[具体名称和源节点](doc/two-node.md#跨节点通配订阅)登记。
+`node-info/*` 只匹配带斜杠的后缀。`node-info*` 还包括 `node-info` 和 `node-info2`。跨机使用相同写法，可以配置 `export 1 node-info/*` 在初始化时登记完整名称，详见[跨机路由](doc/two-node.md#初始化时登记路由)。
 
 普通 topic 的 `max_size` 为 ring 区域申请字节数，下限 17088。达到 1 MiB 时进入本机大对象模式，按每个对象的容量申请，单对象上限 2 GiB。同一 topic 须以相同大小注册。网络 topic 固定 65536，跨机样本上限 1092 B。
 
@@ -100,7 +101,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.7.5   # 版本化库文件
+build/lib/libplexus.so.0.8.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -149,7 +150,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.7.5 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.8.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

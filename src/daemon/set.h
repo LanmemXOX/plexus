@@ -32,7 +32,7 @@ bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned 
 
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
-void plxd_sets_discovered(plxd_sets_t *sets);
+void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask);
 bool plxd_sets_changed(plxd_sets_t *sets);
 uint64_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision);
 void plxd_sets_confirm(plxd_sets_t *sets, unsigned route, uint64_t revision,

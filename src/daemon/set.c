@@ -669,16 +669,18 @@ static void plxd_confirm(plx_meta_t *meta, uint64_t revision, uint64_t boot, uin
     }
 }
 
-/* All static routes are bound and held by the network worker at this point. */
-void plxd_sets_discovered(plxd_sets_t *s)
+/* Only the acknowledged sources in this snapshot may finish discovery. */
+void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask)
 {
     unsigned route;
 
+    (void)pthread_mutex_lock(&s->lock);
     PLXD_EACH(route) {
-        if (s->exports[route]) {
+        if ((mask & PLXD_BIT(route)) && s->exports[route]) {
             plxd_confirm(&s->meta[s->exports[route] - 1u], 1u, 0u, 0u);
         }
     }
+    (void)pthread_mutex_unlock(&s->lock);
 }
 
 void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,

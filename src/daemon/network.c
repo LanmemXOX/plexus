@@ -30,11 +30,13 @@ _Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * 8u <= PLXD_MTU, "filter receip
 #define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, EXT = 17, SET, SET_ACK };
+enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, OFFER, EXT = 17, SET, SET_ACK };
 
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
     unsigned next_id;
+    uint64_t known, confirmed; /* remote IDs imported here, local IDs installed there */
+    uint8_t local[PLXD_IDS + 1u];
     uint64_t hello, echo, last_seen, last_request, request, reply, granted;
     uint64_t filter_seq, filter_time, filter, data_seq;
     uint64_t revision, floor[PLXD_IDS + 1u];
@@ -47,6 +49,13 @@ typedef struct plxd_sample_s {
 
 struct plxd_net_s {
     plxd_config_t cfg;
+    /* The control thread appends immutable entries. The network thread
+     * only reads entries after acquiring the corresponding published bit. */
+    plxd_route_t directory[PLXD_IDS + 1u];
+    _Atomic uint64_t published;
+    plxd_route_t routes[PLXD_IDS + 1u]; /* private worker snapshot */
+    uint64_t loaded, exports, pending;
+    bool advertise;
     plxd_sets_t *sets;
     struct {
         uint64_t boot, id;
@@ -130,6 +139,8 @@ static void plxd_clear_filter(plxd_net_t *n, unsigned id, bool offline)
     if (offline) {
         n->discovered &= ~PLXD_BIT(id);
         p->revision = 0u;
+        p->known = p->confirmed = 0u;
+        memset(p->local, 0, sizeof(p->local));
         (void)plxd_sets_filter(n->sets, id, 0u, 0u);
     }
     p->filter = 0u;
@@ -186,21 +197,137 @@ static void plxd_expire(plxd_net_t *n)
     }
 }
 
-/* Advertise immediately on a subscription change, and periodically for
- * loss recovery. Do not disturb outstanding HELLO or ADMIT challenges. */
+/* The domain configuration fixes ownership. Only initialization evaluates
+ * the rules. Peers can discover names in completely different orders. */
+static bool plxd_owner(const plxd_config_t *cfg, const char *name, unsigned *owner)
+{
+    unsigned i;
+
+    *owner = 0u;
+    for (i = 0u; i < cfg->rule_count; i++) {
+        const plxd_route_t *r = &cfg->rules[i];
+        if (plxd_matches(r->name, name)) {
+            if (*owner && *owner != r->owner) {
+                return false;
+            }
+            *owner = r->owner;
+        }
+    }
+    return true;
+}
+
+static unsigned plxd_local(const plxd_net_t *n, unsigned peer, unsigned wire)
+{
+    if (!wire || wire > PLXD_IDS) {
+        return 0u;
+    }
+    return (n->cfg.topics & PLXD_BIT(wire)) ? wire : n->peers[peer].local[wire];
+}
+
+/* Map each concrete name once. Never expose a route to the data plane
+ * before its mapping and matching SET subscriptions are available. */
+static bool plxd_load(plxd_net_t *n)
+{
+    uint64_t added = atomic_load(&n->published) & ~n->loaded;
+    while (added) {
+        unsigned i = 1u + (unsigned)__builtin_ctzll(added);
+        const plxd_route_t *r = &n->directory[i];
+        if (plx_topic_init(n->ctx, r->name, 65536u) != PLX_OK) {
+            fprintf(stderr, "plexusd: cannot map route %s\n", r->name);
+            return false;
+        }
+        n->routes[i] = *r;
+        n->loaded |= PLXD_BIT(i);
+        if (r->owner == SELF(n)) {
+            n->exports |= PLXD_BIT(i);
+            n->pending |= PLXD_BIT(i);
+        }
+        fprintf(stderr, "plexusd: route=%u owner=%u name=%s\n", i, r->owner, r->name);
+        n->advertise = true;
+        added &= added - 1u;
+    }
+    return true;
+}
+
+/* OFFER carries the sender's slot and a full name. The inverse mapping
+ * lasts for one peer session. A repeated offer is idempotent. */
+static bool plxd_offer(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
+{
+    plxd_peer_t *p = &n->peers[id];
+    char name[PLX_MAX_TOPIC + 1u] = {0};
+    unsigned wire, i, owner;
+    if (!n->cfg.rule_count || len < 10u || len > 9u + PLX_MAX_TOPIC ||
+        !b[8] || b[8] > PLXD_IDS || (n->cfg.topics & PLXD_BIT(b[8])) ||
+        memchr(b + 9u, 0, len - 9u)) {
+        return false;
+    }
+    wire = b[8];
+    memcpy(name, b + 9u, len - 9u);
+    if (p->local[wire]) {
+        return !strcmp(n->routes[p->local[wire]].name, name);
+    }
+    if (!plx_internal_valid_topic(name, NULL) ||
+        !plxd_owner(&n->cfg, name, &owner) || owner != id) {
+        return false;
+    }
+    PLXD_EACH(i) {
+        if ((n->cfg.topics & PLXD_BIT(i)) && !strcmp(n->routes[i].name, name)) {
+            return false;
+        }
+    }
+    if (plx_topic_init(n->ctx, name, 65536u) != PLX_OK || !plxd_load(n)) {
+        return false;
+    }
+    PLXD_EACH(i) {
+        if (n->routes[i].owner == id && !strcmp(n->routes[i].name, name)) {
+            if (memchr(p->local + 1u, (int)i, PLXD_IDS)) {
+                return false;
+            }
+            p->local[wire] = (uint8_t)i;
+            p->known |= PLXD_BIT(wire);
+            n->advertise = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void plxd_advertise(plxd_net_t *n)
 {
     uint8_t buf[PLXD_MTU];
-    unsigned i;
-
+    unsigned i, wire;
+    uint64_t todo, mask;
+    n->advertise = false;
     n->local_filter = plxd_sets_interest(n->sets, &n->revision);
     put(buf + HEADER, n->boots[LEADER(n)], 8u);
-    put(buf + HEADER + 8u, n->local_filter, 8u);
-    put(buf + HEADER + 16u, n->revision, 8u);
     EACH_PEER(n, i) {
-        if (plxd_allowed(n, i)) {
-            (void)plxd_send(n, i, FILTER, n->peers[i].remote, ++n->seq, buf, FILTER_BYTES);
+        plxd_peer_t *p = &n->peers[i];
+        if (!plxd_allowed(n, i)) {
+            continue;
         }
+        todo = n->exports & ~p->confirmed;
+        while (todo) {
+            wire = 1u + (unsigned)__builtin_ctzll(todo);
+            size_t len = strlen(n->routes[wire].name);
+            buf[HEADER + 8u] = (uint8_t)wire;
+            memcpy(buf + HEADER + 9u, n->routes[wire].name, len);
+            (void)plxd_send(n, i, OFFER, p->remote, ++n->seq, buf, 9u + len);
+            todo &= todo - 1u;
+        }
+        mask = n->local_filter & n->cfg.topics;
+        todo = p->known;
+        while (todo) {
+            wire = 1u + (unsigned)__builtin_ctzll(todo);
+            if (n->local_filter & PLXD_BIT(p->local[wire])) {
+                mask |= PLXD_BIT(wire);
+            }
+            todo &= todo - 1u;
+        }
+        put(buf + HEADER + 8u, mask, 8u);
+        put(buf + HEADER + 16u, n->revision, 8u);
+        put(buf + HEADER + FILTER_BYTES, p->known, 8u);
+        (void)plxd_send(n, i, FILTER, p->remote, ++n->seq, buf,
+                        FILTER_BYTES + (n->cfg.rule_count ? 8u : 0u));
     }
 }
 
@@ -311,18 +438,18 @@ static bool plxd_receive_samples(plxd_net_t *n, unsigned id, const uint8_t *b, s
         if (len - off < ITEM) {
             goto out;
         }
-        topic = b[off];
+        topic = plxd_local(n, id, b[off]);
         size = get(b + off + 2, 2u);
-        if (!topic || topic > PLXD_IDS || n->cfg.routes[topic].owner != id ||
+        if (!topic || topic > PLXD_IDS || n->routes[topic].owner != id ||
             (seen & PLXD_BIT(topic)) || b[off + 1] || !get(b + off + 4, 8u) || size > len - off - ITEM) {
             goto out;
         }
         seen |= PLXD_BIT(topic);
     }
     for (off = 0; off < len; off += ITEM + size) {
-        topic = b[off];
+        topic = plxd_local(n, id, b[off]);
         size = get(b + off + 2, 2u);
-        route = &n->cfg.routes[topic];
+        route = &n->routes[topic];
         if (!plx_backend_interested(n->ctx, route->name)) {
             continue;
         }
@@ -376,7 +503,13 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
     if (!route || route > PLXD_IDS) {
         goto out;
     }
-    owner = n->cfg.routes[route].owner;
+    if (type == SET) {
+        route = plxd_local(n, peer, route);
+        if (!route) {
+            return false;
+        }
+    }
+    owner = n->routes[route].owner;
     if (type == SET_ACK && owner == SELF(n) && len == SET_PREFIX) {
         status = -(int)body[9];
         if (status == PLX_OK || status == PLX_ERR_BUSY || status == PLX_ERR_NOTFOUND ||
@@ -443,25 +576,37 @@ static bool plxd_receive_filter(plxd_net_t *n, unsigned id, uint64_t seq, uint8_
     size_t off = FILTER_BYTES;
     unsigned i;
 
-    if (!revision || (filter & ~n->cfg.topics)) {
+    uint64_t confirmed = n->cfg.rule_count ? get(b + FILTER_BYTES, 8u) : 0u;
+    if (!revision || (confirmed & ~n->exports) || (filter & ~(n->cfg.topics | confirmed))) {
         return false;
     }
     p->filter_seq = seq;
-    if (p->revision != revision && !plxd_sets_filter(n->sets, id, filter, revision)) {
+    if ((p->revision != revision || p->confirmed != confirmed) && !plxd_sets_filter(n->sets, id, filter, revision)) {
         return true;
     }
     PLXD_EACH(i) {
         if ((filter ^ p->filter) & PLXD_BIT(i)) {
             p->sent[i] = 0u;
         }
-        if ((filter & PLXD_BIT(i)) && n->cfg.routes[i].owner == SELF(n)) {
+        if ((filter & PLXD_BIT(i)) && n->routes[i].owner == SELF(n)) {
             owned |= PLXD_BIT(i);
             /* A repeated receipt must not skip PUBs sent after registration. */
-            if (p->revision != revision) {
-                p->floor[i] = plx_backend_committed(n->ctx, n->cfg.routes[i].name);
+            if (p->revision != revision || ((confirmed & ~p->confirmed) & PLXD_BIT(i))) {
+                p->floor[i] = plx_backend_committed(n->ctx, n->routes[i].name);
             }
             put(b + off, p->floor[i], 8u);
             off += 8u;
+        }
+    }
+    p->confirmed = confirmed;
+    if (n->pending) {
+        uint64_t ready = n->pending;
+        EACH_PEER(n, i) {
+            ready &= n->peers[i].confirmed;
+        }
+        if (ready) {
+            plxd_sets_discovered(n->sets, ready);
+            n->pending &= ~ready;
         }
     }
     p->revision = revision;
@@ -486,13 +631,13 @@ static bool plxd_receive_confirmation(plxd_net_t *n, unsigned id, const uint8_t 
         return false;
     }
     PLXD_EACH(i) {
-        if ((mask & PLXD_BIT(i)) && n->cfg.routes[i].owner != id) {
+        if ((mask & PLXD_BIT(i)) && n->routes[plxd_local(n, id, i)].owner != id) {
             return false;
         }
     }
     PLXD_EACH(i) {
         if (mask & PLXD_BIT(i)) {
-            plxd_sets_confirm(n->sets, i, revision, n->peers[id].boot, get(b + off, 8u));
+            plxd_sets_confirm(n->sets, plxd_local(n, id, i), revision, n->peers[id].boot, get(b + off, 8u));
             off += 8u;
         }
     }
@@ -552,7 +697,10 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
     } else if (type == GRANT && id == LEADER(n) && len == GRANT_BYTES) {
         ok = plxd_accept_view(n, seq, b);
     } else if (plxd_allowed(n, id) && len >= 8u && get(b, 8u) == n->boots[LEADER(n)]) {
-        if (type == FILTER && len == FILTER_BYTES && seq > p->filter_seq) {
+        if (type == OFFER) {
+            ok = plxd_offer(n, id, b, len);
+        } else if (type == FILTER && len == FILTER_BYTES + (n->cfg.rule_count ? 8u : 0u) &&
+                   seq > p->filter_seq) {
             ok = plxd_receive_filter(n, id, seq, buf);
         } else if (type == FILTER_ACK && len >= FILTER_BYTES) {
             ok = plxd_receive_confirmation(n, id, b, len);
@@ -614,7 +762,7 @@ static void plxd_sync(plxd_net_t *n)
         used = HEADER + 8u;
         for (k = 0u; k < PLXD_IDS; k++) {
             j = (p->next_id + k) % PLXD_IDS + 1u;
-            r = &n->cfg.routes[j];
+            r = &n->routes[j];
             if (r->owner != SELF(n) || !(p->filter & PLXD_BIT(j))) {
                 continue;
             }
@@ -667,7 +815,7 @@ static void plxd_report(plxd_net_t *n)
         sample = &n->samples[i];
         if (sample->applied) {
             fprintf(stderr, "plexusd: topic=%s source_version=%" PRIu64
-                    " age_us=%" PRIu64 " confirmed_us=%" PRIu64 "\n", n->cfg.routes[i].name,
+                    " age_us=%" PRIu64 " confirmed_us=%" PRIu64 "\n", n->routes[i].name,
                     sample->version, sample->age_ns / 1000u + n->now - sample->applied,
                     n->now - sample->confirmed);
         }
@@ -693,6 +841,10 @@ static bool plxd_network_loop(plxd_net_t *n)
             ok = false;
             break;
         }
+        if (n->cfg.rule_count && atomic_load(&n->published) != n->loaded && !plxd_load(n)) {
+            ok = false;
+            break;
+        }
         plxd_expire(n);
         for (i = 0u; i < BURST; i++) {
             len = plxd_link_recv(&n->link, &src, buf);
@@ -707,10 +859,10 @@ static bool plxd_network_loop(plxd_net_t *n)
         }
         if (discovery_end && (n->now >= discovery_end ||
             (n->discovered | PLXD_BIT(SELF(n))) == n->cfg.nodes)) {
-            plxd_sets_discovered(n->sets);
+            plxd_sets_discovered(n->sets, n->cfg.topics);
             discovery_end = 0u;
         }
-        if (plxd_sets_changed(n->sets) || n->now >= tick || n->members != n->visible) {
+        if (plxd_sets_changed(n->sets) || n->advertise || n->now >= tick || n->members != n->visible) {
             plxd_advertise(n);
         }
         if (n->now >= tick) {
@@ -776,6 +928,7 @@ static void *plxd_worker(void *arg)
     unsigned i;
     bool ok = false;
 
+    memcpy(n->routes, n->cfg.routes, sizeof(n->routes));
     n->link.fd = -1;
     n->ctx = plx_open(NULL);
     if (!n->ctx || !plxd_link_open(&n->link, &n->cfg)) {
@@ -783,9 +936,9 @@ static void *plxd_worker(void *arg)
     }
     n->ctx->shm.importer = true;
     PLXD_EACH(i) {
-        if (n->cfg.routes[i].owner &&
-            plx_topic_init(n->ctx, n->cfg.routes[i].name, 65536u) != PLX_OK) {
-            fprintf(stderr, "plexusd: cannot register network topic %s\n", n->cfg.routes[i].name);
+        if (n->routes[i].owner &&
+            plx_topic_init(n->ctx, n->routes[i].name, 65536u) != PLX_OK) {
+            fprintf(stderr, "plexusd: cannot register network topic %s\n", n->routes[i].name);
             goto out;
         }
     }
@@ -826,6 +979,7 @@ plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
     if (n != NULL) {
         n->sets = sets;
         atomic_init(&n->stop, false);
+        atomic_init(&n->published, 0u);
         atomic_init(&n->failed, false);
         n->event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         if (n->event < 0 || !plxd_parse_config(&n->cfg, file) ||
@@ -840,20 +994,43 @@ plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets)
     return n;
 }
 
-int plxd_net_route(const plxd_net_t *net, const char *topic)
+/* Only the control thread allocates IDs. Static names take precedence.
+ * A dynamic name with two possible owners is rejected on every node. */
+int plxd_net_plan(const plxd_net_t *n, const char *name, int *route, unsigned *owner)
 {
+    uint64_t used;
     unsigned i;
-    int role = 0;
-
-    if (net != NULL) {
-        PLXD_EACH(i) {
-            if (!strcmp(net->cfg.routes[i].name, topic)) {
-                role = net->cfg.routes[i].owner == SELF(net) ? (int)i : -(int)i;
-                break;
-            }
+    if (!n) {
+        return PLX_OK;
+    }
+    used = atomic_load(&n->published);
+    PLXD_EACH(i) {
+        const plxd_route_t *r = (used & PLXD_BIT(i)) ? &n->directory[i] : &n->cfg.routes[i];
+        if (r->owner && !strcmp(r->name, name)) {
+            *route = r->owner == SELF(n) ? (int)i : -(int)i;
+            return PLX_OK;
         }
     }
-    return role;
+    if (!plxd_owner(&n->cfg, name, owner)) {
+        return PLX_ERR_INVAL;
+    }
+    if (*owner) {
+        uint64_t free_ids = ~(used | n->cfg.topics);
+        if (!free_ids) {
+            return PLX_ERR_LIMIT;
+        }
+        *route = (1 + __builtin_ctzll(free_ids)) * (*owner == SELF(n) ? 1 : -1);
+    }
+    return PLX_OK;
+}
+
+void plxd_net_register(plxd_net_t *n, const char *name, int route, unsigned owner)
+{
+    unsigned i = (unsigned)abs(route);
+    n->directory[i].owner = owner;
+    memcpy(n->directory[i].name, name, strlen(name) + 1u);
+    (void)atomic_fetch_or(&n->published, PLXD_BIT(i));
+    (void)eventfd_write(plxd_sets_fd(n->sets), 1u);
 }
 
 int plxd_net_fd(const plxd_net_t *net)

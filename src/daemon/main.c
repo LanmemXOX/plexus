@@ -69,6 +69,7 @@ typedef struct plxd_topic_record_s {
     uint64_t region_size;
     uint64_t capacity;
     int large_fd;
+    int route;
     size_t refcount;
     bool active;
 } plxd_topic_record_t;
@@ -702,7 +703,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     size_t index = 0u;
     size_t word = 0u;
     plx_meta_t *meta = &state->meta[record - state->topics];
-    int route = plxd_net_route(state->net, record->topic);
+    int route = record->route;
 
     memset(meta, 0, sizeof(*meta));
     memcpy(meta->topic, record->topic, sizeof(meta->topic));
@@ -878,7 +879,13 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         goto out;
     }
 
-    if (plxd_net_route(state->net, request->topic) && request->max_size != 65536u) {
+    int route = 0;
+    unsigned owner = 0u;
+    result = plxd_net_plan(state->net, request->topic, &route, &owner);
+    if (result != PLX_OK) {
+        goto out;
+    }
+    if (route && request->max_size != 65536u) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -943,6 +950,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                 goto out;
             }
         }
+        record->route = route;
         record->requested_size = request->max_size;
         record->offset = offset;
         record->region_size = region_size;
@@ -967,6 +975,12 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     if (!entry) {
         plxd_match_t match = plxd_match(state, record_index);
         plxd_sets_expand(state->sets, &match, plxd_attach_match, state);
+        if (owner) {
+            /* The directory holds a reference until shutdown, including the
+             * gap between a publisher closing and the worker mapping it. */
+            record->refcount++;
+            plxd_net_register(state->net, record->topic, route, owner);
+        }
     }
     response->meta_index = record_index;
     response->offset = record->offset;
@@ -1053,7 +1067,7 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
             if (client->topics[i] == r->index) {
                 plxd_topic_record_t *record = &state->topics[r->index];
                 plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-                route = plxd_net_route(state->net, record->topic);
+                route = record->route;
                 keep = plxd_sets_request(state->sets, r, client->connection_id, client->fd,
                                          route, plx_shm_set_slot(ring));
                 break;
