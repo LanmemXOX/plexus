@@ -30,12 +30,13 @@ _Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * 8u <= PLXD_MTU, "filter receip
 #define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, OFFER, EXT = 17, SET, SET_ACK };
+enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, OFFER, EXT = 17, SET, SET_ACK, RETIRE };
 
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
     unsigned next_id;
     uint64_t send_mask;
+    uint64_t command[PLXD_IDS + 1u], deadline[PLXD_IDS + 1u];
     uint64_t known, confirmed; /* remote IDs imported here, local IDs installed there */
     uint8_t local[PLXD_IDS + 1u];
     uint64_t hello, echo, last_seen, last_request, request, reply, granted;
@@ -74,7 +75,7 @@ struct plxd_net_s {
     uint64_t boots[PLXD_IDS + 1u];
     uint64_t revision, discovered;
     uint64_t tx, rx, invalid, errors, expired, denied, drops, duplicates;
-    uint64_t packets, bytes, items, skipped, applied, oversize;
+    uint64_t packets, bytes, items, skipped, applied, oversize, unconfirmed;
 };
 
 static uint64_t plxd_us(void)
@@ -528,7 +529,7 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
     if (!route || route > PLXD_IDS) {
         goto out;
     }
-    if (type == SET) {
+    if (type == SET || type == RETIRE) {
         route = plxd_local(n, peer, route);
         if (!route) {
             return false;
@@ -539,9 +540,21 @@ static bool plxd_receive_set(plxd_net_t *n, unsigned peer, unsigned type, uint64
         status = -(int)body[9];
         if (status == PLX_OK || status == PLX_ERR_BUSY || status == PLX_ERR_NOTFOUND ||
             status == PLX_ERR_NOMEM) {
-            plxd_sets_ack(n->sets, route, peer, id, get(body + 12u, 8u), status);
+            if (plxd_sets_ack(n->sets, route, peer, id, get(body + 12u, 8u), status) &&
+                status == PLX_ERR_BUSY) {
+                /* A live queue reporting backpressure is making contact. */
+                n->peers[peer].deadline[route] = n->now + n->cfg.lease_us;
+            }
             ok = true;
         }
+    } else if (type == RETIRE && owner == peer && !body[9] && len == SET_PREFIX) {
+        /* Best effort only. Never undo a command already taken over. */
+        if (n->accepted[route].boot != n->peers[peer].boot || id > n->accepted[route].id) {
+            n->accepted[route].boot = n->peers[peer].boot;
+            n->accepted[route].id = id;
+            n->accepted[route].status = PLX_ERR_NOTFOUND;
+        }
+        ok = true;
     } else if (type == SET && owner == peer && !body[9]) {
         if (n->accepted[route].boot != n->peers[peer].boot || id > n->accepted[route].id) {
             status = plxd_sets_take(n->sets, route, get(body + 12u, 8u),
@@ -582,14 +595,28 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
         put(buf + HEADER, n->boots[LEADER(n)], 8u);
         buf[HEADER + 8u] = (uint8_t)route;
         buf[HEADER + 9u] = 0u;
-        put(buf + HEADER + 10u, tx.len, 2u);
         memcpy(buf + HEADER + SET_PREFIX, tx.data, tx.len);
         while (tx.targets) {
             peer = 1u + (unsigned)__builtin_ctzll(tx.targets);
             tx.targets &= tx.targets - 1u;
-            if (plxd_allowed(n, peer)) {
-                put(buf + HEADER + 12u, tx.revisions[peer], 8u);
-                (void)plxd_send(n, peer, SET, n->peers[peer].remote, tx.id, buf, SET_PREFIX + tx.len);
+            plxd_peer_t *p = &n->peers[peer];
+            if (p->command[route] != tx.id) {
+                p->command[route] = tx.id;
+                p->deadline[route] = n->now + n->cfg.lease_us;
+            }
+            put(buf + HEADER + 12u, tx.revisions[peer], 8u);
+            if (n->now >= p->deadline[route]) {
+                if (plxd_sets_ack(n->sets, route, peer, tx.id, tx.revisions[peer],
+                                  PLX_ERR_DELIVERY)) {
+                    n->unconfirmed++;
+                    if (plxd_allowed(n, peer)) {
+                        put(buf + HEADER + 10u, 0u, 2u);
+                        (void)plxd_send(n, peer, RETIRE, p->remote, tx.id, buf, SET_PREFIX);
+                    }
+                }
+            } else if (plxd_allowed(n, peer)) {
+                put(buf + HEADER + 10u, tx.len, 2u);
+                (void)plxd_send(n, peer, SET, p->remote, tx.id, buf, SET_PREFIX + tx.len);
             }
         }
     }
@@ -734,7 +761,7 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
             ok = plxd_receive_filter(n, id, seq, buf);
         } else if (type == FILTER_ACK && len >= FILTER_BYTES) {
             ok = plxd_receive_confirmation(n, id, b, len);
-        } else if (type == SET || type == SET_ACK) {
+        } else if (type == SET || type == SET_ACK || type == RETIRE) {
             ok = plxd_receive_set(n, id, type, seq, buf, len);
         } else if (type == EXT && seq > p->data_seq) {
             ok = plxd_receive_samples(n, id, b + 8u, len - 8u);
@@ -831,10 +858,10 @@ static void plxd_report(plxd_net_t *n)
             " interest=%" PRIx64 " tx=%" PRIu64 " rx=%" PRIu64 " invalid=%" PRIu64
             " denied=%" PRIu64 " expired=%" PRIu64 " errors=%" PRIu64 " drops=%" PRIu64
             " packets=%" PRIu64 " bytes=%" PRIu64 " items=%" PRIu64 " skipped=%" PRIu64
-            " applied=%" PRIu64 " duplicate=%" PRIu64 " oversize=%" PRIu64 "\n",
+            " applied=%" PRIu64 " duplicate=%" PRIu64 " oversize=%" PRIu64 " unconfirmed=%" PRIu64 "\n",
             SELF(n), n->domain, n->members, n->local_filter, n->tx, n->rx, n->invalid,
             n->denied, n->expired, n->errors, n->drops, n->packets, n->bytes, n->items,
-            n->skipped, n->applied, n->duplicates, n->oversize);
+            n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed);
     EACH_PEER(n, i) {
         p = &n->peers[i];
         fprintf(stderr, "plexusd: peer=%u up=%u allowed=%u filter=%" PRIx64 " echo_age_us=%" PRIu64 "\n",

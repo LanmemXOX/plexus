@@ -43,7 +43,7 @@ void plxd_sets_report(plxd_sets_t *sets);
 uint64_t plxd_sets_fresh(plxd_sets_t *sets);
 uint64_t plxd_sets_active(const plxd_sets_t *sets);
 bool plxd_sets_send(plxd_sets_t *sets, unsigned route, plxd_set_tx_t *tx);
-void plxd_sets_ack(plxd_sets_t *sets, unsigned route, unsigned peer, uint64_t id,
+bool plxd_sets_ack(plxd_sets_t *sets, unsigned route, unsigned peer, uint64_t id,
                    uint64_t revision, int status);
 int plxd_sets_take(plxd_sets_t *sets, unsigned route, uint64_t revision,
                    const uint8_t *data, size_t len);

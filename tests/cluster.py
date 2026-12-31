@@ -453,6 +453,30 @@ def faults(lab):
         assert not a.ready() and b("poll", 80) == [0, []]
         blocked.remove(19)
         assert a.finish() == 0
+        # A healthy heartbeat must not keep an unconfirmed SET alive.
+        blocked.add(19)
+        before = len(seen)
+        assert a("set", "x", 56, 1, 0) == 0
+        assert b("poll", 500) == [1, [["x", 1, "38", "38"]]]
+        assert a("wait", "x", 1500) == -14
+        assert b("poll", 60) == [0, []]
+        attempts = sum(p[5] == 18 for _, p in seen.copy()[before:])
+        assert 1 < attempts < 30, attempts
+        blocked.remove(19)
+        # Lose every copy of a command. A best-effort retirement marker
+        # can reject the delayed copy without tearing down the route.
+        blocked.add(18)
+        before = len(seen)
+        assert a("set", "x", 57, 1, 0) == 0
+        assert a("wait", "x", 1500) == -14
+        wait(lambda: any(p[5] == 20 for _, p in seen.copy()[before:]))
+        delayed = next(p for _, p in seen.copy()[before:] if p[5] == 18)
+        deliver(2, delayed)
+        assert b("poll", 100) == [0, []]
+        blocked.remove(18)
+        assert a("set", "x", 58, 1, 0) == a("wait", "x", 500) == 0
+        assert b("poll", 500) == [1, [["x", 1, "3a", "3a"]]]
+        print("PASS bounded SET and ACK loss, retirement, no duplicate, next write")
         # Delay only the registration receipt past the discovery deadline.
         # The old sample belongs to snapshots. The replayed ACK must still
         # carry the original cutoff and wake an already sleeping poll.
@@ -499,11 +523,11 @@ def faults(lab):
         assert a("set", "x", 54, 1, 0) == 0
         wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
         delayed = next(p for _, p in seen.copy()[before:] if p[5] == 18)
-        blocked.update((3, 4))
+        blocked.update((3, 4, 20))
         assert a("wait", "x", 1800) == -14
         wait(lambda: "members=0 " in lab.log(2).split("members=3 ")[-1])
         before = len(seen)
-        blocked.difference_update((3, 4, 18))
+        blocked.difference_update((3, 4, 18, 20))
         wait(lambda: any(p[5] == 6 and p[10] == 1 and p[60] & 1
                          for _, p in seen.copy()[before:]))
         deliver(2, delayed)
@@ -523,7 +547,7 @@ def faults(lab):
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172
             magic, version, kind, flags, size, src, dst, *_ = header.unpack_from(packet)
-            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 17, 18, 19)
+            assert magic == b"PLX1" and version == 2 and kind in (1, 2, 3, 4, 5, 6, 17, 18, 19, 20)
             assert flags == 0 and size == len(packet) - 52 and src + dst == 3
         print("PASS 52-byte wire, combined frame, malformed batch, final loss, stale session, grant timeout")
         print("PASS SET loss, ACK loss, deduplication, old receipts and target offline")
@@ -1144,7 +1168,8 @@ def set_bridge(lab):
     # The 17th message is in flight at the source. It must survive the
     # caller's timeout on the 18th and retry once the target has space.
     assert a("set", "x", 77, 1, 1000) == 0
-    assert a("wait", "x", 90) == a("set", "x", 78, 1, 90) == -13
+    # Longer than one lease. Repeated BUSY acknowledgements keep it live.
+    assert a("wait", "x", 350) == a("set", "x", 78, 1, 90) == -13
     assert b("snapshot", "x")[0] == -5 and b("poll", 0) == [0, []]
     assert d("poll", 200)[1][0][3] == "00"
     assert a("wait", "x", 1500) == 0

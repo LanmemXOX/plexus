@@ -55,8 +55,8 @@ extern "C" {
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
 #define PLX_VERSION_MINOR 8u
-#define PLX_VERSION_PATCH 2u
-#define PLX_VERSION_STRING "0.8.2"
+#define PLX_VERSION_PATCH 3u
+#define PLX_VERSION_STRING "0.8.3"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -162,7 +162,8 @@ int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
             int timeout_ms);
 
 /* 等待源 topic 空闲并返回最近的 SET 结果。0 毫秒只查询，未完成返回 BUSY。
- * 等待超时不会撤销已提交的 SET。多个发布者共享同一 topic 的状态。 */
+ * 等待超时不会撤销已提交的 SET。远端持续无回执时可返回 DELIVERY，
+ * 此时目标可能已经执行。多个发布者共享同一 topic 的状态。 */
 int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 /* age_ns 为发布到本地读取的时间。镜像按发送前源端年龄加本地驻留时间估算，

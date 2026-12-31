@@ -793,15 +793,18 @@ bool plxd_sets_send(plxd_sets_t *s, unsigned route, plxd_set_tx_t *tx)
     return ready;
 }
 
-void plxd_sets_ack(plxd_sets_t *s, unsigned route, unsigned peer, uint64_t id,
+bool plxd_sets_ack(plxd_sets_t *s, unsigned route, unsigned peer, uint64_t id,
                    uint64_t revision, int status)
 {
     plxd_delivery_t *d;
 
+    bool matches;
+
     (void)pthread_mutex_lock(&s->lock);
     d = s->out[route];
-    if (d && d->id == id && d->revisions[peer] == revision &&
-        (d->targets & PLXD_BIT(peer)) && status != PLX_ERR_BUSY) {
+    matches = d && d->id == id && d->revisions[peer] == revision &&
+              (d->targets & PLXD_BIT(peer));
+    if (matches && status != PLX_ERR_BUSY) {
         d->targets &= ~PLXD_BIT(peer);
         if (status != PLX_OK) {
             d->status = status;
@@ -809,4 +812,5 @@ void plxd_sets_ack(plxd_sets_t *s, unsigned route, unsigned peer, uint64_t id,
         plxd_collect(s);
     }
     (void)pthread_mutex_unlock(&s->lock);
+    return matches;
 }
