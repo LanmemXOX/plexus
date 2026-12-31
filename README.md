@@ -1,13 +1,14 @@
 # Plexus
 
-Plexus **v0.9.1 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.10.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
+- [聚合、备用路径与带宽调度](doc/flow.md)支持小样本紧凑打包、直连中断时经指定节点中继、恢复切回和按链路质量调整发送频率。
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_subscribe(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　本机协议升至 v21，需一起更新本机 daemon 和应用。网络协议升至 v3，各节点应同时升级。回调消息增加元数据，请重新编译应用。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　沿用 v0.9.1 的本机协议 v21、网络协议 v3 和回调结构。启用新功能请更新各节点 daemon，所有节点的 `aggregate` 与 `backup` 配置必须一致。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 虚拟双机验证
 
@@ -40,6 +41,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.10.0 | 小样本紧凑聚合、指定单中继切换、路径探测与 PUB、SET 共用带宽。 |
 | v0.9.1 | 按 topic 确认订阅起点，隔离断连与配额故障，回收自动映射，补充回调元数据。 |
 | v0.9.0 | 虚拟双机验证按需登记、丢包恢复和回显，多目标共用快照，迟轮询独立保留起点。 |
 | v0.8.3 | 远端 SET 无有效回执时有限重试，持续队满仍背压，迟到包失效实验。 |
@@ -116,7 +118,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.9.1   # 版本化库文件
+build/lib/libplexus.so.0.10.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -165,7 +167,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.9.1 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.10.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

@@ -141,14 +141,14 @@ class Lab:
     def log(self, i):
         return (self.path / f"{i}.log").read_text()
 
-    def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), network=False, **kw):
+    def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), network=False, extra=(), **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
             mac = f"02:00:00:00:00:0{j}"
             kind = "node" if i == j else "peer"
             ip = f"192.168.77.{j}" if PMD else "127.0.0.1"
-            port = self.proxies.get(i, self.ports[j]) if i != j else self.ports[j]
+            port = self.proxies.get((i, j), self.proxies.get(i, self.ports[j])) if i != j else self.ports[j]
             lines.append(f"{kind} {j} {ip} {port}" + (f" {mac}" if PMD and i != j else ""))
         if routes is None:
             routes = [(1, "x"), (1, "y"), (2, "z")]
@@ -165,6 +165,7 @@ class Lab:
             role = "server" if i == 1 else "client"
             cpu = sorted(os.sched_getaffinity(0))[i - 1]
             lines.append(f"dpdk {cpu} net_memif0,role={role},socket={self.tag},mac=02:00:00:00:00:0{i}")
+        lines.extend(extra)
         cfg.write_text("\n".join(lines) + "\n")
         args = [BIN] if kw and not network else [BIN, "--net", cfg]
         for k, v in kw.items():
@@ -583,8 +584,12 @@ def faults(lab):
         assert a("set", "x", 47, 1, 0) == 0
         a.begin("wait", "x", 2000)
         wait(lambda: any(p[5] == 18 for _, p in seen.copy()[before:]))
+        after = len(lab.log(1))
         lab.stop(2)
         assert a.finish() == -14
+        # The command deadline can precede the last heartbeat's lease.
+        # Verify loss of membership before testing the empty-target fast path.
+        wait(lambda: "members=1 " in lab.log(1)[after:])
         assert a("set", "x", 48, 1, 200) == a("wait", "x", 0) == 0
         for _, packet in seen.copy():
             assert 52 <= len(packet) <= 1172

@@ -116,6 +116,19 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->sync_us = plxd_number(v[1], 1000000u);
         cfg->refresh_us = 1000u * plxd_number(v[2], 60000u);
         ok = cfg->sync_us >= 10u && cfg->refresh_us >= cfg->sync_us;
+    } else if (!strcmp(v[0], "backup") && n == 4u && id) {
+        a = plxd_number(v[2], PLXD_IDS);
+        b = plxd_number(v[3], PLXD_IDS);
+        if (a && b && id != a && id != b && a != b && !cfg->via[id][a]) {
+            cfg->via[id][a] = cfg->via[a][id] = (uint8_t)b;
+            ok = true;
+        }
+    } else if (!strcmp(v[0], "bandwidth") && n == 3u && id && !cfg->kbps[id]) {
+        cfg->kbps[id] = (uint32_t)plxd_number(v[2], 1000000000u);
+        ok = cfg->kbps[id] != 0u;
+    } else if (!strcmp(v[0], "aggregate") && n == 2u &&
+               !strcmp(v[1], "compact") && !cfg->compact) {
+        ok = cfg->compact = true;
     } else if (!strcmp(v[0], "device") && n == 2u && !cfg->device[0] &&
                !cfg->dpdk[0] && strlen(v[1]) < sizeof(cfg->device)) {
         memcpy(cfg->device, v[1], strlen(v[1]) + 1u);
@@ -145,7 +158,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
 {
     FILE *f = fopen(file, "r");
     char line[512], *v[6], *save, *tok;
-    unsigned n, i, lineno = 0u;
+    unsigned n, i, j, via, lineno = 0u;
     bool ok = false;
 
     if (f == NULL) {
@@ -180,7 +193,26 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         cfg->lease_us = 600000u;
     }
     cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
+    if (cfg->compact) {
+        cfg->catalog ^= UINT64_C(0xb1369e7107122a03);
+    }
     PLXD_EACH(i) {
+        if (cfg->kbps[i] && (cfg->local == i || !(cfg->nodes & PLXD_BIT(i)))) {
+            goto out;
+        }
+        /* Backup paths are symmetric and cluster-wide. Local egress rates
+         * may differ on the two ends of the same physical link. */
+        for (j = i + 1u; j <= PLXD_IDS; j++) {
+            via = cfg->via[i][j];
+            if (via) {
+                if (!(cfg->nodes & PLXD_BIT(i)) || !(cfg->nodes & PLXD_BIT(j)) ||
+                    !(cfg->nodes & PLXD_BIT(via))) {
+                    goto out;
+                }
+                cfg->catalog = cfg->catalog * UINT64_C(1099511628211) +
+                               ((uint64_t)i << 16u) + (j << 8u) + via;
+            }
+        }
         if (cfg->dpdk[0] && (cfg->nodes & PLXD_BIT(i)) && i != cfg->local && !cfg->addr[i].has_mac) {
             goto out;
         }

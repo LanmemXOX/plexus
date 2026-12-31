@@ -1,4 +1,4 @@
-/* 2026-12-30 | v0.7 | bounded, single-hop IPv4 datagrams. */
+/* Bounded neighbor-to-neighbor IPv4 datagrams. */
 #ifndef PLXD_LINK_H_
 #define PLXD_LINK_H_
 #include "plexus/plexus.h"
@@ -26,6 +26,9 @@ typedef struct plxd_config_s {
     unsigned local, leader, cpu;
     uint64_t domains, nodes, topics, catalog;
     uint64_t tick_us, lease_us, sync_us, refresh_us;
+    bool compact;
+    uint8_t via[PLXD_IDS + 1u][PLXD_IDS + 1u];
+    uint32_t kbps[PLXD_IDS + 1u];
     char device[IF_NAMESIZE];
     char dpdk[256];
     plxd_address_t addr[PLXD_IDS + 1u];

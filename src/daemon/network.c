@@ -1,9 +1,11 @@
 /* 2026-12-30 | v0.7 | static mesh, leased admission, exact filters and
  * optional latest-value replication. One thread owns all mutable peer state. */
 #define _GNU_SOURCE
+#include "flow.h"
 #include "lib/internal.h"
 #include "link.h"
 #include "network.h"
+#include "wire.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -17,8 +19,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define WIRE_VERSION 3u
-#define HEADER 52u
 #define FILTER_BYTES 24u
 #define FILTER_PREFIX (FILTER_BYTES + 8u)
 #define FILTER_MAX (FILTER_PREFIX + PLXD_IDS * 8u)
@@ -34,13 +34,12 @@ _Static_assert(HEADER + FILTER_BYTES + PLXD_IDS * RECEIPT_ITEM <= PLXD_MTU, "fil
 #define AUTHORITY(n) (SELF(n) == LEADER(n))
 #define EACH_PEER(n,i) PLXD_EACH(i) if ((i) != SELF(n) && ((n)->cfg.nodes & PLXD_BIT(i)))
 
-enum plxd_type { HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, OFFER, EXT = 17, SET, SET_ACK, RETIRE };
-
 typedef struct plxd_peer_s {
     uint64_t challenge, remote, boot;
     unsigned next_id;
     uint64_t send_mask;
     uint64_t command[PLXD_IDS + 1u], deadline[PLXD_IDS + 1u];
+    uint64_t resend[PLXD_IDS + 1u];
     uint64_t known, confirmed; /* remote IDs imported here, local IDs installed there */
     uint8_t local[PLXD_IDS + 1u];
     uint64_t hello, echo, last_seen, last_request, request, reply, granted;
@@ -78,6 +77,8 @@ struct plxd_net_s {
     _Atomic bool stop, failed;
     int event;
     plxd_link_t link;
+    plxd_flow_t flow;
+    unsigned next_set, next_pub;
     plx_ctx_t *ctx;
     plxd_peer_t peers[PLXD_IDS + 1u];
     plxd_sample_t samples[PLXD_IDS + 1u];
@@ -109,25 +110,6 @@ static uint64_t plxd_us(void)
     return us;
 }
 
-/* Explicit little-endian wire values; no C padding or unaligned loads. */
-static void put(uint8_t *p, uint64_t v, unsigned bytes)
-{
-    unsigned i;
-    for (i = 0u; i < bytes; i++) {
-        p[i] = (uint8_t)(v >> (8u * i));
-    }
-}
-
-static uint64_t get(const uint8_t *p, unsigned bytes)
-{
-    uint64_t v = 0u;
-    unsigned i;
-    for (i = 0u; i < bytes; i++) {
-        v |= (uint64_t)p[i] << (8u * i);
-    }
-    return v;
-}
-
 static bool plxd_send(plxd_net_t *n, unsigned id, uint8_t type, uint64_t dest,
                       uint64_t seq, uint8_t *p, size_t body)
 {
@@ -144,7 +126,7 @@ static bool plxd_send(plxd_net_t *n, unsigned id, uint8_t type, uint64_t dest,
     put(p + 28, dest, 8u);
     put(p + 36, seq, 8u);
     put(p + 44, n->boot, 8u);
-    sent = plxd_link_send(&n->link, id, p, HEADER + body);
+    sent = plxd_flow_send(&n->flow, id, p, HEADER + body, n->now);
     if (sent) {
         n->tx++;
     } else {
@@ -519,11 +501,46 @@ out:
     return ok;
 }
 
+/* Small samples keep both integers lossless. The width fields encode
+ * 1..8 little-endian bytes each. A zero flag always selects the v3 layout. */
+static unsigned plxd_width(uint64_t value)
+{
+    return 8u - (unsigned)__builtin_clzll(value | 1u) / 8u;
+}
+
+static size_t plxd_encode_item(uint8_t *head, unsigned topic, const plx_snapshot_t *snap,
+                               bool compact)
+{
+    unsigned v, a;
+
+    head[0] = (uint8_t)topic;
+    if (compact && snap->len <= UINT8_MAX) {
+        v = plxd_width(snap->version);
+        a = plxd_width(snap->age_ns);
+        head[1] = (uint8_t)(0x80u | ((v - 1u) << 3u) | (a - 1u));
+        head[2] = (uint8_t)snap->len;
+        put(head + 3u, snap->version, v);
+        put(head + 3u + v, snap->age_ns, a);
+        return 3u + v + a;
+    }
+    head[1] = 0u;
+    put(head + 2u, snap->len, 2u);
+    put(head + 4u, snap->version, 8u);
+    put(head + 12u, snap->age_ns, 8u);
+    return ITEM;
+}
+
+typedef struct plxd_item_s {
+    uint64_t version, age;
+    const uint8_t *data;
+    unsigned topic, size;
+} plxd_item_t;
+
 /* Validate all item boundaries and owners before applying any item. */
 static bool plxd_receive_samples(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
 {
-    size_t off, size;
-    unsigned topic;
+    plxd_item_t items[PLXD_IDS], *item;
+    unsigned topic, flags, v, a, head, count = 0u, i;
     uint64_t ver, seen = 0u;
     plxd_sample_t *sample;
     plx_shm_topic_t *entry;
@@ -533,27 +550,52 @@ static bool plxd_receive_samples(plxd_net_t *n, unsigned id, const uint8_t *b, s
     if (!n->cfg.sync_us || !len) {
         goto out;
     }
-    for (off = 0; off < len; off += ITEM + size) {
-        if (len - off < ITEM) {
+    while (len) {
+        if (len < 3u || count == PLXD_IDS) {
             goto out;
         }
-        topic = plxd_local(n, id, b[off]);
-        size = get(b + off + 2, 2u);
-        if (!topic || topic > PLXD_IDS || n->routes[topic].owner != id ||
-            (seen & PLXD_BIT(topic)) || b[off + 1] || !get(b + off + 4, 8u) || size > len - off - ITEM) {
+        topic = plxd_local(n, id, b[0]);
+        if (!topic || topic > PLXD_IDS || n->routes[topic].owner != id || (seen & PLXD_BIT(topic))) {
             goto out;
         }
         seen |= PLXD_BIT(topic);
+        item = &items[count++];
+        item->topic = topic;
+        flags = b[1];
+        if (!flags && len >= ITEM) {
+            head = ITEM;
+            item->size = (unsigned)get(b + 2u, 2u);
+            item->version = get(b + 4u, 8u);
+            item->age = get(b + 12u, 8u);
+        } else if (n->cfg.compact && (flags & 0xc0u) == 0x80u) {
+            v = 1u + ((flags >> 3u) & 7u);
+            a = 1u + (flags & 7u);
+            head = 3u + v + a;
+            if (len < head) {
+                goto out;
+            }
+            item->size = b[2];
+            item->version = get(b + 3u, v);
+            item->age = get(b + 3u + v, a);
+        } else {
+            goto out;
+        }
+        if (!item->version || item->size > len - head) {
+            goto out;
+        }
+        item->data = b + head;
+        b += head + item->size;
+        len -= head + item->size;
     }
-    for (off = 0; off < len; off += ITEM + size) {
-        topic = plxd_local(n, id, b[off]);
-        size = get(b + off + 2, 2u);
+    for (i = 0u; i < count; i++) {
+        item = &items[i];
+        topic = item->topic;
         entry = n->mapped[topic];
         if (!plx_backend_interested(n->ctx, entry)) {
             continue;
         }
         sample = &n->samples[topic];
-        ver = get(b + off + 4, 8u);
+        ver = item->version;
         if (sample->boot == peer->boot && ver <= sample->version) {
             n->duplicates++;
             if (ver == sample->version) {
@@ -561,10 +603,10 @@ static bool plxd_receive_samples(plxd_net_t *n, unsigned id, const uint8_t *b, s
             }
             continue;
         }
-        n->ctx->shm.age_ns = get(b + off + 12, 8u);
+        n->ctx->shm.age_ns = item->age;
         n->ctx->shm.source_version = ver;
         n->ctx->shm.source_boot = peer->boot;
-        if (plx_backend_publish_entry(n->ctx, entry, b + off + ITEM, size) != PLX_OK) {
+        if (plx_backend_publish_entry(n->ctx, entry, item->data, item->size) != PLX_OK) {
             n->drops++;
             continue;
         }
@@ -652,20 +694,30 @@ out:
     return ok;
 }
 
-/* SET bypasses EXT sampling and supersession. Repeat only unacknowledged targets. */
-static void plxd_send_sets(plxd_net_t *n, uint64_t active)
+/* SET keeps its own delivery ID and target set. Bandwidth deferral before
+ * the first attempt does not consume that target's acknowledgement lease. */
+static uint64_t plxd_send_sets(plxd_net_t *n, uint64_t active, uint64_t fresh)
 {
     uint8_t buf[PLXD_MTU];
     plxd_set_tx_t tx;
+    plxd_peer_t *p;
+    uint64_t retry = UINT64_MAX, due, above;
     unsigned route, peer;
 
     while (active) {
-        route = 1u + (unsigned)__builtin_ctzll(active);
-        active &= active - 1u;
-        n->retry_due[route] = n->now + SET_RETRY_US;
+        above = active & (UINT64_MAX << n->next_set);
+        route = 1u + (unsigned)__builtin_ctzll(above ? above : active);
+        active &= ~PLXD_BIT(route);
+        if (!(fresh & PLXD_BIT(route)) && n->retry_due[route] > n->now) {
+            if (n->retry_due[route] < retry) {
+                retry = n->retry_due[route];
+            }
+            continue;
+        }
         if (!plxd_sets_send(n->sets, route, &tx)) {
             continue;
         }
+        n->retry_due[route] = UINT64_MAX;
         put(buf + HEADER, n->boots[LEADER(n)], 8u);
         buf[HEADER + 8u] = (uint8_t)route;
         buf[HEADER + 9u] = 0u;
@@ -673,13 +725,13 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
         while (tx.targets) {
             peer = 1u + (unsigned)__builtin_ctzll(tx.targets);
             tx.targets &= tx.targets - 1u;
-            plxd_peer_t *p = &n->peers[peer];
+            p = &n->peers[peer];
             if (p->command[route] != tx.id) {
                 p->command[route] = tx.id;
-                p->deadline[route] = n->now + n->cfg.lease_us;
+                p->deadline[route] = p->resend[route] = 0u;
             }
             put(buf + HEADER + 12u, tx.revisions[peer], 8u);
-            if (n->now >= p->deadline[route]) {
+            if (p->deadline[route] && n->now >= p->deadline[route]) {
                 if (plxd_sets_ack(n->sets, route, peer, tx.id, tx.revisions[peer],
                                   PLX_ERR_DELIVERY)) {
                     n->unconfirmed++;
@@ -688,12 +740,41 @@ static void plxd_send_sets(plxd_net_t *n, uint64_t active)
                         (void)plxd_send(n, peer, RETIRE, p->remote, tx.id, buf, SET_PREFIX);
                     }
                 }
-            } else if (plxd_allowed(n, peer)) {
-                put(buf + HEADER + 10u, tx.len, 2u);
-                (void)plxd_send(n, peer, SET, p->remote, tx.id, buf, SET_PREFIX + tx.len);
+                continue;
+            }
+            due = plxd_flow_due(&n->flow, peer, false);
+            if (due < p->resend[route]) {
+                due = p->resend[route];
+            }
+            if (due <= n->now) {
+                if (!p->deadline[route]) {
+                    p->deadline[route] = n->now + n->cfg.lease_us;
+                }
+                if (plxd_allowed(n, peer)) {
+                    put(buf + HEADER + 10u, tx.len, 2u);
+                    (void)plxd_send(n, peer, SET, p->remote, tx.id, buf, SET_PREFIX + tx.len);
+                    n->next_set = route % PLXD_IDS;
+                }
+                due = p->resend[route] = n->now + SET_RETRY_US;
+            } else if (due > p->resend[route]) {
+                n->flow.delayed++;
+                /* A switch can replace this bottleneck before the slot opens. */
+                if (due > n->now + n->cfg.tick_us) {
+                    due = n->now + n->cfg.tick_us;
+                }
+            }
+            if (p->deadline[route] && due > p->deadline[route]) {
+                due = p->deadline[route];
+            }
+            if (due < n->retry_due[route]) {
+                n->retry_due[route] = due;
+            }
+            if (due < retry) {
+                retry = due;
             }
         }
     }
+    return retry;
 }
 
 /* The global revision snapshots SET membership. A PUB cutoff belongs to
@@ -821,18 +902,22 @@ static bool plxd_receive_confirmation(plxd_net_t *n, unsigned id, const uint8_t 
 
 static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
 {
-    plxd_peer_t *p = &n->peers[id];
-    uint8_t *b = buf + HEADER;
+    plxd_peer_t *p;
+    uint8_t *b;
     uint64_t sender, dest, seq, boot;
     unsigned type;
     size_t len;
+    enum plxd_ingress action;
     bool ok = false;
+    bool admitted = size >= HEADER && buf[6] == SELF(n) && buf[11] && buf[11] <= PLXD_IDS &&
+                    plxd_allowed(n, id) && plxd_allowed(n, buf[11]);
 
-    if (size < HEADER || memcmp(buf, "PLX1", 4u) || buf[4] != WIRE_VERSION || get(buf + 6, 2u) ||
-        get(buf + 8, 2u) != size - HEADER || buf[10] != id || buf[11] != SELF(n) ||
-        get(buf + 12, 8u) != n->cfg.catalog) {
-        goto out;
+    action = plxd_flow_input(&n->flow, &id, buf, size, n->now, admitted);
+    if (action != PLXD_LOCAL) {
+        return action == PLXD_HANDLED;
     }
+    p = &n->peers[id];
+    b = buf + HEADER;
     type = buf[5];
     sender = get(buf + 20, 8u);
     dest = get(buf + 28, 8u);
@@ -893,19 +978,20 @@ out:
 }
 
 /* Commit send cursors only when the transport takes ownership. */
-static void plxd_flush(plxd_net_t *n, unsigned id, uint8_t *buf, size_t used)
+static void plxd_flush(plxd_net_t *n, unsigned id, uint8_t *buf, size_t used, uint64_t packed)
 {
-    size_t off;
     unsigned topic;
     plxd_peer_t *p = &n->peers[id];
     uint64_t ver;
 
     if (plxd_send(n, id, EXT, p->remote, ++n->seq, buf, used - HEADER)) {
+        n->next_pub = id % PLXD_IDS;
         n->packets++;
         n->bytes += used;
-        for (off = HEADER + 8u; off < used; off += ITEM + get(buf + off + 2, 2u)) {
-            topic = buf[off];
-            ver = get(buf + off + 4, 8u);
+        while (packed) {
+            topic = 1u + (unsigned)__builtin_ctzll(packed);
+            packed &= packed - 1u;
+            ver = n->batch[topic].snap.version;
             if (p->sent[topic] && ver > p->sent[topic]) {
                 n->skipped += ver - p->sent[topic] - 1u;
             }
@@ -918,23 +1004,29 @@ static void plxd_flush(plxd_net_t *n, unsigned id, uint8_t *buf, size_t used)
 
 /* No pending FIFO. Re-sample at each tick, including after backpressure.
  * One packet per peer per tick; rotate the starting topic after a full frame. */
-static void plxd_sync(plxd_net_t *n)
+static void plxd_sync(plxd_net_t *n, uint64_t hops)
 {
     unsigned i, j;
-    size_t used;
-    uint8_t buf[PLXD_MTU];
+    size_t used, head;
+    uint64_t packed;
+    uint8_t buf[PLXD_MTU], prefix[ITEM];
     plxd_peer_t *p;
     plx_snapshot_t *snap;
-    uint64_t todo, above, sampled = 0u;
+    uint64_t todo, above, sampled = 0u, peers = n->cfg.nodes & ~PLXD_BIT(SELF(n));
     int rv;
 
-    EACH_PEER(n, i) {
+    while (peers) {
+        above = peers & (UINT64_MAX << n->next_pub);
+        i = 1u + (unsigned)__builtin_ctzll(above ? above : peers);
+        peers &= ~PLXD_BIT(i);
         p = &n->peers[i];
-        if (!plxd_allowed(n, i) || !p->send_mask) {
+        if (!(hops & PLXD_BIT(n->flow.hop[i])) || !plxd_allowed(n, i) || !p->send_mask ||
+            n->now < plxd_flow_due(&n->flow, i, true)) {
             continue;
         }
         put(buf + HEADER, n->boots[LEADER(n)], 8u);
         used = HEADER + 8u;
+        packed = 0u;
         todo = p->send_mask;
         while (todo) {
             above = todo & (UINT64_MAX << p->next_id);
@@ -963,20 +1055,18 @@ static void plxd_sync(plxd_net_t *n)
             if (rv != PLX_OK || (snap->version == p->sent[j] && n->now - p->sent_at[j] < n->cfg.refresh_us)) {
                 continue;
             }
-            if (used + ITEM + snap->len > sizeof(buf)) {
+            head = plxd_encode_item(prefix, j, snap, n->cfg.compact);
+            if (used + head + snap->len > sizeof(buf)) {
                 p->next_id = j - 1u;
                 break;
             }
-            buf[used] = j;
-            buf[used + 1] = 0;
-            put(buf + used + 2, snap->len, 2u);
-            put(buf + used + 4, snap->version, 8u);
-            put(buf + used + 12, snap->age_ns, 8u);
-            memcpy(buf + used + ITEM, n->batch[j].bytes, snap->len);
-            used += ITEM + snap->len;
+            memcpy(buf + used, prefix, head);
+            memcpy(buf + used + head, n->batch[j].bytes, snap->len);
+            used += head + snap->len;
+            packed |= PLXD_BIT(j);
         }
         if (used > HEADER + 8u) {
-            plxd_flush(n, i, buf, used);
+            plxd_flush(n, i, buf, used, packed);
         }
     }
 }
@@ -995,12 +1085,15 @@ static void plxd_report(plxd_net_t *n)
             " denied=%" PRIu64 " expired=%" PRIu64 " errors=%" PRIu64 " drops=%" PRIu64
             " packets=%" PRIu64 " bytes=%" PRIu64 " items=%" PRIu64 " skipped=%" PRIu64
             " applied=%" PRIu64 " duplicate=%" PRIu64 " oversize=%" PRIu64 " unconfirmed=%" PRIu64
-            " reads=%" PRIu64 " reused=%" PRIu64 " offers=%" PRIu64 "\n",
+            " reads=%" PRIu64 " reused=%" PRIu64 " offers=%" PRIu64
+            " forwarded=%" PRIu64 " congested=%" PRIu64 " delayed=%" PRIu64 " switches=%" PRIu64 "\n",
             SELF(n), n->domain, n->members, n->local_filter, n->tx, n->rx, n->invalid,
             n->denied, n->expired, n->errors, n->drops, n->packets, n->bytes, n->items,
-            n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed, n->reads, n->reused, n->offers);
+            n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed, n->reads, n->reused, n->offers,
+            n->flow.forwarded, n->flow.congested, n->flow.delayed, n->flow.switches);
     EACH_PEER(n, i) {
         p = &n->peers[i];
+        plxd_flow_report(&n->flow, i);
         fprintf(stderr, "plexusd: peer=%u up=%u allowed=%u filter=%" PRIx64 " echo_age_us=%" PRIu64 "\n",
                 i, !!p->last_seen, plxd_allowed(n, i), p->filter, p->last_seen ? n->now - p->last_seen : 0u);
     }
@@ -1060,6 +1153,9 @@ static bool plxd_network_loop(plxd_net_t *n)
         if (n->pending) {
             plxd_discover(n, discovery_end != 0u);
         }
+        if (n->now >= tick) {
+            plxd_flow_tick(&n->flow, n->now);
+        }
         if (plxd_sets_changed(n->sets) || n->advertise || n->now >= tick || n->members != n->visible) {
             plxd_advertise(n);
         }
@@ -1074,21 +1170,15 @@ static bool plxd_network_loop(plxd_net_t *n)
         fresh = plxd_sets_fresh(n->sets);
         active = plxd_sets_active(n->sets);
         if (active && (fresh || n->now >= retry)) {
-            uint64_t todo = active & ~fresh;
-            retry = n->now + SET_RETRY_US;
-            while (todo) {
-                unsigned route = 1u + (unsigned)__builtin_ctzll(todo);
-                todo &= todo - 1u;
-                if (n->retry_due[route] <= n->now) {
-                    fresh |= PLXD_BIT(route);
-                } else if (n->retry_due[route] < retry) {
-                    retry = n->retry_due[route];
-                }
+            /* Give a due latest-value update a slot during a sustained
+             * command burst. No idle capacity is reserved when it has none. */
+            if (n->flow.pub_turn) {
+                plxd_sync(n, n->flow.pub_turn);
             }
-            plxd_send_sets(n, fresh & active);
+            retry = plxd_send_sets(n, active, fresh);
         }
         if (n->cfg.sync_us && n->now >= send) {
-            plxd_sync(n);
+            plxd_sync(n, UINT64_MAX);
             send = n->now + n->cfg.sync_us;
         }
         if (n->now >= report || n->members != n->visible) {
@@ -1158,6 +1248,7 @@ static void *plxd_worker(void *arg)
     if (getrandom(&n->boot, sizeof(n->boot), 0) != sizeof(n->boot) || !n->boot) {
         goto out;
     }
+    plxd_flow_init(&n->flow, &n->link, n->boot, n->quiet);
     n->seq = n->boot >> 1u;
     EACH_PEER(n, i) {
         n->peers[i].challenge = ++n->seq;

@@ -2,6 +2,8 @@
 
 `make check` 运行 UTF-8 检查、demo、下列本机测试与 `tests/cluster.py` 的网络和内存用例。网络脚本分别启动独立 daemon 和应用进程，同机模拟静态双节点和三节点。保留各版的帧头校验、断链重连和域准入测试，详见[逐版验证](../doc/verification.md#逐版验证)。传入 `--memif` 并指定 `PLX_BUILD=build-dpdk` 可以使用 DPDK 虚拟端口运行双向测试和 `plxsync`。详见[双机指南](../doc/two-node.md)。
 
+`python3 tests/flow.py` 用回环 UDP 拦截各条物理边，验证 64 个小样本的紧凑批次、畸形帧整体拒绝、直连断开与恢复、备用路径冷启动、跨路径 SET 回执与去重、全断网后重入、低带宽和仅丢数据时降频。用 `PLX_BUILD=build-dpdk python3 tests/flow.py --memif` 运行双端紧凑格式与限速用例。详见[实验方法](../doc/flow.md)。
+
 `python3 tests/cluster.py --set` 可单独复验 [SET](../doc/set.md)。测试覆盖暂停 daemon 后非阻塞提交、同名订阅、回调暂停、写入竞争、等待超时、队满重试、订阅退出、三节点转发、丢包重试和去重。`--memif --set` 运行双节点接管与重启用例。
 
 `python3 tests/cluster.py --wildcard` 验证空匹配登记、动态加入、跨斜杠与多星号、精确与通配重叠、独立 SET 确认、大对象、批量与配额、重启和三节点多源。`PLX_BUILD=build-dpdk python3 tests/cluster.py --memif --wildcard` 复验双节点路径。

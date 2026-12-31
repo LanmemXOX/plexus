@@ -22,6 +22,8 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 `plx_set` 返回 `PLX_OK` 时数据已复制，调用方可以复用缓冲区。它不等待本机 daemon 响应、回调或网络。`plx_set_wait` 不写入消息，等待该源 topic 空闲并返回最近的投递结果。从未写入时返回 `PLX_OK`。多发布者共享这个状态，后续写入会替换旧结果。需要把结果与某条命令对应时请使用单一发布者，并在下一次写入前检查。
 
+配置[带宽调度](flow.md)后，SET 逐条保留，等待发送机会。每个远端的确认窗口从首次发送尝试开始。首发前的带宽等待也会影响下一次写入，调用方可以用超时限制自己的等待。备用链路使用原投递 ID，中继不产生接管回执。
+
 ## 等待参数
 
 | `timeout_ms` | `plx_set` | `plx_set_wait` |
@@ -34,7 +36,7 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 ## 建立订阅链
 
-1. 两端使用 v0.9.1，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
+1. 两端使用 v0.10.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
 2. 订阅进程调用 `plx_subscribe(ctx, "sensor.mode", on_mode, NULL)`，随后循环 `plx_poll(ctx, -1)`。`plx_topic_init` 只登记区域，真正的订阅从注册回调开始。
 3. 两个进程可以任意顺序启动。在线时，镜像端登记等待源端确认。对端离线时本机仍可以独立初始化。建链、准入或登记尚未完成的节点不会补收之前的 SET。详见[上线与重启](two-node.md#上线与重启)。
 
