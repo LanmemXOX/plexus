@@ -86,6 +86,7 @@ static void plxd_probe(plxd_flow_t *f, unsigned id, unsigned via, uint64_t now)
 static void plxd_feedback(plxd_path_t *path, uint64_t now, const uint8_t *buf, uint64_t tick)
 {
     uint64_t rtt = now - path->probe;
+    uint64_t delta = rtt > path->rtt ? rtt - path->rtt : path->rtt - rtt;
     uint64_t boot = get(buf + 44u, 8u);
     uint64_t count = get(buf + HEADER + 4u, 8u);
     uint64_t sent = path->sampled - path->prev_sent;
@@ -104,6 +105,7 @@ static void plxd_feedback(plxd_path_t *path, uint64_t now, const uint8_t *buf, u
         path->prev_received = count;
     }
     path->remote_boot = boot;
+    path->jitter = same ? (3u * path->jitter + delta) / 4u : 0u;
     path->rtt = path->rtt ? (3u * path->rtt + rtt) / 4u : rtt;
     if (loss || path->rtt > tick / 2u) {
         path->healthy = 0u;
@@ -130,15 +132,19 @@ void plxd_flow_tick(plxd_flow_t *f, uint64_t now)
 
     PLXD_EACH(id) {
         via = cfg->via[cfg->local][id];
-        if (!via && !cfg->kbps[id]) {
+        if (!(cfg->candidates & PLXD_BIT(id)) || (!cfg->mesh && !via && !cfg->kbps[id])) {
             continue;
         }
         plxd_probe(f, id, 0u, now);
+        direct = &f->paths[id][DIRECT];
+        if (cfg->mesh) {
+            plxd_mesh_edge(&f->mesh, cfg, id, direct->remote_boot && direct->misses < 2u,
+                           direct->rtt, direct->jitter, direct->penalty);
+        }
         if (!via) {
             continue;
         }
         plxd_probe(f, id, via, now);
-        direct = &f->paths[id][DIRECT];
         backup = &f->paths[id][BACKUP];
         next = f->hop[id];
         if (next == id && direct->misses && backup->remote_boot && !backup->misses) {
@@ -155,6 +161,9 @@ void plxd_flow_tick(plxd_flow_t *f, uint64_t now)
                 fprintf(stderr, "plexusd: path peer=%u via=%u\n", id, next == id ? 0u : next);
             }
         }
+    }
+    if (cfg->mesh) {
+        plxd_mesh_tick(&f->mesh, f->link, f->boot, now, f->quiet);
     }
 }
 
@@ -254,6 +263,9 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
         (probe && size != PROBE_SIZE)) {
         return PLXD_INVALID;
     }
+    if (type == LINK_STATE) {
+        return plxd_mesh_receive(&f->mesh, f->link, *src, buf, size, now) ? PLXD_HANDLED : PLXD_INVALID;
+    }
     if (!via) {
         if (buf[7] || from != *src || dst != cfg->local) {
             return PLXD_INVALID;
@@ -300,6 +312,11 @@ void plxd_flow_report(const plxd_flow_t *f, unsigned id)
     unsigned hop = f->hop[id];
     const plxd_path_t *p = &f->paths[id][hop != id];
 
+    if (f->link->cfg->mesh) {
+        const plxd_route_path_t *r = &f->mesh.routes[id];
+        fprintf(stderr, "plexusd: topology dst=%u next=%u hops=%u cost=%u kbps=%u jitter_us=%" PRIu64 "\n",
+                id, r->next, r->hops, r->cost, r->kbps, f->paths[id][DIRECT].jitter);
+    }
     if (f->link->cfg->kbps[id] || f->link->cfg->via[f->link->cfg->local][id]) {
         fprintf(stderr, "plexusd: flow peer=%u via=%u kbps=%u rtt_us=%" PRIu64
                 " divisor=%u sent=%" PRIu64 " missed=%u\n", id, hop == id ? 0u : hop,

@@ -80,6 +80,8 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->nodes |= PLXD_BIT(id);
         if (local) {
             cfg->local = id;
+        } else {
+            cfg->candidates |= PLXD_BIT(id);
         }
         ok = true;
     } else if (!strcmp(v[0], "domain") && n == 3u && !cfg->leader) {
@@ -116,6 +118,9 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         cfg->sync_us = plxd_number(v[1], 1000000u);
         cfg->refresh_us = 1000u * plxd_number(v[2], 60000u);
         ok = cfg->sync_us >= 10u && cfg->refresh_us >= cfg->sync_us;
+    } else if (!strcmp(v[0], "mesh") && n == 2u && !cfg->mesh && !strcmp(v[1], "observe")) {
+        cfg->mesh = PLXD_MESH_OBSERVE;
+        ok = true;
     } else if (!strcmp(v[0], "backup") && n == 4u && id) {
         a = plxd_number(v[2], PLXD_IDS);
         b = plxd_number(v[3], PLXD_IDS);
@@ -196,6 +201,9 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     if (cfg->compact) {
         cfg->catalog ^= UINT64_C(0xb1369e7107122a03);
     }
+    if (cfg->mesh) {
+        cfg->catalog ^= UINT64_C(0x9cbbb79ef75f4052) + cfg->mesh;
+    }
     PLXD_EACH(i) {
         if (cfg->kbps[i] && (cfg->local == i || !(cfg->nodes & PLXD_BIT(i)))) {
             goto out;
@@ -205,7 +213,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         for (j = i + 1u; j <= PLXD_IDS; j++) {
             via = cfg->via[i][j];
             if (via) {
-                if (!(cfg->nodes & PLXD_BIT(i)) || !(cfg->nodes & PLXD_BIT(j)) ||
+                if (cfg->mesh || !(cfg->nodes & PLXD_BIT(i)) || !(cfg->nodes & PLXD_BIT(j)) ||
                     !(cfg->nodes & PLXD_BIT(via))) {
                     goto out;
                 }

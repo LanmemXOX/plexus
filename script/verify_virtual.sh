@@ -12,6 +12,7 @@ if [ "$mode" != memif ]; then
     make -j4 debug
     PLX_BUILD=build python3 -B -u tests/cluster.py --virtual
     PLX_BUILD=build python3 -B -u tests/flow.py
+    PLX_BUILD=build python3 -B -u tests/mesh.py
 fi
 if [ "$mode" != udp ]; then
     make -j4 dpdk

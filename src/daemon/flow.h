@@ -3,10 +3,11 @@
 #define PLXD_FLOW_H_
 
 #include "link.h"
+#include "mesh.h"
 
 typedef struct plxd_path_s {
     uint64_t probe, sent, received, sampled, prev_sent, prev_received;
-    uint64_t remote_boot, rtt, ready;
+    uint64_t remote_boot, rtt, jitter, ready;
     unsigned kbps, misses, healthy, penalty;
     bool pending;
 } plxd_path_t;
@@ -14,6 +15,7 @@ typedef struct plxd_path_s {
 typedef struct plxd_flow_s {
     plxd_link_t *link;
     uint64_t boot;
+    plxd_mesh_t mesh;
     plxd_path_t paths[PLXD_IDS + 1u][2]; /* direct and via configured relay */
     uint8_t hop[PLXD_IDS + 1u];
     uint64_t ready[PLXD_IDS + 1u], pub_due[PLXD_IDS + 1u];

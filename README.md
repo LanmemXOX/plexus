@@ -1,7 +1,8 @@
 # Plexus
 
-Plexus **v0.10.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.11.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在静态配置的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
+- [拓扑发现](doc/mesh.md)用 `mesh observe` 观察候选路径，按带宽与探测反馈计算下一跳。
 - [聚合、备用路径与带宽调度](doc/flow.md)支持小样本紧凑打包、直连中断时经指定节点中继、恢复切回和按链路质量调整发送频率。
 - [双机实验指南](doc/two-node.md)包含内核 UDP、DPDK 实验口、配置参数、验收命令和报文格式。
 - [本机 API](doc/api-usage.md)通过 `plx_snapshot` 可以在不推进订阅游标的情况下读取最新小样本及其版本、年龄。
@@ -41,6 +42,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.11.0 | 自动发现双向链路、传播拓扑、计算最小代价路径，供观测使用。 |
 | v0.10.0 | 小样本紧凑聚合、指定单中继切换、路径探测与 PUB、SET 共用带宽。 |
 | v0.9.1 | 按 topic 确认订阅起点，隔离断连与配额故障，回收自动映射，补充回调元数据。 |
 | v0.9.0 | 虚拟双机验证按需登记、丢包恢复和回显，多目标共用快照，迟轮询独立保留起点。 |
@@ -118,7 +120,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.10.0   # 版本化库文件
+build/lib/libplexus.so.0.11.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -167,7 +169,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.10.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.11.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

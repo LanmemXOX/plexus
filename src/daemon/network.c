@@ -1091,6 +1091,12 @@ static void plxd_report(plxd_net_t *n)
             n->denied, n->expired, n->errors, n->drops, n->packets, n->bytes, n->items,
             n->skipped, n->applied, n->duplicates, n->oversize, n->unconfirmed, n->reads, n->reused, n->offers,
             n->flow.forwarded, n->flow.congested, n->flow.delayed, n->flow.switches);
+    if (n->cfg.mesh) {
+        const plxd_mesh_t *m = &n->flow.mesh;
+        fprintf(stderr, "plexusd: neighbors=%" PRIx64 " lsa=%" PRIu64 " duplicate_lsa=%" PRIu64
+                " flooded=%" PRIu64 " paths_changed=%" PRIu64 "\n",
+                m->rows[SELF(n)].mask, m->unique, m->duplicate, m->floods, m->changes);
+    }
     EACH_PEER(n, i) {
         p = &n->peers[i];
         plxd_flow_report(&n->flow, i);

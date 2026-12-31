@@ -24,7 +24,7 @@ PLEXUS_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
 PLEXUS_MODE_CPPFLAGS :=
 PLEXUS_MODE_CFLAGS :=
 
-PLEXUS_VERSION := 0.10.0
+PLEXUS_VERSION := 0.11.0
 LIB_MAJOR := 0
 LIB_NAME := libplexus.so
 LIB_SONAME := $(LIB_NAME).$(LIB_MAJOR)
@@ -128,6 +128,7 @@ check: debug
 	sh tests/run_regress.sh
 	python3 tests/cluster.py
 	python3 tests/flow.py
+	python3 tests/mesh.py
 
 clean:
 	rm -rf -- $(BUILD_DIR)

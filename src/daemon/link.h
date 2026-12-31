@@ -11,6 +11,8 @@
 #define PLXD_BIT(id) (UINT64_C(1) << ((id) - 1u))
 #define PLXD_EACH(i) for ((i) = 1u; (i) <= PLXD_IDS; (i)++)
 
+enum plxd_mesh_mode { PLXD_MESH_OFF, PLXD_MESH_OBSERVE };
+
 typedef struct plxd_address_s {
     struct sockaddr_in udp;
     uint8_t mac[6];
@@ -27,6 +29,8 @@ typedef struct plxd_config_s {
     uint64_t domains, nodes, topics, catalog;
     uint64_t tick_us, lease_us, sync_us, refresh_us;
     bool compact;
+    enum plxd_mesh_mode mesh;
+    uint64_t candidates;
     uint8_t via[PLXD_IDS + 1u][PLXD_IDS + 1u];
     uint32_t kbps[PLXD_IDS + 1u];
     char device[IF_NAMESIZE];
