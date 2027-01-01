@@ -1,4 +1,4 @@
-# v0.15.0 检查入口
+# v0.16.0 检查入口
 
 保留原工作流触发条件。手动触发或提交信息第二行起有独立的 `action: debug` 行时，执行以下检查。
 
@@ -9,6 +9,8 @@
 5. `python3 tests/flow.py` 运行聚合抓包、切换、纯中继启动、独立确认、自适应限频、优先级、最大年龄和跨周期聚合用例。
 6. 严格原子拷贝及 ASan/UBSan 构建的 daemon 单独执行 `tests/cluster.py --review`、`tests/mesh.py` 与 `tests/capacity.py`。
 7. DPDK 在具备开发环境的机器上单独运行 `make dpdk` 和 `PLX_BUILD=build-dpdk python3 tests/cluster.py --memif`。不把未运行的硬件测试计为通过。
+
+`python3 tests/scale.py` 检查单通配一万项和配额回滚。
 
 `python3 tests/capacity.py` 验证 255 条反序路由、四页回执、动态路由回收、延迟帧和同名重建。
 

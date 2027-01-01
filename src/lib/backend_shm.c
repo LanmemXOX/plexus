@@ -78,7 +78,8 @@ struct plx_shm_topic_s {
     uint8_t *large;
     bool explicit_init;
     size_t reserved[PLX_SHM_SLOT_COUNT];
-    plx_shm_topic_t *next;
+    bool watched;
+    plx_shm_topic_t *next, *collision;
 };
 
 /* 统计位图中的等待者数量。 */
@@ -199,30 +200,66 @@ static bool plx_shm_topic_ready(const plx_shm_topic_t *entry)
                entry->generation;
 }
 
-/* 在已初始化 topic 链表中查找精确字符串，优先命中 1-entry 缓存。 */
-static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state,
-                                           const char *topic)
+/* The name index borrows entries from the mapping list. Growing the
+ * buckets never moves a mapping or invalidates a subscription handle. */
+static size_t plx_bucket(const char *topic, size_t count)
 {
-    plx_shm_topic_t *entry = NULL;
-    int cmp = 0;
+    return plx_internal_topic_hash(topic) & (count - 1u);
+}
 
-    if (state->last_topic != NULL &&
-        strcmp(state->last_topic->topic, topic) == 0) {
-        entry = state->last_topic;
-        goto out;
-    }
-    entry = state->topics;
-    while (entry != NULL) {
-        cmp = strcmp(entry->topic, topic);
-        if (cmp == 0) {
-            state->last_topic = entry;
-            goto out;
+static bool plx_index_add(plx_shm_state_t *s, plx_shm_topic_t *entry)
+{
+    size_t b;
+    if (s->topic_count >= s->bucket_count) {
+        size_t count = s->bucket_count ? s->bucket_count * 2u : 32u;
+        plx_shm_topic_t **table = calloc(count, sizeof(*table));
+        if (!table) {
+            return false;
         }
-        entry = entry->next;
+        for (plx_shm_topic_t *p = s->topics; p; p = p->next) {
+            b = plx_bucket(p->topic, count);
+            p->collision = table[b];
+            table[b] = p;
+        }
+        free(s->buckets);
+        s->buckets = table;
+        s->bucket_count = count;
     }
+    b = plx_bucket(entry->topic, s->bucket_count);
+    entry->collision = s->buckets[b];
+    s->buckets[b] = entry;
+    s->topic_count++;
+    return true;
+}
 
-out:
-    return entry;
+static void plx_index_remove(plx_shm_state_t *s, plx_shm_topic_t *entry)
+{
+    plx_shm_topic_t **link = &s->buckets[plx_bucket(entry->topic, s->bucket_count)];
+    while (*link != entry) {
+        link = &(*link)->collision;
+    }
+    *link = entry->collision;
+    s->topic_count--;
+    if (s->last_topic == entry) {
+        s->last_topic = NULL;
+    }
+}
+
+static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state, const char *topic)
+{
+    if (state->last_topic && !strcmp(state->last_topic->topic, topic)) {
+        return state->last_topic;
+    }
+    if (state->bucket_count) {
+        size_t b = plx_bucket(topic, state->bucket_count);
+        for (plx_shm_topic_t *p = state->buckets[b]; p; p = p->collision) {
+            if (!strcmp(p->topic, topic)) {
+                state->last_topic = p;
+                return p;
+            }
+        }
+    }
+    return NULL;
 }
 
 /* 建立进程级控制连接；已有连接时直接复用。 */
@@ -490,6 +527,11 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         goto map_fail;
     }
     memcpy(entry->topic, topic, strlen(topic) + 1u);
+    if (!plx_index_add(state, entry)) {
+        free(entry);
+        result = PLX_ERR_NOMEM;
+        goto map_fail;
+    }
     entry->requested_size = max_size;
     entry->explicit_init = explicit_init;
     entry->region_size = response.region_size;
@@ -1167,17 +1209,19 @@ void plx_backend_prune(plx_ctx_t *plx)
     plx_shm_topic_t **link = &state->topics;
     plx_subscription_t *sub;
 
+    for (sub = plx->subscriptions; sub; sub = sub->next) {
+        if (sub->topic_entry) {
+            sub->topic_entry->watched = true;
+        }
+    }
     while (*link) {
         plx_shm_topic_t *entry = *link;
-        for (sub = plx->subscriptions; sub && sub->topic_entry != entry; sub = sub->next) {
-        }
-        if (entry->explicit_init || sub) {
+        if (entry->explicit_init || entry->watched) {
+            entry->watched = false;
             link = &entry->next;
         } else {
             *link = entry->next;
-            if (state->last_topic == entry) {
-                state->last_topic = NULL;
-            }
+            plx_index_remove(state, entry);
             plx_unmap_entry(entry);
         }
     }
@@ -1191,6 +1235,9 @@ void plx_backend_destroy(plx_ctx_t *plx)
         state->topics = entry->next;
         plx_unmap_entry(entry);
     }
+    free(state->buckets);
+    state->buckets = NULL;
+    state->topic_count = state->bucket_count = 0u;
     state->last_topic = NULL;
     plx_shm_control_close(state);
     if (state->meta != NULL) {

@@ -1,10 +1,10 @@
-# Plexus v0.15.0 共享内存设计 · v21
+# Plexus v0.16.0 共享内存设计 · v21
 
 ## 对象和生命周期
 
 `src/lib/shm_protocol.h` 定义本机 v21 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v21`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v21.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
 
-`plx_topic_init` 通过上下文持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，最多 1024 个 topic，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
+`plx_topic_init` 通过上下文持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，引用表按需增长，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 
 | 对象 | 结构与用途 |
 | --- | --- |

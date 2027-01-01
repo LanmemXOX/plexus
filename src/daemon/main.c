@@ -47,7 +47,6 @@
 #define PLXD_PATH_SIZE 128u
 #define PLXD_LISTEN_BACKLOG 16
 #define PLXD_MAX_CLIENTS PLX_SHM_MAX_CONNECTIONS
-#define PLXD_MAX_CLIENT_TOPICS 1024u
 #define PLXD_INDEX_TOMBSTONE SIZE_MAX
 #define PLXD_STATS_INTERVAL_MS 5000
 #define PLXD_STATS_INTERVAL_NS (UINT64_C(1000000) * PLXD_STATS_INTERVAL_MS)
@@ -78,8 +77,9 @@ typedef struct plxd_client_s {
     int fd;
     uint32_t connection_id; /* 客户端槽下标，即共享内存等待位图与槽 owner 使用的连接 ID */
     size_t topic_count;
-    size_t topics[PLXD_MAX_CLIENT_TOPICS];
-    bool pinned[PLXD_MAX_CLIENT_TOPICS];
+    struct plxd_ref_s { uint32_t index; bool pinned; } *refs;
+    size_t ref_capacity, position_capacity;
+    uint32_t *position; /* metadata index -> reference number + 1 */
     void *pending_reply;
     bool pending_init;
     pid_t pid;
@@ -96,6 +96,7 @@ typedef struct plxd_state_s {
     plx_meta_t *meta;
     uint64_t arena_limit;
     uint64_t client_limit;
+    size_t client_topics, first_free;
     int listen_fd;
     size_t page_size;
     uint64_t arena_used;
@@ -375,6 +376,43 @@ out:
     return result;
 }
 
+static bool plxd_grow_refs(plxd_client_t *c, size_t index)
+{
+    size_t cap = c->position_capacity;
+    if (index >= cap) {
+        cap = cap ? cap : 32u;
+        while (cap <= index) {
+            cap *= 2u;
+        }
+        uint32_t *pos = realloc(c->position, cap * sizeof(*pos));
+        if (!pos) {
+            return false;
+        }
+        memset(pos + c->position_capacity, 0, (cap - c->position_capacity) * sizeof(*pos));
+        c->position = pos;
+        c->position_capacity = cap;
+    }
+    if (c->topic_count == c->ref_capacity) {
+        cap = c->ref_capacity ? c->ref_capacity * 2u : 32u;
+        struct plxd_ref_s *refs = realloc(c->refs, cap * sizeof(*refs));
+        if (!refs) {
+            return false;
+        }
+        c->refs = refs;
+        c->ref_capacity = cap;
+    }
+    return true;
+}
+
+static void plxd_detach(plxd_client_t *c, size_t pos)
+{
+    c->position[c->refs[pos].index] = 0u;
+    if (pos != --c->topic_count) {
+        c->refs[pos] = c->refs[c->topic_count];
+        c->position[c->refs[pos].index] = (uint32_t)pos + 1u;
+    }
+}
+
 /* 把 topic 记录加入客户端会话，并为每个会话只增加一次引用。 */
 static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
                                    size_t record_index, bool pin)
@@ -383,16 +421,12 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
     size_t index = 0u;
     int result = PLX_OK;
 
-    /* 零引用的记录尚未被任何会话持有。 */
-    if (record->refcount != 0u) {
-        for (index = 0u; index < client->topic_count; index++) {
-            if (client->topics[index] == record_index) {
-                client->pinned[index] |= pin;
-                goto out;
-            }
-        }
+    if (record_index < client->position_capacity && client->position[record_index]) {
+        index = client->position[record_index] - 1u;
+        client->refs[index].pinned |= pin;
+        goto out;
     }
-    if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS) {
+    if (client->topic_count >= (client->pid == getpid() ? PLXD_META_COUNT : state->client_topics)) {
         result = PLX_ERR_LIMIT;
         goto out;
     }
@@ -400,10 +434,12 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
         result = PLX_ERR_LIMIT;
         goto out;
     }
+    if (!plxd_grow_refs(client, record_index)) {
+        return PLX_ERR_NOMEM;
+    }
     client->bytes += record->requested_size;
-    client->pinned[client->topic_count] = pin;
-    client->topics[client->topic_count] = record_index;
-    client->topic_count++;
+    client->refs[client->topic_count++] = (struct plxd_ref_s){(uint32_t)record_index, pin};
+    client->position[record_index] = (uint32_t)client->topic_count;
     record->refcount++;
     plxd_net_refs(state->net, record->route, record->refcount);
 
@@ -490,6 +526,9 @@ static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
         record->large_fd = -1;
     }
     record->active = false;
+    if (record_index < state->first_free) {
+        state->first_free = record_index;
+    }
     record->refcount = 0u;
     record->topic[0] = '\0';
     if (state->active_topic_count > 0u) {
@@ -551,7 +590,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
     plxd_sets_leave(state->sets, connection_id);
     /* 成功响应前已记录 topic 引用；只需处理会话持有的区域。 */
     for (index = 0u; index < client->topic_count; index++) {
-        record_index = client->topics[index];
+        record_index = client->refs[index].index;
         if (record_index >= state->topic_count) {
             continue;
         }
@@ -599,7 +638,11 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
     } while (rv < 0 && errno == EINTR);
     (void)rv; /* 关闭失败也必须清空槽位。 */
     client->fd = -1;
-    client->topic_count = 0u;
+    free(client->refs);
+    free(client->position);
+    client->refs = NULL;
+    client->position = NULL;
+    client->position_capacity = client->ref_capacity = client->topic_count = 0u;
 
 out:
     return;
@@ -800,11 +843,14 @@ static int plxd_attach_match(void *data, unsigned client, unsigned index)
 static int plxd_watch(plxd_state_t *state, plxd_client_t *client, const char *pattern,
                       plxd_init_response_t *response)
 {
-    plxd_match_t matches[PLXD_MAX_CLIENT_TOPICS];
+    plxd_match_t *matches = calloc(state->active_topic_count + 1u, sizeof(*matches));
     size_t i, before = client->topic_count;
     unsigned count = 0u;
     int result;
 
+    if (!matches) {
+        return PLX_ERR_NOMEM;
+    }
     for (i = 0u; i < state->topic_count; i++) {
         if (state->topics[i].active && plxd_matches(pattern, state->topics[i].topic)) {
             result = plxd_client_attach_topic(state, client, i, false);
@@ -817,11 +863,14 @@ static int plxd_watch(plxd_state_t *state, plxd_client_t *client, const char *pa
     result = plxd_sets_watch(state->sets, client->connection_id, pattern, matches,
                              count, &response->watch_slot);
     if (result == PLX_OK) {
+        free(matches);
         return result;
     }
 rollback:
+    free(matches);
     while (client->topic_count > before) {
-        i = client->topics[--client->topic_count];
+        i = client->refs[client->topic_count - 1u].index;
+        plxd_detach(client, client->topic_count - 1u);
         client->bytes -= state->topics[i].requested_size;
         state->topics[i].refcount--;
         plxd_net_refs(state->net, state->topics[i].route, state->topics[i].refcount);
@@ -920,13 +969,13 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             return PLX_ERR_NOTFOUND;
         }
         /* 尚无记录，不可能重复引用；先检查会话是否还有空间。 */
-        if (client->topic_count >= PLXD_MAX_CLIENT_TOPICS ||
+        if (client->topic_count >= (client->pid == getpid() ? PLXD_META_COUNT : state->client_topics) ||
             (client->pid != getpid() && request->max_size > state->client_limit - client->bytes)) {
             result = PLX_ERR_LIMIT;
             goto out;
         }
         record_index = state->topic_count;
-        for (index = 0u; index < state->topic_count; index++) {
+        for (index = state->first_free; index < state->topic_count; index++) {
             if (!state->topics[index].active) {
                 record_index = index;
                 break;
@@ -981,6 +1030,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         if (record_index == state->topic_count) {
             state->topic_count++;
         }
+        state->first_free = record_index + 1u;
         state->active_topic_count++;
         state->mapping->topic_count = (uint64_t)state->active_topic_count;
     }
@@ -1021,17 +1071,15 @@ static void plxd_prune(plxd_state_t *state, plxd_client_t *client)
     size_t i = 0u;
 
     while (i < client->topic_count) {
-        size_t index = client->topics[i];
+        size_t index = client->refs[i].index;
         plxd_topic_record_t *record = &state->topics[index];
-        if (client->pinned[i] ||
+        if (client->refs[i].pinned ||
             (atomic_load(&state->meta[index].subscribers[id / 64u]) & (UINT64_C(1) << (id % 64u)))) {
             i++;
             continue;
         }
         client->bytes -= record->requested_size;
-        client->topic_count--;
-        client->topics[i] = client->topics[client->topic_count];
-        client->pinned[i] = client->pinned[client->topic_count];
+        plxd_detach(client, i);
         record->refcount--;
         plxd_net_refs(state->net, record->route, record->refcount);
         if (record->refcount == 0u) {
@@ -1143,30 +1191,26 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
             (r->op == PLXD_SUB_LIST || r->op == PLXD_SUB_REMOVE)) {
             keep = plxd_sets_request(state->sets, r, client->connection_id, &reply, 0, NULL);
         }
-        for (i = 0u; !keep && i < client->topic_count; i++) {
-            if (client->topics[i] == r->index) {
-                plxd_topic_record_t *record = &state->topics[r->index];
-                plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-                route = record->route;
-                if (r->op == PLXD_ROUTE_RELEASE && client->pid == getpid()) {
-                    /* The worker paused use of this mapping while requesting
-                     * release. No external reference may have joined since. */
-                    reply.status = PLX_ERR_BUSY;
-                    if (record->refcount == 2u &&
-                        plxd_net_release(state->net, route, r->index, r->id)) {
-                        client->bytes -= record->requested_size;
-                        client->topic_count--;
-                        client->topics[i] = client->topics[client->topic_count];
-                        client->pinned[i] = client->pinned[client->topic_count];
-                        plxd_topic_destroy(state, r->index);
-                        reply.status = PLX_OK;
-                    }
-                    keep = true;
-                    break;
+        if (!keep && r->index < client->position_capacity && client->position[r->index]) {
+            i = client->position[r->index] - 1u;
+            plxd_topic_record_t *record = &state->topics[r->index];
+            plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+            route = record->route;
+            if (r->op == PLXD_ROUTE_RELEASE && client->pid == getpid()) {
+                /* The worker paused use of this mapping while requesting
+                 * release. No external reference may have joined since. */
+                reply.status = PLX_ERR_BUSY;
+                if (record->refcount == 2u &&
+                    plxd_net_release(state->net, route, r->index, r->id)) {
+                    client->bytes -= record->requested_size;
+                    plxd_detach(client, i);
+                    plxd_topic_destroy(state, r->index);
+                    reply.status = PLX_OK;
                 }
+                keep = true;
+            } else {
                 keep = plxd_sets_request(state->sets, r, client->connection_id, &reply,
                                          route, plx_shm_set_slot(ring));
-                break;
             }
         }
         if (keep && r->op != PLXD_SET_BEGIN) {
@@ -1467,6 +1511,7 @@ int main(int argc, char **argv)
     state.meta_fd = -1;
     state.arena_limit = PLXD_MAX_ARENA_BYTES;
     state.client_limit = UINT64_MAX;
+    state.client_topics = PLXD_META_COUNT;
     state.listen_fd = -1;
     for (arg = 1; arg < argc; arg += 2) {
         if (!strcmp(argv[arg], "--quiet")) {
@@ -1475,7 +1520,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (arg + 1 >= argc) {
-            fprintf(stderr, "usage: plexusd [--quiet] [--net file] [--client-bytes n] [--arena-bytes n]\n");
+            fprintf(stderr, "usage: plexusd [--quiet] [--net file] [--client-bytes n] [--client-topics n] [--arena-bytes n]\n");
             goto out;
         }
         if (!strcmp(argv[arg], "--net") && !file) {
@@ -1489,6 +1534,8 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[arg], "--client-bytes")) {
             state.client_limit = value;
+        } else if (!strcmp(argv[arg], "--client-topics") && value <= PLXD_META_COUNT) {
+            state.client_topics = value;
         } else if (!strcmp(argv[arg], "--arena-bytes") && value <= PLXD_MAX_ARENA_BYTES) {
             state.arena_limit = value;
         } else {

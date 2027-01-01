@@ -27,7 +27,7 @@ if ! make -C "$TESTS_DIR" CC="${CC:-gcc}" >"$TESTS_DIR/build.log" 2>&1; then
     exit 1
 fi
 
-PLX_TEST_REPLIES=1 "$BIN/plexusd" >"$LOG" 2>&1 &
+PLX_TEST_REPLIES=1 "$BIN/plexusd" --client-topics 1024 >"$LOG" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 100); do
     if grep -q "arena ready" "$LOG" 2>/dev/null; then

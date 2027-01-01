@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.15.0（协议 v21）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.16.0（协议 v21）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -35,9 +35,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 15u
+#define PLX_VERSION_MINOR 16u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.15.0"
+#define PLX_VERSION_STRING "0.16.0"
 ```
 
 ### 1.1 上限
@@ -350,7 +350,7 @@ int main(void)
 
 上例最多等待五秒，处理一批后退出。持续运行的应用应循环调用 `plx_poll`。零匹配时也能订阅成功。daemon 自动登记后续创建的匹配项，库在下次轮询时按实际容量映射它们，回调中的 `msg->topic` 始终为具体名称。旧 PUB 只通过 `plx_snapshot` 读取，旧 SET 不重放。
 
-- 每个模式只占一个订阅 ID。一个上下文最多 64 个 ID，自动映射和手动初始化共同使用同一连接的 1024 个不同 topic 及字节配额。初次登记超限返回 `PLX_ERR_LIMIT` 并撤销本次新增引用。后续新 topic 超限时，`plx_poll` 报告错误，已有匹配项仍可继续轮询。
+- 每个模式只占一个订阅 ID。一个上下文最多 64 个 ID，自动映射和手动初始化共同使用同一连接的动态引用表及字节配额，可通过 daemon 的 `--client-topics` 设限。初次登记超限返回 `PLX_ERR_LIMIT` 并撤销本次新增引用。后续新 topic 超限时，`plx_poll` 报告错误，已有匹配项仍可继续轮询。
 - 分别订阅 `node-info*` 和 `node-info/1` 后，`node-info/1` 的消息会分别触发两个回调。退订其中一个 ID 不影响另一个。退订整个模式同时停止发现，释放没有其他订阅使用的自动映射。
 - 每个具体 topic 的 PUB 游标和 SET 写入资格互相独立。跨节点沿用相同 API，配置见[双机指南](two-node.md#跨节点通配订阅)。
 

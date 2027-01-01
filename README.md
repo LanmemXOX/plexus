@@ -1,7 +1,8 @@
 # Plexus
 
-Plexus **v0.15.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.16.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
+- [大规模收发](doc/scale.md)支持单个上下文用一个通配模式接收一万个名称，使用 `--client-topics` 限制每个业务连接的引用数。
 - [路由容量与回收](doc/two-node.md#路由容量与回收)允许通过 `capacity 255` 扩展网络目录，按需开启 `reclaim 5000` 回收空闲动态路由。
 - [按 topic 调度](doc/flow.md#按-topic-调度)支持在源端配置优先级、目标最低频率、最大年龄和动态聚合窗口。
 - [对等组网](doc/mesh.md#对等组网)使用 `domain peer 0x1` 和 `mesh auto`，支持通过一个 UDP 邻居加入、分区内继续通信和重连。
@@ -45,6 +46,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.16.0 | 动态连接引用表、客户端名称哈希、单通配订阅一万项。 |
 | v0.15.0 | 扩展至 255 条网络路由，分页确认订阅，支持回收空闲动态编号和共享区域。 |
 | v0.14.0 | 按 topic 调度，支持优先级、目标最低频率、最大年龄和动态聚合窗口。 |
 | v0.13.0 | 支持对等准入、UDP 邻居动态加入和分区合并。 |
@@ -127,7 +129,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.15.0   # 版本化库文件
+build/lib/libplexus.so.0.16.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -177,7 +179,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.15.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.16.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明
