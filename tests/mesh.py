@@ -181,11 +181,74 @@ def chain(lab):
         print("PASS relay crash, partition, automatic rejoin without offline SET replay")
 
 
+def peers(lab):
+    # Every newcomer has exactly one seed. The seed has no entry for the
+    # newcomer, and the two ends of the chain never exchange addresses.
+    wire = Wire(lab, (1, 2), (2, 3), (3, 4))
+    opts = dict(authority="peer", extra=["mesh auto"], timer=(40, 440),
+                routes=[], exports=[(1, "left/*"), (3, "right/*")])
+
+    def join(i, mask=1):
+        lab.start(i, mask=mask, candidates={i - 1}, **opts)
+
+    def members(i):
+        return re.findall(r"members=([0-9a-f]+) ", lab.log(i))[-1]
+
+    def command(tx, rx, topic, value):
+        assert tx("set", topic, value, 8, 0) == tx("wait", topic, 1200) == 0
+        assert rx("poll", 900)[1] == [[topic, 8, f"{value:02x}" * 8, f"{value:02x}"]]
+
+    try:
+        join(1)
+        join(2, 2)
+        time.sleep(0.55)
+        assert members(1) == "1" and members(2) == "2"
+        lab.stop(2)
+        for i in (2, 3, 4):
+            join(i)
+        wait(lambda: all(members(i) == "f" for i in lab.nodes))
+        assert not any(p[5] in (3, 4) for _, _, _, p in wire.seen)
+        a, b, c, d = (lab.app(i) for i in range(1, 5))
+        assert b("subscribe", "left/*") > 0 and d("subscribe", "*") > 0
+        assert a("init", "left/x") == c("init", "right/y") == 0
+        assert a("publish", "left/x", 1, 8) == 0
+        for rx in (b, d):
+            assert rx("poll", 1200)[1][0][2] == "01" * 8
+        wire.blocked.update(((2, 3), (3, 2)))
+        wait(lambda: [members(i) for i in range(1, 5)] == ["3", "3", "c", "c"])
+        command(a, b, "left/x", 2)
+        command(c, d, "right/y", 3)
+        mark = len(lab.log(1))
+        wire.blocked.clear()
+        wait(lambda: "peer=4 up=1 allowed=1 filter=1 " in lab.log(1)[mark:])
+        assert d("poll", 80) == [0, []]
+        command(a, d, "left/x", 4)
+        lab.stop(1, crash=True)
+        wait(lambda: members(4) == "e")
+        command(c, d, "right/y", 5)
+        print("PASS peer join via one seed, domain isolation, both partitions live, merge, seed loss")
+    finally:
+        wire.close()
+
+
+def peer_memif(lab):
+    for i in (1, 2):
+        lab.start(i, authority="peer", extra=["mesh auto"])
+    wait(lambda: all("members=3 " in lab.log(i) for i in lab.nodes))
+    tx, rx = lab.app(1), lab.app(2)
+    assert tx("init", "x") == 0 and rx("subscribe", "x") > 0
+    assert tx("set", "x", 6, 8, 0) == tx("wait", "x", 1500) == 0
+    assert rx("poll", 900)[1][0][2] == "06" * 8
+    print("PASS peer admission and SET on configured memif pair")
+
+
 if __name__ == "__main__":
     if PMD:
         run(chain, 2)
+        run(peer_memif, 2)
     else:
         run(observe, 6)
         run(weighted, 3)
         run(multihop, 7)
         run(chain, 10)
+        run(peers, 4)

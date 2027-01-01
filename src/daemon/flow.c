@@ -157,7 +157,12 @@ void plxd_flow_tick(plxd_flow_t *f, uint64_t now)
 
     PLXD_EACH(id) {
         via = cfg->via[cfg->local][id];
-        if (!(cfg->candidates & PLXD_BIT(id)) || (!cfg->mesh && !via && !cfg->kbps[id])) {
+        if ((f->link->dynamic & PLXD_BIT(id)) && f->link->expires[id] <= now) {
+            f->link->dynamic &= ~PLXD_BIT(id);
+            memset(&f->paths[id][DIRECT], 0, sizeof(*direct));
+            plxd_mesh_edge(&f->mesh, cfg, id, false, 0u, 0u, 0u);
+        }
+        if (!((cfg->candidates | f->link->dynamic) & PLXD_BIT(id)) || (!cfg->mesh && !via && !cfg->kbps[id])) {
             continue;
         }
         plxd_probe(f, id, 0u, now);
@@ -338,6 +343,20 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
         (probe && size != PROBE_SIZE)) {
         return PLXD_INVALID;
     }
+    if (!*src) {
+        plxd_link_t *link = f->link;
+        if (cfg->leader || type != PROBE || via || buf[7] || dst != cfg->local ||
+            ((cfg->candidates | link->dynamic) & PLXD_BIT(from)) ||
+            !get(buf + 36u, 8u) || !get(buf + 44u, 8u) ||
+            get(buf + 20u, 8u) != get(buf + 44u, 8u) || get(buf + 28u, 8u) ||
+            get(buf + HEADER, 4u) > 1000000000u) {
+            return PLXD_INVALID;
+        }
+        link->learned[from] = link->sender;
+        link->dynamic |= PLXD_BIT(from);
+        link->expires[from] = now + cfg->lease_us;
+        *src = from;
+    }
     if (type == LINK_STATE) {
         return plxd_mesh_receive(&f->mesh, f->link, *src, buf, size, now) ? PLXD_HANDLED : PLXD_INVALID;
     }
@@ -374,6 +393,9 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
     if (type == PROBE_REPLY) {
         if (!path->probe || get(buf + 36u, 8u) != path->probe || get(buf + 20u, 8u) != f->boot) {
             return PLXD_INVALID;
+        }
+        if (f->link->dynamic & PLXD_BIT(from)) {
+            f->link->expires[from] = now + cfg->lease_us;
         }
         plxd_feedback(path, now, buf, cfg->tick_us);
         return PLXD_HANDLED;

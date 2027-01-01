@@ -180,7 +180,7 @@ static void plxd_revoke(plxd_net_t *n, unsigned id)
 {
     unsigned i;
     n->peers[id].granted = 0u;
-    if (AUTHORITY(n)) {
+    if (AUTHORITY(n) || !LEADER(n)) {
         n->members &= ~PLXD_BIT(id);
         n->boots[id] = 0u;
     } else if (id == LEADER(n)) {
@@ -289,7 +289,7 @@ static void plxd_discover(plxd_net_t *n, bool starting)
     unsigned i;
 
     EACH_PEER(n, i) {
-        if (starting || plxd_allowed(n, i)) {
+        if ((starting && (LEADER(n) || (n->cfg.candidates & PLXD_BIT(i)))) || plxd_allowed(n, i)) {
             ready &= n->peers[i].confirmed;
         }
     }
@@ -953,6 +953,10 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
             p->boot = boot;
             fprintf(stderr, "plexusd: peer=%u link=up boot=%" PRIx64 "\n", id, boot);
         }
+        if (!LEADER(n)) {
+            n->members |= PLXD_BIT(id);
+            n->boots[id] = boot;
+        }
         p->echo = seq;
         p->last_seen = n->now;
         ok = true;
@@ -1109,6 +1113,10 @@ static void plxd_report(plxd_net_t *n)
     }
     EACH_PEER(n, i) {
         p = &n->peers[i];
+        if (!LEADER(n) && !p->last_seen && !n->flow.hop[i] &&
+            !((n->cfg.candidates | n->link.dynamic) & PLXD_BIT(i))) {
+            continue;
+        }
         plxd_flow_report(&n->flow, i);
         fprintf(stderr, "plexusd: peer=%u up=%u allowed=%u filter=%" PRIx64 " echo_age_us=%" PRIu64 "\n",
                 i, !!p->last_seen, plxd_allowed(n, i), p->filter, p->last_seen ? n->now - p->last_seen : 0u);
@@ -1269,7 +1277,10 @@ static void *plxd_worker(void *arg)
     EACH_PEER(n, i) {
         n->peers[i].challenge = ++n->seq;
     }
-    if (AUTHORITY(n)) {
+    if (AUTHORITY(n) || !LEADER(n)) {
+        /* Slot zero replaces the authority epoch in peer mode. The pair
+         * of challenges and each source boot still bind every session. */
+        n->boots[0] = n->cfg.domains;
         n->boots[SELF(n)] = n->boot;
         n->members = PLXD_BIT(SELF(n));
         n->domain = n->cfg.domains;

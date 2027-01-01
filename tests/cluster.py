@@ -142,12 +142,13 @@ class Lab:
         return (self.path / f"{i}.log").read_text()
 
     def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), network=False,
-              extra=(), candidates=None, timer=(40, 280), **kw):
+              extra=(), candidates=None, timer=(40, 280), authority=1, **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
             if j != i and candidates is not None and j not in candidates:
-                lines.append(f"member {j}")
+                if authority != "peer":
+                    lines.append(f"member {j}")
                 continue
             mac = f"02:00:00:00:00:0{j}"
             kind = "node" if i == j else "peer"
@@ -156,7 +157,7 @@ class Lab:
             lines.append(f"{kind} {j} {ip} {port}" + (f" {mac}" if PMD and i != j else ""))
         if routes is None:
             routes = [(1, "x"), (1, "y"), (2, "z")]
-        lines += [f"domain 1 {mask}", f"timer {timer[0]} {timer[1]}"]
+        lines += [f"domain {authority} {mask}", f"timer {timer[0]} {timer[1]}"]
         lines += [f"topic {idx} {owner} {topic}" for idx, (owner, topic) in enumerate(routes, 1)]
         lines += [f"export {owner} {pattern}" for owner, pattern in exports]
         if not control:

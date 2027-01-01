@@ -43,6 +43,8 @@ typedef struct plxd_config_s {
 
 typedef struct plxd_link_s {
     const plxd_config_t *cfg;
+    struct sockaddr_in sender, learned[PLXD_IDS + 1u];
+    uint64_t dynamic, expires[PLXD_IDS + 1u];
     int fd;
     void *pmd;
 } plxd_link_t;

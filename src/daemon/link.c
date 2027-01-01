@@ -84,10 +84,10 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
             cfg->candidates |= PLXD_BIT(id);
         }
         ok = true;
-    } else if (!strcmp(v[0], "domain") && n == 3u && !cfg->leader) {
+    } else if (!strcmp(v[0], "domain") && n == 3u && !cfg->domains) {
         cfg->leader = id;
         cfg->domains = plxd_number(v[2], UINT64_MAX);
-        ok = id && cfg->domains;
+        ok = cfg->domains && (id || !strcmp(v[1], "peer"));
     } else if (!strcmp(v[0], "export") && n == 3u && id &&
                cfg->rule_count < PLXD_IDS && strlen(v[2]) <= PLX_MAX_TOPIC) {
         plxd_route_t *rule = &cfg->rules[cfg->rule_count++];
@@ -192,8 +192,18 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
             goto out;
         }
     }
-    if (ferror(f) || !cfg->local || !cfg->leader || !(cfg->nodes & PLXD_BIT(cfg->leader)) ||
-        !cfg->candidates || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
+    if (!cfg->leader) {
+        /* Peer admission compares one domain and the same ownership rules.
+         * Neither the neighbor addresses nor a roster define the domain. */
+        if (!cfg->domains || (cfg->domains & (cfg->domains - 1u)) ||
+            cfg->mesh != PLXD_MESH_AUTO || (cfg->dpdk[0] && !cfg->candidates)) {
+            goto out;
+        }
+        cfg->nodes = UINT64_MAX;
+    } else if (!(cfg->nodes & PLXD_BIT(cfg->leader)) || !cfg->candidates) {
+        goto out;
+    }
+    if (ferror(f) || !cfg->local || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
         (cfg->mesh != PLXD_MESH_AUTO && cfg->nodes != (cfg->candidates | PLXD_BIT(cfg->local))) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
@@ -203,6 +213,9 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         cfg->lease_us = 600000u;
     }
     cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
+    if (!cfg->leader) {
+        cfg->catalog ^= UINT64_C(0xef39b8225888f34d) ^ cfg->domains;
+    }
     if (cfg->compact) {
         cfg->catalog ^= UINT64_C(0xb1369e7107122a03);
     }
@@ -299,7 +312,8 @@ void plxd_link_close(plxd_link_t *link)
 
 bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size)
 {
-    const struct sockaddr_in *addr = &link->cfg->addr[dst].udp;
+    const struct sockaddr_in *addr = link->dynamic & PLXD_BIT(dst) ?
+                                     &link->learned[dst] : &link->cfg->addr[dst].udp;
     bool sent;
 
 #ifdef PLX_DPDK
@@ -334,13 +348,20 @@ int plxd_link_recv(plxd_link_t *link, unsigned *src, uint8_t *bytes)
         goto out;
     } else if (n > 0 && n <= PLXD_MTU) {
         PLXD_EACH(i) {
-            addr = &link->cfg->addr[i].udp;
+            addr = link->dynamic & PLXD_BIT(i) ? &link->learned[i] : &link->cfg->addr[i].udp;
             if (i != link->cfg->local && sender.sin_port == addr->sin_port &&
                 sender.sin_addr.s_addr == addr->sin_addr.s_addr) {
                 *src = i;
                 result = (int)n;
                 break;
             }
+        }
+        /* An unknown endpoint can only introduce itself with a direct probe.
+         * The flow layer validates the header and catalog before learning it. */
+        if (result < 0 && !link->cfg->leader && sender.sin_port) {
+            link->sender = sender;
+            *src = 0u;
+            result = (int)n;
         }
     }
 out:
