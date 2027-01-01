@@ -134,12 +134,15 @@ class Lab:
         self.clients, self.nodes = [], {}
         self.proxies = {}
         self.tag = f"plx{os.getpid()}_{count}_"
-        sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(count)]
-        for s in sockets:
-            s.bind(("127.0.0.1", 0))
-        self.ports = [0] + [s.getsockname()[1] for s in sockets]
-        for s in sockets:
-            s.close()
+        # Wire and faults allocate proxy sockets before the daemons start.
+        # Keep each endpoint bound so bind(..., 0) cannot select its port.
+        self.reserved = {}
+        self.ports = [0]
+        for i in range(1, count + 1):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind(("127.0.0.1", 0))
+            self.reserved[i] = sock
+            self.ports.append(sock.getsockname()[1])
 
     def env(self, i):
         return dict(os.environ, PLX_INSTANCE=self.tag + str(i))
@@ -186,6 +189,8 @@ class Lab:
         for k, v in kw.items():
             args += ["--" + k.replace("_", "-"), str(v)]
         with (self.path / f"{i}.log").open("w") as log:
+            if i in self.reserved:
+                self.reserved.pop(i).close()
             node = sp.Popen(args, env=self.env(i), stdout=log, stderr=sp.STDOUT)
         self.nodes[i] = node
         wait(lambda: node.poll() is not None or "arena ready" in self.log(i))
@@ -227,6 +232,9 @@ class Lab:
         assert rc == (-9 if crash else 0), (rc, self.log(i))
 
     def cleanup(self):
+        for sock in self.reserved.values():
+            sock.close()
+        self.reserved.clear()
         for p in self.clients:
             p.stdin.close()
             p.wait(timeout=3)
@@ -1327,8 +1335,7 @@ def set_bridge(lab):
 def handshake(lab):
     # A standalone peer checks the wire format independently of the daemon.
     header = struct.Struct("<4sBBHHBBQQQQQ")
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
-        peer.bind(("127.0.0.1", lab.ports[2]))
+    with lab.reserved.pop(2) as peer:
         peer.settimeout(2)
         lab.start(1)
 
@@ -1539,8 +1546,7 @@ def review_config(lab):
         result = sp.run([BIN, *args], env=lab.env(1), capture_output=True, timeout=3)
         assert result.returncode == 1, (args, result)
     # The disabled network must not access the missing interface or bind a port.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
-        busy.bind(("127.0.0.1", lab.ports[1]))
+    with lab.reserved.pop(1):
         lab.start(1, config="off", extra=["device plx-no-port", "client-topics 1",
                    "client-bytes 8", "arena-bytes 131072", "quiet on"], client_topics=2)
         assert "network=off" in lab.log(1)

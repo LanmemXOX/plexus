@@ -35,7 +35,9 @@
 | v0.20.0 | [cabcf35](https://github.com/LanmemXOX/plexus/commit/cabcf352d1de4c4cd5cd827bf2b0fd08e8ac9e68) | [多级多跳组网验收，56 个 daemon、12 万个跨机源名称和 180768 条投递关系。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53102153423) |
 | v0.21.0 | [bb122a2](https://github.com/LanmemXOX/plexus/commit/bb122a2492fe3993f523ed38b015ba2cbea01fbf) | [单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。](api-usage.md#事件循环) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53111960784) |
 | v0.22.0 | [21539ef](https://github.com/LanmemXOX/plexus/commit/21539ef03bb03304a4b7ad88be4c336a2704d519) | [首次写入固定长度，微型状态内联和页内分配，跨机登记校验。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53158654747) |
-| v0.23.0 | 当前版本 | [统一启动配置、入网开关、网口校验以及本机配额。](two-node.md#启动配置) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.23.0 | [8e292d4](https://github.com/LanmemXOX/plexus/commit/8e292d489cdc824618103aa52e826c61394096e3) | [统一启动配置、入网开关、网口校验以及本机配额。](two-node.md#启动配置) | [重跑通过](https://github.com/LanmemXOX/plexus/actions/runs/53159339288/attempts/2) |
+
+v0.23.0 首轮在六节点拓扑测试中遇到 UDP 端口占用。原测试在分配端口后立即释放，模拟链路可能抢占节点的端口。测试现保留每个节点的套接字直到对应 daemon 启动前，独立模拟对端和网络关闭测试直接使用预留套接字。实际程序仍独立绑定端口，其他进程仍可能在交接时竞争。
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 
