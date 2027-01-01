@@ -49,6 +49,8 @@
 #define PLXD_OP_INIT_TOPIC 1u
 #define PLXD_OP_WATCH 2u
 #define PLXD_OP_MAP 3u
+/* 初次写入以 max_size 传实际字节数，回包返回已有或新建的规格。 */
+#define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
 #define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v22"
@@ -90,7 +92,10 @@ typedef struct plxd_init_response_s {
     uint64_t capacity;
     uint64_t connection_id;
     uint64_t meta_index;
-    uint64_t watch_slot;
+    union {
+        uint64_t watch_slot;
+        uint64_t topic_size; /* ENSURE 复用 WATCH 的返回字段，保持原有布局。 */
+    };
 } plxd_init_response_t;
 
 /* SET_BEGIN 单向提交。共享状态为连接号 + 1、daemon 持有或上次结果 (<= 0)。 */

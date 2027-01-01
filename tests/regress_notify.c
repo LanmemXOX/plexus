@@ -273,8 +273,8 @@ static int case_no_topic(const char *topic)
     }
     sub = plx_subscribe(plx, topic, on_msg, &rx);
     if (sub <= 0 || plx_poll(plx, 0) != 0 ||
-        plx_pub(plx, topic, "x", 1u) != PLX_ERR_NOTFOUND ||
-        plx_set(plx, topic, "x", 1u, 0) != PLX_ERR_NOTFOUND ||
+        plx_topic_targets(plx, topic) != PLX_ERR_NOTFOUND ||
+        plx_set_wait(plx, topic, 0) != PLX_ERR_NOTFOUND ||
         plx_unsubscribe(plx, sub) != PLX_OK) {
         return fail("subscribe must not allocate a missing topic");
     }

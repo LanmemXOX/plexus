@@ -14,6 +14,42 @@ def targets(lab, node, count):
     return f" targets={count} " in lab.log(node).split("plexusd: demand ")[-1]
 
 
+def first_write(lab):
+    # The source already has both subscriptions, but no concrete names.
+    exports = [(1, "auto/*")]
+    wire = Wire(lab, (1, 3))
+    try:
+        for i in range(1, 4):
+            start(lab, i, exports, (4, 4))
+        tx, b, c = [lab.app(i) for i in range(1, 4)]
+        assert b("subscribe", "auto/*") > 0 and c("subscribe", "auto/*") > 0
+        # A separate pre-initialized name proves both interests are installed.
+        assert tx("small", "auto/ready", 64) == 0
+        wait(lambda: tx("targets", "auto/ready") == 2)
+        assert b("publish", "auto/command", 1, 8) == -1
+        wire.blocked.add((3, 1, 24))
+        mark = len(wire.seen)
+        tx.begin("set", "auto/command", 17, 8, 0)
+        wait(lambda: wire.frames(3, 1, 24, mark))
+        assert not tx.ready()
+        # A different source with no targets can still start immediately.
+        other = lab.app(1)
+        assert other("publish", "private", 9, 1) == 0
+        wire.blocked.clear()
+        assert tx.finish() == 0 and tx("targets", "auto/command") == 2
+        assert tx("wait", "auto/command", 1000) == 0
+        for client in (b, c):
+            assert client("poll", 1000) == [1, [["auto/command", 8, "11" * 8, "11"]]]
+        assert tx("publish", "auto/state", 18, 513) == 0
+        for client in (b, c):
+            assert client("poll", 1000) == [1, [["auto/state", 513, "12" * 32, "12"]]]
+        assert other("publish", "auto/state", 19, 8) == 0
+        assert other("small", "auto/state", 1152) == 0
+        print("PASS first automatic PUB/SET, two targets, delayed binding and existing size")
+    finally:
+        wire.close()
+
+
 def bidirectional(lab):
     wire = Wire(lab, (1, 3))
     try:
@@ -184,6 +220,7 @@ def batch(lab):
 
 
 if __name__ == "__main__":
+    run(first_write, 3)
     run(bidirectional, 3)
     run(selective, 3)
     run(batch, 2)

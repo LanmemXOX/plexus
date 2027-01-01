@@ -52,6 +52,7 @@ bool plxd_sets_wanted(plxd_sets_t *s, const char *name, uint64_t serial);
 
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
+void plxd_source_ready(plx_meta_t *meta);
 void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask);
 uint64_t plxd_sets_barrier(plxd_sets_t *sets);
 bool plxd_sets_changed(plxd_sets_t *sets);

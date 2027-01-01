@@ -1,6 +1,6 @@
 # plx_set 写前等待与确认投递
 
-从 v0.7.2 起，`plx_set` 提交本条后立即返回。只有同一个 topic 的上一条 SET 还没有完成时，下一次写入才需要等待。`plx_pub` 继续同步最新值。两者复用 `plx_subscribe` 和 `plx_poll`，建议用不同的 topic 区分状态和命令。
+从 v0.7.2 起，`plx_set` 提交本条后立即返回。只有同一个 topic 的上一条 SET 还没有完成时，下一次写入才需要等待。`plx_pub` 继续同步最新值。两者共用 `plx_sub` 和 `plx_run`，建议用不同的 topic 区分状态和命令。
 
 ```c
 int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
@@ -20,7 +20,7 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 有目标时，A 完成要求**本机每个订阅的回调都已返回**，并且**所有选中的远端 daemon 都已接管**。同一进程订阅两次需要两次确认。远端保存消息和自己的订阅清单后即回执，自行跟踪远端回调。回调为 `void`，业务操作的结果需要应用另行反馈。
 
-`plx_set` 返回 `PLX_OK` 时数据已复制，调用方可以复用缓冲区。它不等待本机 daemon 响应、回调或网络。`plx_set_wait` 不写入消息，等待该源 topic 空闲并返回最近的投递结果。从未写入时返回 `PLX_OK`。多发布者共享这个状态，后续写入会替换旧结果。需要把结果与某条命令对应时请使用单一发布者，并在下一次写入前检查。
+`plx_set` 返回 `PLX_OK` 时数据已复制，调用方可以复用缓冲区。已映射时，提交本条无需等待回调或网络回执。首次写入可能同步建立映射并等待路由发现，这段时间独立于写前等待参数。`plx_set_wait` 不写入消息，等待该源 topic 空闲并返回最近的投递结果。从未写入时返回 `PLX_OK`。多发布者共享这个状态，后续写入会替换旧结果。需要把结果与某条命令对应时请使用单一发布者，并在下一次写入前检查。
 
 配置[带宽调度](flow.md)后，SET 逐条保留，等待发送机会。每个远端的确认窗口从首次发送尝试开始。首发前的带宽等待也会影响下一次写入，调用方可以用超时限制自己的等待。备用链路使用原投递 ID，中继不产生接管回执。
 
@@ -36,8 +36,8 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 ## 建立订阅链
 
-1. 两端使用 v0.20.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
-2. 订阅进程调用 `plx_subscribe(ctx, "sensor.mode", on_mode, NULL)`，随后循环 `plx_poll(ctx, -1)`。`plx_topic_init` 只登记区域，真正的订阅从注册回调开始。
+1. 两端使用 v0.21.0，分配源和目标进程各自的上下文。源端可提前 `plx_topic_init`，也可以直接写入。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
+2. 订阅进程调用 `plx_sub(ctx, "sensor.mode", on_mode, NULL)`，随后调用 `plx_run(ctx)`。`plx_topic_init` 只登记区域，真正的订阅从注册回调开始。
 3. 两个进程可以任意顺序启动。在线时，镜像端登记等待源端确认。对端离线时本机仍可以独立初始化。建链、准入或登记尚未完成的节点不会补收之前的 SET。详见[上线与重启](two-node.md#上线与重启)。
 
 ```c
@@ -63,15 +63,15 @@ if (rc == PLX_OK) {
 ## 容量与异常
 
 - `len` 为零时可用 `NULL`。纯本机上限 4096 B，存在跨机订阅时上限 1092 B。超限返回 `PLX_ERR_LIMIT`。
-- 只有源节点可以写网络 topic。未初始化时返回 `PLX_ERR_NOTFOUND`。已初始化且没有在线订阅时，`plx_set` 仍然写入独立共享槽，立即完成并返回 `PLX_OK`。`plx_set_wait` 此时也返回成功。该数据不会进入订阅队列或 PUB 快照。
-- 本机套接字缓冲区满时，写入返回 `PLX_ERR_BUSY`，本条没有提交。控制连接损坏时，本次返回 `PLX_ERR_IO`，后续操作返回 `PLX_ERR_PROTO`，应关闭并重新创建上下文。一个上下文可以先提交再轮询自己的订阅。在消费自己的上一条前不要用该上下文阻塞等待。回调内调用这两个接口均返回 `PLX_ERR_BUSY`。
+- 只有源节点可以写网络 topic。`plx_set` 自动初始化，`plx_set_wait` 在无映射时返回 `PLX_ERR_NOTFOUND`。已初始化且没有在线订阅时，`plx_set` 仍然写入独立共享槽，立即完成并返回 `PLX_OK`。`plx_set_wait` 此时也返回成功。该数据不会进入订阅队列或 PUB 快照。
+- 本机套接字缓冲区满时，写入返回 `PLX_ERR_BUSY`，本条没有提交。控制连接损坏时，本次返回 `PLX_ERR_IO`，后续操作返回 `PLX_ERR_PROTO`，应关闭并重新创建上下文。一个上下文可以先提交再轮询自己的订阅。在消费自己的上一条前不要用该上下文阻塞等待。`plx_run` 的回调可用 `plx_set(..., 0)` 试写。等待上一条的正超时写入和 `plx_set_wait` 返回 `PLX_ERR_BUSY`。`plx_poll` 回调仍禁止两者。
 - 上一条的订阅者在确认前退出或目标在接管前离线时，daemon 会继续跟踪剩余的确认。排空后 `plx_set_wait` 可读到 `PLX_ERR_DELIVERY`。目标回复已无订阅时统一返回 `PLX_ERR_DELIVERY`，与本机未初始化区分。目标分配失败仍可返回 `PLX_ERR_NOMEM`。已接管的目标继续处理。后续写入按新的在线集合提交。
 - 每个目标 topic 最多保留 16 条尚未完成的消息。目标队列满时源 daemon 以相同 ID 重试。第 17 条可以留在源端，直到目标接管才释放源端位置。第 18 条会遇到背压。各订阅按接管顺序独立消费。目标持续回复队满时，未确认的消息会保留。长期不轮询的订阅可能一直阻止后续写入。
 - 队列保存在内存中，目标 daemon 重启会丢失未投递消息。没有持久化或跨重启的恰好一次承诺。源端收到的接管回执不会因后续目标进程退出而撤回。
 
 ## 实现与复验
 
-发布者通过共享通知表的 `set_state` 原子地取得写入资格，读取成员版本，再把数据写到 PUB 四槽之后的独立 SET 槽，最后原子提交长度。有接收方时用 `MSG_DONTWAIT` 向 Unix `SOCK_SEQPACKET` 写入 40 B 控制记录。daemon 从共享槽复制数据进行投递。未取得写入资格的超时请求不会接触该槽。竞争者用同一状态字上的 futex 等待。daemon 读完已提交的 SET 后才回收关闭的发布连接。`plx_poll` 优先读取该订阅的 SET，回调返回后以投递 ID 确认。SET 不推进 PUB 游标，不修改 `plx_snapshot` 或 PUB 计数，两条路径之间不保证全局顺序。
+发布者通过共享通知表的 `set_state` 原子地取得写入资格，读取成员版本，再把数据写到 PUB 四槽之后的独立 SET 槽，最后原子提交长度。有接收方时用 `MSG_DONTWAIT` 向 Unix `SOCK_SEQPACKET` 写入 40 B 控制记录。daemon 从共享槽复制数据进行投递。未取得写入资格的超时请求不会接触该槽。竞争者用同一状态字上的 futex 等待。daemon 读完已提交的 SET 后才回收关闭的发布连接。`plx_run` 和 `plx_poll` 优先读取该订阅的 SET，回调返回后以投递 ID 确认。SET 不推进 PUB 游标，不修改 `plx_snapshot` 或 PUB 计数，两条路径之间不保证全局顺序。
 
 目标 daemon 在日志中输出累计接管数 `accepted`、已全部回调数 `delivered`、尚在等待数 `pending` 和存在订阅退出的未完整送达数 `abandoned`。按消息计数，同一条消息只计一次。协议和重传见[双机指南](two-node.md)。
 

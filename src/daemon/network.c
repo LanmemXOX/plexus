@@ -1641,21 +1641,24 @@ bool plxd_net_release(plxd_net_t *n, int route, unsigned index, uint64_t idle)
 /* Only the control thread allocates IDs. Static names take precedence.
  * A dynamic name with two possible owners is rejected on every node. */
 int plxd_net_plan(const plxd_net_t *n, const char *name, int *route, unsigned *owner,
-                  unsigned index, uint64_t size)
+                  unsigned index, uint64_t *size, bool automatic)
 {
     unsigned i, available = 0u;
     if (!n) {
         return PLX_OK;
     }
     if (n->demand) {
-        return plxd_demand_plan(n, name, route, owner, index, size);
+        return plxd_demand_plan(n, name, route, owner, index, *size);
     }
     EACH_ROUTE(i, &n->cfg) {
         bool used = atomic_load(&n->published[PAGE(i)]) & SLOT(i);
         const plxd_route_t *r = used ? &n->directory[i] : &n->cfg.routes[i];
         if (r->owner && !strcmp(r->name, name)) {
             *route = r->owner == SELF(n) ? (int)i : -(int)i;
-            return size == 65536u ? PLX_OK : PLX_ERR_INVAL;
+            if (automatic) {
+                *size = 65536u;
+            }
+            return *size == 65536u ? PLX_OK : PLX_ERR_INVAL;
         }
         if (!r->owner && !available) {
             available = i;
@@ -1665,7 +1668,10 @@ int plxd_net_plan(const plxd_net_t *n, const char *name, int *route, unsigned *o
         return PLX_ERR_INVAL;
     }
     if (*owner) {
-        if (size != 65536u) {
+        if (automatic) {
+            *size = 65536u;
+        }
+        if (*size != 65536u) {
             return PLX_ERR_INVAL;
         }
         if (!available) {
@@ -1676,10 +1682,11 @@ int plxd_net_plan(const plxd_net_t *n, const char *name, int *route, unsigned *o
     return PLX_OK;
 }
 
-void plxd_net_register(plxd_net_t *n, const char *name, int route, unsigned owner, uint64_t size)
+void plxd_net_register(plxd_net_t *n, const char *name, int route, unsigned owner, uint64_t size,
+                       plx_meta_t *first_write)
 {
     if (n->demand) {
-        plxd_demand_register(n, name, route, size);
+        plxd_demand_register(n, name, route, size, first_write);
         return;
     }
     unsigned i = (unsigned)abs(route);

@@ -93,7 +93,7 @@ bool plx_internal_valid_topic(const char *topic, size_t *topic_len)
  * 入参 cfg：NULL 使用默认配置；非 NULL 时校验 size 字段。
  * 返回值：成功返回上下文指针，失败返回 NULL。
  * 备注：同一进程可打开多个独立上下文。每个上下文只由一个线程操作。
- *       传输资源由共享内存后端持有，首次 topic_init 或通配订阅时连接 daemon。
+ *       传输资源由共享内存后端持有，首次初始化、写入或订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg)
 {
@@ -106,6 +106,7 @@ plx_ctx_t *plx_open(const plx_config_t *cfg)
     if (plx == NULL) {
         goto out;
     }
+    plx->next_timer_id = 1;
     plx->next_sub_id = 1;
     atomic_init(&plx->poll_guard, 0);
     plx_backend_init(plx);
@@ -124,9 +125,10 @@ void plx_close(plx_ctx_t *plx)
 {
     plx_subscription_t *subscription = NULL;
 
-    if (plx == NULL) {
+    if (plx == NULL || atomic_load(&plx->poll_guard)) {
         goto out;
     }
+    plx_clear_timers(plx);
     while (plx->subscriptions != NULL) {
         subscription = plx->subscriptions;
         plx->subscriptions = subscription->next;
@@ -207,9 +209,10 @@ int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
 
     if (plx != NULL && plx_internal_valid_topic(topic, NULL) &&
         (len == 0u || data != NULL) && timeout_ms >= 0) {
+        int mode = atomic_load(&plx->poll_guard);
         if (len > PLX_MAX_PAYLOAD) {
             result = PLX_ERR_LIMIT;
-        } else if (atomic_load(&plx->poll_guard)) {
+        } else if (mode != PLX_IDLE && (timeout_ms || mode != PLX_RUNNING)) {
             result = PLX_ERR_BUSY;
         } else {
             result = plx_backend_set(plx, topic, data, len, timeout_ms, false);
@@ -278,6 +281,9 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
         result = PLX_ERR_INVAL;
         goto out;
     }
+    if (atomic_load(&plx->poll_guard)) {
+        return PLX_ERR_BUSY;
+    }
     if (plx->subscription_count >= PLX_MAX_SUBSCRIPTIONS ||
         plx->next_sub_id == INT_MAX) {
         result = PLX_ERR_LIMIT;
@@ -316,6 +322,11 @@ out:
         subscription = next;
     }
     return result;
+}
+
+plx_sub_id_t plx_sub(plx_ctx_t *plx, const char *pattern, plx_cb_t cb, void *ud)
+{
+    return plx_subscribe(plx, pattern, cb, ud);
 }
 
 /*
@@ -374,7 +385,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms)
 {
     int result = PLX_OK;
 
-    if (plx == NULL || timeout_ms < -1 || plx->subscriptions == NULL) {
+    if (plx == NULL || timeout_ms < -1) {
         result = PLX_ERR_INVAL;
         goto out;
     }

@@ -1,9 +1,9 @@
-# v0.20.0 运行流程
+# v0.21.0 运行流程
 
 ```text
 plexusd
   ├─ 单例锁 → data arena 与 meta → 控制 socket → poll
-  │     ├─ 接收 topic_init → 校验并登记 → 传递描述符
+  │     ├─ 接收显式初始化或首次写入请求 → 校验并登记 → 传递描述符
   │     ├─ 订阅登记、SET 入队、回调确认与释放写入资格
   │     └─ 断连 → 回收 owner、兴趣位、读者位和等待位 → 释放引用
   └─ 可选工作线程 → 打开 UDP 或 DPDK → 建立私有客户端映射 → eventfd 通知就绪
@@ -16,12 +16,14 @@ plexusd
         └─ 到期 → 撤销授权与过滤 → 重新握手和同步当前值
 
 业务进程
-  plx_open → 发布方 plx_topic_init，订阅方直接 plx_subscribe
+  plx_open → 可选预分配，首次写入未命中则查找或创建并登记路由
     ├─ plx_pub → 抢占独立 owner → 写槽 → 版本和槽号共同提交 → meta 门铃
     ├─ plx_set → 等上一条释放写入资格 → 写独立槽 → 有目标时单向通知 daemon → 返回
     ├─ plx_set_wait → 等本机全部订阅回调返回及在线目标 daemon 接管
-    ├─ plx_subscribe → 精确名称绑定已映射 topic，星号模式登记并发现具体成员
-    │      └─ plx_poll → 目录变化时增量映射 → 按具体 topic 独立回调
+    ├─ plx_sub → 精确名称或通配模式，按目录变化增量映射
+    ├─ plx_timer / plx_delay → 按单调时钟登记周期或单次任务
+    ├─ plx_run → 等消息或最近的截止时间 → 串行执行回调 → plx_stop 后返回
+    ├─ plx_poll → 已有主循环按需处理一批消息
     ├─ plx_snapshot → 稳定读取单个小样本、版本和年龄
     └─ plx_close → 解除映射 → 断连
 ```

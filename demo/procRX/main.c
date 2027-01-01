@@ -20,6 +20,8 @@
 #define DEMO_SUBSCRIPTION_COUNT 2u
 
 struct demo_expect_s {
+    plx_ctx_t *ctx;
+    size_t *remaining;
     const char *topic;
     const uint8_t *payload;
     size_t payload_len;
@@ -27,58 +29,36 @@ struct demo_expect_s {
     bool valid;
 };
 
-/* 本函数由 plx_poll 同步触发，不是独立的接收线程，也没有 plx_receive。 */
+/* 收齐两条后结束，回调在 plx_run 的调用线程上执行。 */
 static void demo_handle_message(plx_msg_t *message, void *user_data)
 {
-    struct demo_expect_s *expect = NULL;
-    bool topic_ok = false;
-    bool len_ok = false;
-    bool data_ok = false;
-    int topic_cmp = 0;
-    int data_cmp = 0;
-
-    expect = user_data;
-    if (expect == NULL || message == NULL || message->topic == NULL) {
-        if (expect != NULL) {
-            expect->valid = false;
-            expect->done = true;
-        }
-        goto out;
+    struct demo_expect_s *expect = user_data;
+    if (expect->done) {
+        return;
     }
-
-    /* 校验完整 topic、长度和原始字节，防止只验证“有事件”而未验证内容。 */
-    topic_cmp = strcmp(message->topic, expect->topic);
-    if (topic_cmp == 0) {
-        topic_ok = true;
-    }
-    if (message->len == expect->payload_len) {
-        len_ok = true;
-    }
-    if (len_ok == true && message->data != NULL) {
-        data_cmp = memcmp(message->data, expect->payload, expect->payload_len);
-        if (data_cmp == 0) {
-            data_ok = true;
-        }
-    }
-
-    if ((topic_ok == true) && (len_ok == true) && (data_ok == true)) {
-        expect->valid = true;
-    } else {
-        expect->valid = false;
-    }
+    expect->valid = strcmp(message->topic, expect->topic) == 0 &&
+                    message->len == expect->payload_len &&
+                    memcmp(message->data, expect->payload, expect->payload_len) == 0;
     expect->done = true;
     printf("procRX: topic=%s, received=%zu bytes, valid=%s\n",
-                 message->topic, message->len, expect->valid ? "yes" : "no");
-    /* 输出失败不影响消息校验结果 */
-out:
-    return;
+           message->topic, message->len, expect->valid ? "yes" : "no");
+    if (--*expect->remaining == 0u) {
+        plx_stop(expect->ctx);
+    }
+}
+
+static void demo_timeout(plx_ctx_t *ctx, void *user_data)
+{
+    (void)user_data;
+    fprintf(stderr, "procRX: receive timeout\n");
+    plx_stop(ctx);
 }
 
 /*
  * 功能：订阅端 demo 入口，在单个上下文中订阅两个 topic 并等待校验。
  * 入参：无。
  * 返回值：0 表示两个 topic 都收到并校验通过；1 表示超时、错误或校验失败。
- * 备注：回调在 plx_poll 的调用线程内同步执行。
+ * 备注：回调在 plx_run 的调用线程内同步执行。
  */
 int main(void)
 {
@@ -90,7 +70,7 @@ int main(void)
     size_t index = 0u;
     size_t ready = 0u;
     bool failed = false;
-    int poll_status = 0;
+    size_t remaining = DEMO_SUBSCRIPTION_COUNT;
     int unsubscribe_status = 0;
     int result = 0;
 
@@ -119,11 +99,12 @@ int main(void)
     }
 
     for (index = 0u; index < DEMO_SUBSCRIPTION_COUNT; index++) {
-        subscriptions[index] = plx_subscribe(plx, expects[index].topic,
-                                             demo_handle_message,
-                                             &expects[index]);
+        expects[index].ctx = plx;
+        expects[index].remaining = &remaining;
+        subscriptions[index] = plx_sub(plx, expects[index].topic, demo_handle_message,
+                                       &expects[index]);
         if (subscriptions[index] < 0) {
-            fprintf(stderr, "procRX: plx_subscribe failed for %s: %d\n",
+            fprintf(stderr, "procRX: plx_sub failed for %s: %d\n",
                           expects[index].topic, subscriptions[index]);
             /* 错误输出失败不改变退出状态 */
             result = 1;
@@ -135,21 +116,9 @@ int main(void)
                  DEMO_TOPIC_BASIC, DEMO_TOPIC_SECOND);
     /* 输出失败不影响订阅状态 */
 
-    /* futex 等待在 lib 内完成；回调由当前线程在 plx_poll 中执行。 */
-    while ((expects[0].done == false) || (expects[1].done == false)) {
-        poll_status = plx_poll(plx, 3000);
-        if (poll_status < 0) {
-            fprintf(stderr, "procRX: plx_poll failed: %d\n", poll_status);
-            /* 错误输出失败不改变退出状态 */
-            failed = true;
-            break;
-        }
-        if (poll_status == 0) {
-            fprintf(stderr, "procRX: receive timeout\n");
-            /* 错误输出失败不改变退出状态 */
-            failed = true;
-            break;
-        }
+    if (plx_delay(plx, 3000, demo_timeout, NULL) < 0 || plx_run(plx) != PLX_OK) {
+        fprintf(stderr, "procRX: event loop failed\n");
+        failed = true;
     }
 
 out:

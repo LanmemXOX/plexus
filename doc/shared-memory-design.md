@@ -1,8 +1,10 @@
-# Plexus v0.20.0 共享内存设计 · v22
+# Plexus v0.21.0 共享内存设计 · v22
 
 ## 对象和生命周期
 
 `src/lib/shm_protocol.h` 定义本机 v22 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v22`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v22.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
+
+业务写入首次查找映射未命中时，`PLXD_OP_ENSURE_TOPIC` 用原请求的 `max_size` 字段传递本条的实际长度。控制线程按完整名称查找，命中时校验载荷是否适配，未命中才选档并规划路由。响应复用 WATCH 专用字段返回原始规格，客户端据此校验描述符数量、区域和槽步长。数据布局、控制报文长度和网络格式均保持不变。旧 daemon 不识别新操作，需配套升级。发布引用一直保留到上下文关闭。
 
 `plx_topic_init` 通过上下文持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，引用表按需增长，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 

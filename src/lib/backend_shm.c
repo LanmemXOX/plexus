@@ -344,7 +344,7 @@ void plx_backend_invalidate(plx_shm_state_t *state)
 
 /* 通过进程级 SOCK_SEQPACKET 控制连接申请固定 topic 区域。 */
 static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
-                                 size_t max_size, bool explicit_init,
+                                 size_t max_size, uint32_t operation,
                                  plxd_init_response_t *response, int fds[3])
 {
     union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int) * 3u)]; } control;
@@ -361,8 +361,7 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
     request.magic = PLX_SHM_PROTOCOL_MAGIC;
     request.version = PLX_SHM_PROTOCOL_VERSION;
     request.request_size = sizeof(request);
-    request.operation = !max_size ? PLXD_OP_WATCH :
-                        explicit_init ? PLXD_OP_INIT_TOPIC : PLXD_OP_MAP;
+    request.operation = operation;
     request.max_size = max_size;
     memcpy(request.topic, topic, strlen(topic) + 1u);
     result = plx_shm_control_connect(state);
@@ -393,6 +392,16 @@ static int plx_shm_request_topic(plx_shm_state_t *state, const char *topic,
             memcpy(fds, CMSG_DATA(cmsg), count * sizeof(int));
         }
     }
+    if (operation == PLXD_OP_ENSURE_TOPIC && response->status == PLX_OK) {
+        uint64_t size = response->topic_size;
+        if ((!plx_small(size) && size < PLX_SHM_MIN_REGION_SIZE) ||
+            size > PLX_LARGE_MAX || size > SIZE_MAX / PLX_SHM_SLOT_COUNT ||
+            max_size > plx_payload_limit(size)) {
+            result = PLX_ERR_PROTO;
+            goto close_fail;
+        }
+        max_size = (size_t)size;
+    }
     if (io_size != (ssize_t)sizeof(*response) || (msg.msg_flags & MSG_CTRUNC) ||
         (response->status == PLX_OK && count != (max_size >= PLX_LARGE_THRESHOLD ? 3u : 2u)) ||
         response->meta_index >= PLXD_META_COUNT ||
@@ -418,7 +427,7 @@ out:
 
 /* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
 static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
-                             size_t max_size, plx_subscription_t *watch, bool explicit_init)
+                             size_t max_size, plx_subscription_t *watch, uint32_t operation)
 {
     plxd_init_response_t response;
     plx_shm_topic_t *entry = NULL;
@@ -435,9 +444,12 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
 
     memset(&response, 0, sizeof(response));
     memset(&info, 0, sizeof(info));
-    result = plx_shm_request_topic(state, topic, max_size, explicit_init, &response, fds);
+    result = plx_shm_request_topic(state, topic, max_size, operation, &response, fds);
     if (result != PLX_OK) {
         goto out;
+    }
+    if (operation == PLXD_OP_ENSURE_TOPIC) {
+        max_size = (size_t)response.topic_size;
     }
     if (watch) {
         if (response.watch_slot >= PLX_MAX_SUBSCRIPTIONS || response.region_size) {
@@ -533,7 +545,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         goto map_fail;
     }
     entry->requested_size = max_size;
-    entry->explicit_init = explicit_init;
+    entry->explicit_init = operation != PLXD_OP_MAP;
     entry->region_size = response.region_size;
     entry->generation = atomic_load_explicit(&ring->generation,
                                              memory_order_acquire);
@@ -884,18 +896,30 @@ int plx_topic_targets(plx_ctx_t *plx, const char *topic)
     return (int)PLXD_SET_REMOTE(atomic_load(&entry->meta->set_members));
 }
 
+static int plx_lookup_write(plx_ctx_t *plx, const char *topic, size_t len,
+                            plx_shm_topic_t **out);
+
 /* SET has an independent cursor. A PUB or snapshot can never satisfy its ACK. */
 int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
                     int timeout_ms, bool wait_only)
 {
     plx_shm_state_t *state = &plx->shm;
-    plx_shm_topic_t *entry = plx_shm_find_topic(state, topic);
+    plx_shm_topic_t *entry = NULL;
     plxd_set_request_t request = {0};
     int result = PLX_ERR_NOTFOUND;
 
-    if (state->invalid) {
-        result = PLX_ERR_PROTO;
-    } else if (plx_shm_topic_ready(entry)) {
+    if (wait_only) {
+        if (state->invalid) {
+            return PLX_ERR_PROTO;
+        }
+        entry = plx_shm_find_topic(state, topic);
+    } else {
+        int rc = plx_lookup_write(plx, topic, len, &entry);
+        if (rc != PLX_OK) {
+            return rc;
+        }
+    }
+    if (plx_shm_topic_ready(entry)) {
         if (entry->ring->mirror || len > entry->ring->payload_capacity) {
             result = PLX_ERR_INVAL;
             goto out;
@@ -1035,7 +1059,7 @@ static int plx_add_match(plx_shm_state_t *state, plx_subscription_t *watch,
     topic = state->meta[match->index].topic;
     entry = plx_shm_find_topic(state, topic);
     if (!entry) {
-        result = plx_shm_map_topic(state, topic, match->size, NULL, false);
+        result = plx_shm_map_topic(state, topic, match->size, NULL, PLXD_OP_MAP);
         if (result != PLX_OK) {
             return result;
         }
@@ -1103,7 +1127,7 @@ static int plx_scan_groups(plx_shm_state_t *state, plx_meta_t *bell, uint32_t *h
                            bool *contended)
 {
     unsigned left = PLX_GROUPS;
-    while (left && *handled < PLX_POLL_BATCH) {
+    while (left && *handled < PLX_POLL_BATCH && !state->stop_requested) {
         unsigned g = state->next_group;
         unsigned skip = 64u - g % 64u;
         _Atomic uint64_t *word = plx_dirty_word(bell, g / 64u);
@@ -1133,7 +1157,7 @@ static int plx_scan_groups(plx_shm_state_t *state, plx_meta_t *bell, uint32_t *h
             }
             sub = sub->in_group;
             state->groups[g] = sub;
-            if ((received && ++*handled == PLX_POLL_BATCH) || sub == first) {
+            if ((received && ++*handled == PLX_POLL_BATCH) || state->stop_requested || sub == first) {
                 break;
             }
         }
@@ -1214,7 +1238,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
     for (i = 0u; i < start; i++) {
         sub = sub->next;
     }
-    for (i = 0u; i < count && *handled < PLX_POLL_BATCH; i++) {
+    for (i = 0u; i < count && *handled < PLX_POLL_BATCH && !state->stop_requested; i++) {
         if (!sub->watch) {
             result = plx_shm_receive(&plx->shm, sub, &received, contended);
             if (result != PLX_OK) {
@@ -1373,6 +1397,20 @@ static void plx_wait_filter(plx_meta_t *meta, plx_subscription_t *subscription, 
     }
 }
 
+/* 自动和显式初始化共用首次路由发现，缓存命中后不再等待。 */
+static int plx_map_writer(plx_shm_state_t *state, const char *topic, size_t size,
+                          uint32_t operation)
+{
+    int rc = plx_shm_map_topic(state, topic, size, NULL, operation);
+    if (rc == PLX_OK && !state->importer) {
+        plx_shm_topic_t *entry = state->last_topic;
+        if (!entry->ring->mirror && entry->meta->discovery_ms) {
+            plx_wait_filter(entry->meta, NULL, plx_now_ns());
+        }
+    }
+    return rc;
+}
+
 /*
  * 功能：向 daemon 申请并缓存一个固定 topic 写入区域。
  * 入参 plx：上下文，不得为空。
@@ -1401,26 +1439,56 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
         } else if (!entry->explicit_init) {
             plxd_init_response_t response;
             int fds[3] = {-1, -1, -1};
-            result = plx_shm_request_topic(state, topic, max_size, true, &response, fds);
+            result = plx_shm_request_topic(state, topic, max_size, PLXD_OP_INIT_TOPIC, &response, fds);
             for (unsigned i = 0u; i < 3u; i++) {
                 if (fds[i] >= 0) {
                     (void)close(fds[i]);
                 }
             }
             entry->explicit_init = result == PLX_OK;
+            if (entry->explicit_init && !entry->ring->mirror && entry->meta->discovery_ms) {
+                plx_wait_filter(entry->meta, NULL, plx_now_ns());
+            }
         }
         goto out;
     }
-    result = plx_shm_map_topic(state, topic, max_size, NULL, true);
-    if (result == PLX_OK && !state->importer) {
-        entry = plx_shm_find_topic(state, topic);
-        if (!entry->ring->mirror && entry->meta->discovery_ms) {
-            plx_wait_filter(entry->meta, NULL, plx_now_ns());
-        }
-    }
+    result = plx_map_writer(state, topic, max_size, PLXD_OP_INIT_TOPIC);
 
 out:
     return result;
+}
+
+/* 缓存命中后只访问共享内存。仅订阅获得的映射需要先固定发布引用，
+ * 退订后仍能继续写。未映射的名称交给 daemon 在一次请求内查找或创建。 */
+static int plx_lookup_write(plx_ctx_t *plx, const char *topic, size_t len,
+                            plx_shm_topic_t **out)
+{
+    plx_shm_state_t *state = &plx->shm;
+    if (state->invalid) {
+        return PLX_ERR_PROTO;
+    }
+    plx_shm_topic_t *entry = plx_shm_find_topic(state, topic);
+    if (!entry) {
+        if (len > PLX_MAX_PAYLOAD) {
+            return PLX_ERR_LIMIT;
+        }
+        int rc = plx_map_writer(state, topic, len, PLXD_OP_ENSURE_TOPIC);
+        if (rc != PLX_OK) {
+            return rc;
+        }
+        entry = state->last_topic;
+    } else if (!entry->explicit_init) {
+        if (entry->ring->mirror || (len > entry->ring->payload_capacity &&
+            (!entry->large || len > entry->requested_size))) {
+            return PLX_ERR_INVAL;
+        }
+        int rc = plx_backend_topic_init(plx, topic, entry->requested_size);
+        if (rc != PLX_OK) {
+            return rc;
+        }
+    }
+    *out = entry;
+    return PLX_OK;
 }
 
 /*
@@ -1434,7 +1502,9 @@ out:
 int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
                     size_t len)
 {
-    return plx_backend_publish_entry(plx, plx_shm_find_topic(&plx->shm, topic), data, len);
+    plx_shm_topic_t *entry = NULL;
+    int rc = plx_lookup_write(plx, topic, len, &entry);
+    return rc == PLX_OK ? plx_backend_publish_entry(plx, entry, data, len) : rc;
 }
 
 int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void *data, size_t len)
@@ -1577,7 +1647,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
             return PLX_ERR_PROTO;
         }
         subscription->set_slot = UINT32_MAX;
-        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription, false);
+        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription, PLXD_OP_WATCH);
         if (result == PLX_OK) {
             result = plx_refresh_watch(state, subscription);
         }
@@ -1905,26 +1975,19 @@ out:
  */
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
 {
-    plx_shm_state_t *state = &plx->shm;
     struct timespec deadline;
     const struct timespec *wait_deadline = NULL;
-    uint32_t handled = 0u;
-    bool contended = false;
-    int guard_expected = 0;
-    bool guard_acquired = false;
-    bool state_ok = plx_shm_state_ok(state);
-    int result = PLX_OK;
+    int guard_expected = PLX_IDLE;
+    int result;
 
-    if (!state_ok) {
-        result = PLX_ERR_PROTO;
-        goto out;
+    /* 先取得调度权，再检查订阅，避免与另一轮扫描同时读取订阅链。 */
+    if (!atomic_compare_exchange_strong_explicit(&plx->poll_guard, &guard_expected,
+            PLX_POLLING, memory_order_acq_rel, memory_order_acquire)) {
+        return PLX_ERR_BUSY;
     }
-    /* 游标与等待位图均只由当前上下文的一个 poll 修改。 */
-    guard_acquired = atomic_compare_exchange_strong_explicit(&plx->poll_guard,
-            &guard_expected, 1, memory_order_acq_rel, memory_order_acquire);
-    if (!guard_acquired) {
-        result = PLX_ERR_BUSY;
-        goto out;
+    if (!plx->subscriptions) {
+        result = PLX_ERR_INVAL;
+        goto release_guard;
     }
     if (timeout_ms > 0) {
         memset(&deadline, 0, sizeof(deadline));
@@ -1934,24 +1997,35 @@ int plx_backend_poll(plx_ctx_t *plx, int timeout_ms)
         }
         wait_deadline = &deadline;
     }
-    do {
-        result = plx_shm_scan(plx, &handled, &contended);
-        if (result != PLX_OK) {
-            goto release_guard;
-        }
-        if (handled > 0u) {
-            result = PLX_POLL_DELIVERED;
-            goto release_guard;
-        }
-        if (timeout_ms == 0) {
-            result = PLX_POLL_TIMEOUT;
-            goto release_guard;
-        }
-        result = plx_shm_wait_once(plx, state, wait_deadline);
-    } while (result == PLX_POLL_RETRY);
+    result = plx_backend_dispatch(plx, wait_deadline, timeout_ms != 0);
 
 release_guard:
-    atomic_store_explicit(&plx->poll_guard, 0, memory_order_release);
-out:
+    atomic_store_explicit(&plx->poll_guard, PLX_IDLE, memory_order_release);
+    return result;
+}
+
+/* 调用者持有上下文调度权。两种入口复用同一组门铃和丢唤醒保护。 */
+int plx_backend_dispatch(plx_ctx_t *plx, const struct timespec *deadline, bool wait)
+{
+    uint32_t handled = 0u;
+    bool contended = false;
+    int result;
+
+    do {
+        if (!plx_shm_state_ok(&plx->shm)) {
+            return PLX_ERR_PROTO;
+        }
+        result = plx_shm_scan(plx, &handled, &contended);
+        if (result != PLX_OK) {
+            return result;
+        }
+        if (handled) {
+            return PLX_POLL_DELIVERED;
+        }
+        if (!wait) {
+            return PLX_POLL_TIMEOUT;
+        }
+        result = plx_shm_wait_once(plx, &plx->shm, deadline);
+    } while (result == PLX_POLL_RETRY);
     return result;
 }

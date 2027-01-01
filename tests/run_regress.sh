@@ -27,6 +27,9 @@ if ! make -C "$TESTS_DIR" CC="${CC:-gcc}" >"$TESTS_DIR/build.log" 2>&1; then
     exit 1
 fi
 
+# 纯定时任务在该实例启动 daemon 前也能完成。
+timeout 5 "$BIN/regress_loop" timer-only || exit 1
+
 PLX_TEST_REPLIES=1 "$BIN/plexusd" --client-topics 1024 >"$LOG" 2>&1 &
 DAEMON_PID=$!
 for _ in $(seq 1 100); do
@@ -59,6 +62,7 @@ run_case() {
 
 run_case mesh "$BIN/regress_mesh"
 run_case baseline "$BIN/regress_baseline"
+run_case loop "$BIN/regress_loop"
 run_case review "$BIN/regress_review"
 run_case shutdown python3 -B "$TESTS_DIR/shutdown.py" "$BIN/plexusd"
 run_case writers_reserved_pause "$BIN/regress_writers" "rg.w.reserved" reserved_pause

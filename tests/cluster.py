@@ -674,10 +674,11 @@ def routing(lab):
     assert b("publish", second, 1, 1) == b("set", second, 1, 1, 0) == -1
     assert a("init", "node-info/conflict") == -1
     assert a("init", first, 32768) == -1
-    assert a("init", first) == 0
+    # First SET must discover the existing wildcard and use the legacy layout.
     assert a("set", first, 7, 1, 0) == a("wait", first, 1000) == 0
+    assert a("init", first) == 0
     assert b("poll", 1000) == [1, [[first, 1, "07", "07"]]]
-    assert a("init", second) == a("publish", second, 8, 1) == 0
+    assert a("publish", second, 8, 1) == a("init", second) == 0
     assert b("poll", 1000) == [1, [[second, 1, "08", "08"]]]
     assert b("init", "reply/ok") == b("set", "reply/ok", 9, 1, 0) == 0
     assert a("poll", 1000) == [1, [["reply/ok", 1, "09", "09"]]]
@@ -1009,7 +1010,7 @@ def exact_discovery(lab):
     name = "node-info/1"
     watch = rx("subscribe", name)
     assert watch > 0 and rx("poll", 0) == [0, []]
-    assert tx("publish", name, 1, 1) == tx("set", name, 1, 1, 0) == -5
+    assert tx("targets", name) == tx("wait", name, 0) == -5
     rx.begin("poll", 1800)
     assert not rx.ready()
     for other in ("node-info", "node-info/10", "node-info/1/child"):
@@ -1144,7 +1145,7 @@ def lifecycle(lab):
 def set_local(lab):
     lab.start(1, arena_bytes=67108864)
     a, b, d, e = (lab.app(1) for _ in range(4))
-    assert a("set", "cmd", 1, 0, 100) == a("wait", "cmd", 0) == -5
+    assert a("targets", "cmd") == a("wait", "cmd", 0) == -5
     for app in (a, b, d, e):
         assert app("init", "cmd") == 0
     # The first topic starts one page into this isolated arena. Inspect

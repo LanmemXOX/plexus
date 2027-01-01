@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.20.0（协议 v22）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.21.0（协议 v22）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -8,6 +8,15 @@
 ```c
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 void plx_close(plx_ctx_t *plx);
+plx_sub_id_t plx_sub(plx_ctx_t *plx, const char *pattern, plx_cb_t cb, void *ud);
+typedef void (*plx_timer_cb_t)(plx_ctx_t *ctx, void *ud);
+plx_timer_id_t plx_timer(plx_ctx_t *plx, int period_ms, plx_timer_cb_t cb, void *ud);
+plx_timer_id_t plx_delay(plx_ctx_t *plx, int delay_ms, plx_timer_cb_t cb, void *ud);
+int plx_timer_cancel(plx_ctx_t *plx, plx_timer_id_t id);
+int plx_run(plx_ctx_t *plx);
+int plx_stop(plx_ctx_t *plx);
+int plx_topic_init_small(plx_ctx_t *plx, const char *topic, size_t payload_limit);
+int plx_topic_targets(plx_ctx_t *plx, const char *topic);
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len, int timeout_ms);
@@ -35,9 +44,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 20u
+#define PLX_VERSION_MINOR 21u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.20.0"
+#define PLX_VERSION_STRING "0.21.0"
 ```
 
 ### 1.1 上限
@@ -82,7 +91,7 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 | `PLX_OK` | 0 | 成功；`plx_pub` 返回它只表示本机发送/写入路径完成，不表示对端已执行回调 |
 | `PLX_ERR_INVAL` | -1 | 参数非法：空指针、空 topic、topic 超长、payload 超长、`plx_poll` 的 `timeout_ms < -1`、SET 等待参数为负、`max_size == 0`，或同一 topic 使用不同 `max_size` |
 | `PLX_ERR_NOMEM` | -2 | 内存不足：上下文分配失败，或 topic 区域超过 `PLXD_MAX_ARENA_BYTES`（1 GiB），或全局 arena / topic 记录耗尽 |
-| `PLX_ERR_NOTFOUND` | -5 | 订阅 ID 或当前订阅不存在；对未映射的具体 topic 发布 |
+| `PLX_ERR_NOTFOUND` | -5 | 订阅或定时器 ID 不存在，查询的映射或样本不存在 |
 | `PLX_ERR_LIMIT` | -7 | 上下文订阅数量超过内部上限 |
 | `PLX_ERR_PROTO` | -9 | 协议错误：控制响应不符合帧格式，或 ring 头校验失败 |
 | `PLX_ERR_BUSY` | -11 | 资源暂时不可用：发布时没有可覆盖的槽（其余槽被暂停/未回收写者独占，或只剩最后一个已提交样本）；`plx_poll` 重入或并发调用。`plx_subscribe` 未能在有限重试内取得稳定的已提交版本。SET 立即试写或查询时仍在途，或本机发送缓冲区已满。`PLX_ERR_AGAIN` 是 deprecated alias |
@@ -95,16 +104,88 @@ typedef void (*plx_cb_t)(plx_msg_t *msg, void *user_data);
 
 本后端在通用含义之外还有以下专有语义：
 
-- 对未映射的具体 topic 发布，返回 `PLX_ERR_NOTFOUND`。
+- 对未映射的具体 topic 发布时，库自动查找或创建。
 - `plx_pub` 路径不因订阅者慢而返回 busy；订阅者只取最新可读值。
 - 同一 topic 用不同 `max_size` 重复初始化返回 `PLX_ERR_INVAL`。
 - 协议 v12 起订阅不再申请共享槽位，单 topic 订阅数没有固定上限；超过单上下文 64 个订阅返回 `PLX_ERR_LIMIT`。
 
 ## 2. 初始化与背压
 
-发布前先用 `plx_topic_init` 建立映射。订阅端直接登记精确名称或通配模式。尚未创建时也可登记，迟到的区域在 poll 时映射。回调外的 `plx_snapshot` 和 `plx_topic_stats` 在查找未命中时也会刷新新增匹配项，不推进消费游标。发布缺少具体 topic 映射时返回
-`PLX_ERR_NOTFOUND`。同一 topic 在不同进程中重复初始化时，daemon 幂等返回原区域；
-原始大小不一致返回 `PLX_ERR_INVAL`，不关闭当前连接或终止 daemon。
+### 事件循环
+
+一个上下文可以同时收消息、定时和发布。以下程序每 10 ms 发布一次状态，第三次提交一条 SET。收到自己的 SET 后停止，退出循环时确认回调已经完成。运行前启动本机 `plexusd`，示例使用本机私有名称。
+
+```c
+#include <plexus/plexus.h>
+#include <stdio.h>
+
+typedef struct example_s {
+    plx_ctx_t *ctx;
+    unsigned count;
+    int status;
+} example_t;
+
+static void tick(plx_ctx_t *ctx, void *ud)
+{
+    example_t *app = ud;
+    ++app->count;
+    app->status = plx_pub(ctx, "demo/state", &app->count, sizeof(app->count));
+    if (app->status == PLX_OK && app->count == 3) {
+        app->status = plx_set(ctx, "demo/done", NULL, 0, 0);
+    }
+    if (app->status != PLX_OK) {
+        plx_stop(ctx);
+    }
+}
+
+static void receive(plx_msg_t *msg, void *ud)
+{
+    example_t *app = ud;
+    printf("%s %zu bytes\n", msg->topic, msg->len);
+    if (msg->kind == PLX_MSG_SET) {
+        plx_stop(app->ctx);
+    }
+}
+
+int main(void)
+{
+    example_t app = {plx_open(NULL), 0, PLX_OK};
+    int ok = app.ctx && plx_sub(app.ctx, "demo/*", receive, &app) > 0 &&
+             plx_timer(app.ctx, 10, tick, &app) > 0 &&
+             plx_run(app.ctx) == PLX_OK && app.status == PLX_OK &&
+             plx_set_wait(app.ctx, "demo/done", 500) == PLX_OK;
+    plx_close(app.ctx);
+    return ok ? 0 : 1;
+}
+```
+
+- `plx_sub` 和 `plx_subscribe` 使用同一回调签名。需要在消息回调中发布时，可以把上下文或含上下文的业务对象作为 `ud`。定时器回调直接取得上下文。
+- 周期 `plx_timer` 要求正毫秒数，单次 `plx_delay` 允许零延时。二者从登记时起算，返回正 ID 或负错误码。回调可以新增定时器，也可以用 `plx_timer_cancel(ctx, id)` 取消等待中的任务或当前周期的后续触发。已执行完或已取消的 ID 返回 `PLX_ERR_NOTFOUND`。
+- `plx_run` 在调用线程串行执行回调，无订阅和定时器时直接返回 `PLX_OK`。纯定时任务不需要 daemon。时钟使用 `CLOCK_MONOTONIC`，周期按原节拍推进，错过多次只执行一次。每轮最多处理 32 个到期任务和 32 次消息回调。慢回调会推迟其他任务。
+- 在本轮回调中用 `plx_stop(ctx)` 停止。当前消息的 SET 回执仍会完成，剩余订阅和定时器留给下次 `plx_run`。没有运行中的循环时停止返回 `PLX_ERR_INVAL`。仅允许上下文所属线程操作，不支持跨线程或信号处理程序调用。
+- 回调可用 `plx_pub` 和 `plx_set(..., 0)`。上一条 SET 仍在途时，试写返回 `PLX_ERR_BUSY`，本条未提交。可通过定时器稍后重试。带正超时的 SET、`plx_set_wait`、修改订阅或重入调度均返回 `PLX_ERR_BUSY`。在循环返回后再关闭上下文。
+- 已有主循环可以继续使用 `plx_poll`，它只调度消息，保留原回调限制。定时器只由 `plx_run` 驱动。
+
+### 首次写入和容量选择
+
+每次 PUB 和 SET 都传递本条的实际字节数 `len`。固定结构可传 `sizeof(value)`，指针所指的对象可传 `sizeof(*ptr)`，变长数据传编码器返回的有效长度。空消息允许 `NULL, 0`。库不扫描字符串，不读取指针指向的分配区大小。
+
+首次写入先查当前上下文的映射。未命中时，daemon 在一次控制请求中按完整名称查找或创建。已有同名区域沿用原规格，多个发布者也遵守这一规则。只有新建的本机和按需路由 topic 使用下表选档。下面的字节数为四个 PUB 槽、一个 SET 槽及其头部之和，页数按 4096 B 计算，不含独立的元数据。
+
+| 首条实际长度 | 单条容量 | 槽区字节数 | 首次预留页数 |
+| --- | ---: | ---: | ---: |
+| 0–512 B | 512 B | 3076 | 1 |
+| 513–1152 B | 1152 B | 6276 | 2 |
+| 1153–2048 B | 2048 B | 10756 | 3 |
+| 2049–4096 B | 4096 B | 20996 | 6 |
+
+64 B 和 256 B 档也各占一页。自动模式给小消息留到 512 B。4096 B 档申请 65536 B 区域，实际预留其中六页。传统位图路由固定使用该档。跨机单条上限仍为 1092 B，有远端目标的超限 SET 返回 `PLX_ERR_LIMIT`。
+
+容量在同一代 topic 内固定。例如先发 8 B 再发 400 B 能成功，随后发 600 B 返回 `PLX_ERR_INVAL`，原值保留。预期变化范围更大时，在第一次写入前调用 `plx_topic_init_small(ctx, name, 1152)` 或 `plx_topic_init(ctx, name, 65536)`。显式重复初始化必须与已有规格完全一致。超过 4096 B 的 PUB 必须预先准备本机大对象，未映射时直接写入返回 `PLX_ERR_LIMIT`。
+
+首次映射会访问 daemon。网络源首次自动创建时，已传播到源端的订阅会触发绑定，发现阶段最多等一个租约。`timeout_ms` 只限制等待上一条 SET 的时间。尚未传播的订阅或未及时确认的目标不会补收历史命令。对时延敏感或批量创建大量名称时，建议提前显式初始化，在进入循环前用 `plx_topic_targets` 验证目标数。后续写入复用缓存，路由在初始化时确定。
+
+订阅端可先登记精确名称或通配模式，后续创建的区域在调度时映射。回调外的 `plx_snapshot` 和 `plx_topic_stats` 在查找未命中时也会刷新新增匹配项，不推进消费游标。查询和 `plx_set_wait` 均不会创建 topic。
 
 `plx_pub` 不再按最慢订阅者游标做背压：无论有没有订阅者，`plx_pub` 都写入
 ring。订阅者下一次 `plx_poll` 只取当前最新可读值，允许跳过中间消息。
@@ -114,15 +195,15 @@ ring。订阅者下一次 `plx_poll` 只取当前最新可读值，允许跳过�
 
 ```text
 plx_open
-  -> TX 先 plx_topic_init，再 plx_pub / plx_set
-  -> RX 直接 plx_subscribe
-  -> plx_poll（RX）
+  -> 按需登记 plx_sub / plx_timer / plx_delay
+  -> 直接 plx_pub / plx_set，或在回调中发布
+  -> plx_run，回调中 plx_stop
   -> plx_unsubscribe
   -> plx_close
 ```
 
 shared memory 进程还需先运行 `plexusd`。
-`plx_open` 本身不连接 daemon，首次 `plx_topic_init` 或首次订阅时发起控制请求。
+`plx_open` 本身不连接 daemon，首次写入、显式初始化或订阅时发起控制请求。
 
 ## 4. plx_topic_init
 
@@ -134,7 +215,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 | --- | --- |
 | 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v22 数据区头 256 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
 | 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
-| 网络表所列名称 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
+| 传统位图网络路由 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
 
 规则：
 
@@ -145,7 +226,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 - 全局 arena 或 topic 记录耗尽返回 `PLX_ERR_NOMEM`。
 - daemon 不存在、协议失败或映射失败返回 `PLX_ERR_IO` / `PLX_ERR_PROTO`。
 
-发布端按完整名称调用此接口。精确和通配订阅均可直接登记，回调返回实际名称。
+需要预分配的发布端可按完整名称调用此接口。精确和通配订阅均可直接登记，回调返回实际名称。
 
 示例（`topic_init_example.c`，实测退出码 0，输出 `topic demo.basic initialized with 65536 bytes`）：
 
@@ -219,7 +300,7 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 
 shared memory 路径：
 
-1. 查找当前上下文已初始化的 topic 映射（未 init 返回 `PLX_ERR_NOTFOUND`）。
+1. 查找当前上下文的映射，首次写入按需向 daemon 申请。
 2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v22 固定 4 槽）。
 3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
 4. 递增 `seq` 为偶数提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
@@ -279,13 +360,13 @@ int rc = plx_snapshot(ctx, "imu.pose", buf, sizeof(buf), &info);
 
 ## 5.2 plx_set 与 plx_set_wait
 
-`plx_set(ctx, topic, data, len, timeout_ms)` 成功表示本条已写入本机 SET 共享槽。有目标时还会提交控制记录。仅在上一条尚未完成时等待写入资格。空订阅立即完成并返回 `PLX_OK`。未初始化返回 `PLX_ERR_NOTFOUND`。纯本机上限 4096 B，存在跨机订阅时上限 1092 B。
+`plx_set(ctx, topic, data, len, timeout_ms)` 成功表示本条已写入本机 SET 共享槽。有目标时还会提交控制记录。仅在上一条尚未完成时等待写入资格。空订阅立即完成并返回 `PLX_OK`。首次写入可自动建区。纯本机上限 4096 B，存在跨机订阅时上限 1092 B。
 
 `plx_set_wait(ctx, topic, timeout_ms)` 等待本机所有订阅回调返回和在线目标 daemon 接管。它读取该源 topic 最近一次排空的结果。两个函数均接受 0 毫秒立即尝试，忙时返回 `PLX_ERR_BUSY`。正值代表等待上限，超时返回 `PLX_ERR_TIMEOUT`，不会撤回已提交的消息。
 
 详见[确认条件、回执时序及故障处理](set.md)。SET 使用原有订阅和回调，独立于 PUB 最新值和快照。
 
-## 6. plx_subscribe
+## 6. plx_sub 和 plx_subscribe
 
 ```c
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
@@ -348,7 +429,7 @@ int main(void)
 }
 ```
 
-上例最多等待五秒，处理一批后退出。持续运行的应用应循环调用 `plx_poll`。零匹配时也能订阅成功。daemon 自动登记后续创建的匹配项，库在下次轮询时按实际容量映射它们，回调中的 `msg->topic` 始终为具体名称。旧 PUB 只通过 `plx_snapshot` 读取，旧 SET 不重放。
+上例最多等待五秒，处理一批后退出。持续运行的应用可以直接调用 `plx_run`。零匹配时也能订阅成功。daemon 自动登记后续创建的匹配项，库在下次轮询时按实际容量映射它们，回调中的 `msg->topic` 始终为具体名称。旧 PUB 只通过 `plx_snapshot` 读取，旧 SET 不重放。
 
 - 每个模式只占一个订阅 ID。一个上下文最多 64 个 ID，自动映射和手动初始化共同使用同一连接的动态引用表及字节配额，可通过 daemon 的 `--client-topics` 设限。初次登记超限返回 `PLX_ERR_LIMIT` 并撤销本次新增引用。后续新 topic 超限时，`plx_poll` 报告错误，已有匹配项仍可继续轮询。
 - 分别订阅 `node-info*` 和 `node-info/1` 后，`node-info/1` 的消息会分别触发两个回调。退订其中一个 ID 不影响另一个。退订整个模式同时停止发现，释放没有其他订阅使用的自动映射。

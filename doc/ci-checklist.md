@@ -1,10 +1,10 @@
-# v0.20.0 检查入口
+# v0.21.0 检查入口
 
 保留原工作流触发条件。手动触发或提交信息第二行起有独立的 `action: debug` 行时，执行以下检查。
 
 1. 分别构建 Debug 和 Release，检查版本化库、SONAME 链接、daemon 和三个演示程序，运行本机 demo 并构建 perf。
 2. `python3 tests/encoding.py` 检查源码、配置、脚本和文档的 UTF-8 无 BOM 与 LF。
-3. `sh tests/run_regress.sh` 运行 31 项检查，含 64 节点模拟转发。新增的 `regress_baseline` 用 100000 轮单进程 256 B 发布与快照检查版本、数据、吞吐、延迟和内存。宽松的 CI 下限为 100000 对每秒，p99 上限 10 µs，初始 arena 实占上限 128 KiB，进程 PSS 增量小于 4 MiB。用于发现明显退化。
+3. `sh tests/run_regress.sh` 运行 32 项检查，含 64 节点模拟转发。`regress_loop` 覆盖无 daemon 的定时任务、回调自发自收、批次中止与恢复、持续消息下的定时器、首次写入档位和多发布者。新增的 `regress_baseline` 用 100000 轮单进程 256 B 发布与快照检查版本、数据、吞吐、延迟和内存。宽松的 CI 下限为 100000 对每秒，p99 上限 10 µs，初始 arena 实占上限 128 KiB，进程 PSS 增量小于 4 MiB。用于发现明显退化。
 4. `python3 tests/cluster.py` 在本机和回环地址上测试动态路由、64 个满帧路由轮转、滞后轮询、连续 10000 次写入无重复登记、通配订阅、193 个匹配项、配额回滚、跨节点多源和双方上线次序、进程重启、空订阅写入共享内存、登记回执丢失、延迟旧命令隔离、SET 的非阻塞提交、写前等待、竞争发布者、逐订阅回执、跨机接管、断链、队满、重复包与旧回执，以及错误版本与错误会话、断链重连、三节点授权撤销与恢复、故障注入、两机示例、准入、订阅、恢复、大对象及 1537 个 topic 的扩容。脚本需要 Linux /proc、/dev/shm 和 Python 3。
 5. `python3 tests/flow.py` 运行聚合抓包、切换、纯中继启动、独立确认、自适应限频、优先级、最大年龄和跨周期聚合用例。
 6. 严格原子拷贝及 ASan/UBSan 构建的 daemon 单独执行 `tests/cluster.py --review`、`tests/mesh.py`、`tests/capacity.py` 与 `tests/demand.py`。
@@ -12,7 +12,7 @@
 
 `python3 tests/scale.py` 检查普通规格一万项、小规格两万项、混合 SET/PUB 及配额回滚。
 
-`python3 tests/demand.py` 验证双向多目标 SET、单目标回执丢失、应用重启、1 万源选择性导入、批处理和断链重连。
+`python3 tests/demand.py` 验证自动创建后的首条 PUB 和多目标 SET、延迟绑定、双向多目标 SET、单目标回执丢失、应用重启、1 万源选择性导入、批处理和断链重连。
 
 `python3 tests/fabric.py` 用 11 个 daemon 检查多跳混合负载。完整 56 节点实验按[复验步骤](scale.md)单独运行。
 

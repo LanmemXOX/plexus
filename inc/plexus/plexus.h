@@ -54,9 +54,9 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 20u
+#define PLX_VERSION_MINOR 21u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.20.0"
+#define PLX_VERSION_STRING "0.21.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -67,6 +67,8 @@ extern "C" {
 
 typedef struct plx_ctx_s plx_ctx_t;
 typedef int plx_sub_id_t;
+typedef int plx_timer_id_t;
+typedef void (*plx_timer_cb_t)(plx_ctx_t *ctx, void *ud);
 
 /* 传 NULL 表示使用默认配置；传非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * size 只用于 ABI 大小校验，不改变 topic/payload 上限。 */
@@ -120,7 +122,7 @@ enum {
  * 入参 cfg：NULL 表示使用默认配置；非 NULL 时 size 必须等于 sizeof(plx_config_t)。
  * 返回值：成功返回上下文指针；失败返回 NULL。
  * 备注：同一进程可打开多个独立上下文。每个上下文只由一个线程操作。
- *       上下文使用 plx_close 释放；首次 topic_init 或首次订阅时连接 daemon。
+ *       上下文使用 plx_close 释放；首次初始化、写入或订阅时连接 daemon。
  */
 plx_ctx_t *plx_open(const plx_config_t *cfg);
 
@@ -139,12 +141,12 @@ void plx_close(plx_ctx_t *plx);
  * 入参 max_size：常规模式为 ring 区域大小，达到 PLX_LARGE_THRESHOLD 后为大对象上限。
  * 返回值：成功返回 PLX_OK；参数、容量或 daemon 分配失败返回 PLX_ERR_* 负数。
  * 备注：区域由 daemon 按页分配一次，不动态扩容；同一 topic 重复初始化必须
- *       使用相同 max_size。发布前先初始化，订阅端自动发现和映射。
+ *       使用相同 max_size。可选预分配，订阅端自动发现和映射。
  *       网络源启动时，首次发现等待最多一个租约。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
-/* Specify the maximum payload directly. Classes are 64, 256, 512, 1152 and 2048 bytes. */
+/* 显式指定小载荷上限，可选 64、256、512、1152 和 2048 字节。 */
 int plx_topic_init_small(plx_ctx_t *plx, const char *topic, size_t payload_limit);
 
 /* 已确认接管此源的远端节点数，不含本机。瞬时快照，错误返回负数。 */
@@ -159,7 +161,10 @@ int plx_topic_targets(plx_ctx_t *plx, const char *topic);
  * 返回值：成功返回 PLX_OK；参数非法或写入路径失败返回 PLX_ERR_* 负数错误码。
  *         没有可覆盖的槽位时返回 PLX_ERR_BUSY（其余槽被暂停/未回收写者独占，
  *         或只剩最后一个已提交样本），发布不因订阅者慢而阻塞。
- * 备注：无论有没有订阅者都写入 ring；订阅者只取最新可读值，
+ * 备注：首次 PUB 或 SET 复用已有规格，新建按 len 选 512、1152、2048、4096 B。
+ *       传统网络路由固定 4096 B 载荷。超容量不会扩容，大对象需预先初始化。
+ *       首次映射会访问 daemon，网络源发现最多等待一个租约。
+ *       无论有没有订阅者都写入 ring；订阅者只取最新可读值，
  *       不保证逐条收到，也不记录 gap。
  */
 int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
@@ -167,7 +172,8 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 /* 非阻塞提交 SET。仅当同 topic 上一条还在等待本机回调或远端接管时，
  * 才按 timeout_ms 等待可写。0 表示立即试写，负值非法。超时未提交本条。
  * 成功后可立即复用 data。空订阅也写入共享槽并立即完成，不补发。
- * 未初始化返回 NOTFOUND。SET 不改变 PUB 快照。
+ * 首次写入沿用 plx_pub 的自动初始化，初始化耗时不计入写前等待。
+ * SET 不改变 PUB 快照。plx_run 回调中仅允许 timeout_ms == 0。
  * 本机上限 PLX_MAX_PAYLOAD，有跨机订阅时上限 PLX_SET_REMOTE_MAX。 */
 #define PLX_SET_REMOTE_MAX 1092u
 int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
@@ -175,7 +181,8 @@ int plx_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
 
 /* 等待源 topic 空闲并返回最近的 SET 结果。0 毫秒只查询，未完成返回 BUSY。
  * 等待超时不会撤销已提交的 SET。远端持续无回执时可返回 DELIVERY，
- * 此时目标可能已经执行。多个发布者共享同一 topic 的状态。 */
+ * 此时目标可能已经执行。多个发布者共享同一 topic 的状态。
+ * 无映射返回 NOTFOUND，不创建 topic。回调中返回 BUSY。 */
 int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 /* age_ns 为发布到本地读取的时间。镜像按发送前源端年龄加本地驻留时间估算，
@@ -223,8 +230,24 @@ int plx_topic_stats(plx_ctx_t *plx, const char *topic,
  *       只回调新发布的数据。跨机登记最多等待一个租约，离线时本机仍可登记，
  *       源端获知订阅后才会将该节点纳入后续 SET。
  */
+plx_sub_id_t plx_sub(plx_ctx_t *plx, const char *pattern, plx_cb_t cb, void *ud);
+
+/* 保留原订阅名称，两种入口返回的 ID 均由 plx_unsubscribe 释放。 */
 plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
                            plx_cb_t cb, void *ud);
+
+/* 在单调时钟上调度。周期必须为正，单次延时允许为零。
+ * 成功返回正 ID，失败返回 PLX_ERR_*。定时器只由 plx_run 驱动。
+ * 首次到期从登记时起算，周期任务错过的触发合并为一次。 */
+plx_timer_id_t plx_timer(plx_ctx_t *plx, int period_ms, plx_timer_cb_t cb, void *ud);
+plx_timer_id_t plx_delay(plx_ctx_t *plx, int delay_ms, plx_timer_cb_t cb, void *ud);
+int plx_timer_cancel(plx_ctx_t *plx, plx_timer_id_t id);
+
+/* 同一线程同步执行消息及定时回调，直到 plx_stop、无任务或出错。
+ * 回调可用 plx_pub 和超时为 0 的 plx_set。禁止递归运行、修改订阅或关闭。
+ * plx_stop 由当前循环的回调调用，完成该回调及应答后返回，允许再次运行。 */
+int plx_run(plx_ctx_t *plx);
+int plx_stop(plx_ctx_t *plx);
 
 /*
  * 功能：取消指定订阅并清理本机订阅资源。
@@ -233,7 +256,7 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern,
  * 返回值：成功返回 PLX_OK；上下文或 ID 无效返回 PLX_ERR_NOTFOUND；
  *         清理失败返回 PLX_ERR_IO。
  * 备注：最后一个绑定退出后释放订阅自动获得的映射和配额。
- *       显式 topic_init 的映射保留到 close。回调内退订返回 BUSY。
+ *       写入和显式初始化的映射保留到 close。回调内退订返回 BUSY。
  */
 int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id);
 

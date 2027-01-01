@@ -886,6 +886,18 @@ rollback:
     return result;
 }
 
+/* 四个 PUB 槽和一个 SET 槽共用同一规格。前三档均只占一个 4 KiB 页。 */
+static uint64_t plxd_write_size(uint64_t len)
+{
+    if (len <= 512u) {
+        return 512u;
+    }
+    if (len <= 1152u) {
+        return 1152u;
+    }
+    return len <= 2048u ? 2048u : 65536u;
+}
+
 /* 校验请求并执行幂等 topic 分配。 */
 static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                                const plxd_init_request_t *request,
@@ -896,6 +908,8 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     uint64_t region_size = 0u;
     uint64_t capacity = 0u;
     uint64_t offset = 0u;
+    uint64_t size = request->max_size;
+    bool automatic = request->operation == PLXD_OP_ENSURE_TOPIC;
     uint64_t hash = 0u;
     size_t topic_len = 0u;
     size_t entry = 0u;
@@ -907,7 +921,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         request->version != PLX_SHM_PROTOCOL_VERSION ||
         request->request_size != sizeof(*request) ||
         (request->operation != PLXD_OP_INIT_TOPIC && request->operation != PLXD_OP_MAP &&
-         request->operation != PLXD_OP_WATCH)) {
+         request->operation != PLXD_OP_WATCH && !automatic)) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -928,24 +942,17 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
     }
     if (request->operation == PLXD_OP_WATCH) {
-        if (request->max_size) {
+        if (size) {
             return PLX_ERR_INVAL;
         }
         return plxd_watch(state, client, request->topic, response);
     }
-    if (!request->max_size || strchr(request->topic, '*')) {
+    if (strchr(request->topic, '*') || (!automatic && !size)) {
         return PLX_ERR_INVAL;
     }
-    if (request->max_size > PLX_LARGE_MAX || request->max_size > SIZE_MAX / PLX_SHM_SLOT_COUNT ||
-        (client->pid != getpid() && request->max_size > state->client_limit)) {
-        result = PLX_ERR_LIMIT;
-        goto out;
-    }
-    result = plxd_region_layout(request->max_size >= PLX_LARGE_THRESHOLD ?
-                                PLX_SHM_MIN_REGION_SIZE : (size_t)request->max_size, state->page_size,
-                                &region_size, &capacity);
-    if (result != PLX_OK) {
-        goto out;
+    if ((automatic && size > PLX_MAX_PAYLOAD) || size > PLX_LARGE_MAX ||
+        size > SIZE_MAX / PLX_SHM_SLOT_COUNT) {
+        return PLX_ERR_LIMIT;
     }
 
     int route = 0;
@@ -960,7 +967,14 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
               (UINT64_C(1) << (client->connection_id % 64u)))) {
             return PLX_ERR_NOTFOUND;
         }
-        if (record->requested_size != request->max_size) {
+        /* 在控制线程内完成查找与创建，多个发布者只会获得一个规格。 */
+        if (automatic) {
+            if (record->route < 0 || size > plx_payload_limit(record->requested_size)) {
+                return PLX_ERR_INVAL;
+            }
+            size = record->requested_size;
+        }
+        if (record->requested_size != size) {
             result = PLX_ERR_INVAL;
             goto out;
         }
@@ -968,9 +982,11 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         if (request->operation == PLXD_OP_MAP) {
             return PLX_ERR_NOTFOUND;
         }
+        if (automatic) {
+            size = plxd_write_size(size);
+        }
         /* 尚无记录，不可能重复引用；先检查会话是否还有空间。 */
-        if (client->topic_count >= (client->pid == getpid() ? PLXD_META_COUNT : state->client_topics) ||
-            (client->pid != getpid() && request->max_size > state->client_limit - client->bytes)) {
+        if (client->topic_count >= (client->pid == getpid() ? PLXD_META_COUNT : state->client_topics)) {
             result = PLX_ERR_LIMIT;
             goto out;
         }
@@ -985,7 +1001,20 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             return PLX_ERR_LIMIT;
         }
         result = plxd_net_plan(state->net, request->topic, &route, &owner,
-                               (unsigned)record_index, request->max_size);
+                               (unsigned)record_index, &size, automatic);
+        if (result != PLX_OK) {
+            goto out;
+        }
+        if (automatic && route < 0) {
+            return PLX_ERR_INVAL;
+        }
+        /* 传统跨机路由可能把自动规格提升至 64 KiB，按最终规格校验配额。 */
+        if (client->pid != getpid() && size > state->client_limit - client->bytes) {
+            return PLX_ERR_LIMIT;
+        }
+        result = plxd_region_layout(size >= PLX_LARGE_THRESHOLD ?
+                                    PLX_SHM_MIN_REGION_SIZE : (size_t)size,
+                                    state->page_size, &region_size, &capacity);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1004,7 +1033,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
-        if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(request->max_size)) != 0 ||
+        if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(size)) != 0 ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
             (void)plxd_free_region(state, offset, region_size);
             result = PLX_ERR_NOMEM;
@@ -1014,10 +1043,10 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         memset(record, 0, sizeof(*record));
         memcpy(record->topic, request->topic, topic_len + 1u);
         record->large_fd = -1;
-        if (request->max_size >= PLX_LARGE_THRESHOLD) {
+        if (size >= PLX_LARGE_THRESHOLD) {
             record->large_fd = memfd_create("plx-large", MFD_CLOEXEC);
             if (record->large_fd < 0 ||
-                ftruncate(record->large_fd, (off_t)(request->max_size * PLX_SHM_SLOT_COUNT)) < 0) {
+                ftruncate(record->large_fd, (off_t)(size * PLX_SHM_SLOT_COUNT)) < 0) {
                 if (record->large_fd >= 0) {
                     (void)close(record->large_fd);
                     record->large_fd = -1;
@@ -1028,7 +1057,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             }
         }
         record->route = route;
-        record->requested_size = request->max_size;
+        record->requested_size = size;
         record->offset = offset;
         record->region_size = region_size;
         record->capacity = capacity;
@@ -1044,7 +1073,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     }
 
     result = plxd_client_attach_topic(state, client, record_index,
-                                      request->operation == PLXD_OP_INIT_TOPIC);
+                                      request->operation == PLXD_OP_INIT_TOPIC || automatic);
     if (result != PLX_OK) {
         if (entry == 0u) {
             plxd_topic_destroy(state, record_index);
@@ -1058,9 +1087,13 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             /* Keep a directory reference through the initial mapping gap
              * and until the worker explicitly retires the idle route. */
             record->refcount++;
-            plxd_net_register(state->net, record->topic, route, owner, record->requested_size);
+            plxd_net_register(state->net, record->topic, route, owner, record->requested_size,
+                              automatic ? &state->meta[record_index] : NULL);
             plxd_net_refs(state->net, route, record->refcount);
         }
+    }
+    if (automatic) {
+        response->topic_size = record->requested_size;
     }
     response->meta_index = record_index;
     response->offset = record->offset;

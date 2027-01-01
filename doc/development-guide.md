@@ -1,4 +1,4 @@
-# Plexus v0.20.0 开发指南
+# Plexus v0.21.0 开发指南
 
 ## 1. 当前目标
 
@@ -8,7 +8,11 @@
 
 ### `src/lib/plexus.c`
 
-只做公共参数校验、订阅状态和十一个 API 的后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
+负责公共参数校验、订阅状态和后端分发。不包含共享内存偏移、ring 操作或 daemon 通信。
+
+### `src/lib/loop.c`
+
+维护上下文内按单调时钟截止时间排序的定时器。`plx_run` 与 `plx_poll` 互斥并共用门铃等待路径。纯定时任务使用绝对时间睡眠。消息和定时器按批交替，停止请求在当前回调以及必要的 SET 确认完成后生效。
 
 ### `src/lib/backend_shm.c`
 
@@ -46,7 +50,7 @@ daemon 和 lib 唯一的共享布局与控制协议来源。修改结构时必�
 ## 3. 必守约束
 
 1. `plx_pub` 写入限于所分配的 ring 与对应大对象段；
-2. 发布前先对完整名称调用 `plx_topic_init`。精确和通配订阅通过 `plx_subscribe` 自动发现映射。
+2. 发布时复用缓存，未命中时以完整名称查找或创建。可用 `plx_topic_init` 预分配。精确和通配订阅通过 `plx_sub` 自动发现映射。
 3. 首次 `max_size` 决定固定区域，不能通过重复 init 扩容；
 4. `plx_pub` 热路径不得 `shm_open`、`mmap` 或向 daemon 发消息；
 5. ring 元数据只能由 daemon 初始化一次，重复 init 不得重置 `ctrl` / `pub_seq` 或消息；

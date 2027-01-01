@@ -14,7 +14,6 @@
 
 #define DEMO_TOPIC_BASIC "demo.basic"
 #define DEMO_TOPIC_SECOND "demo.second"
-#define DEMO_TOPIC_SIZE (64u * 1024u)
 
 struct demo_publish_s {
     const char *topic;
@@ -26,7 +25,7 @@ struct demo_publish_s {
  * 功能：发布端 demo 入口，向两个 topic 发送固定 payload。
  * 入参：无。
  * 返回值：0 表示发布成功；1 表示上下文创建、初始化或发布失败。
- * 备注：通过 plx_topic_init 申请固定区域；消息数据不经过 daemon。
+ * 备注：首次发布按实际长度自动申请固定区域；消息数据不经过 daemon。
  */
 int main(void)
 {
@@ -38,7 +37,6 @@ int main(void)
     };
     plx_ctx_t *plx = NULL;
     size_t index = 0u;
-    int init_status = PLX_OK;
     int pub_status = PLX_OK;
     int result = 0;
 
@@ -49,18 +47,6 @@ int main(void)
         /* 错误输出失败不改变退出状态 */
         result = 1;
         goto out;
-    }
-
-    for (index = 0u; index < sizeof(publishes) / sizeof(publishes[0]); index++) {
-        init_status = plx_topic_init(plx, publishes[index].topic,
-                                     DEMO_TOPIC_SIZE);
-        if (init_status != PLX_OK) {
-            fprintf(stderr, "procTX: plx_topic_init failed for %s: %d\n",
-                          publishes[index].topic, init_status);
-            /* 错误输出失败不改变退出状态 */
-            result = 1;
-            goto out;
-        }
     }
 
     for (index = 0u; index < sizeof(publishes) / sizeof(publishes[0]); index++) {

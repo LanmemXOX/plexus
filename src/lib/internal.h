@@ -20,7 +20,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
+enum { PLX_IDLE, PLX_POLLING, PLX_RUNNING };
 #define PLX_POLL_BATCH 32u
 #define PLX_MAX_SUBSCRIPTIONS 64u
 
@@ -30,6 +32,7 @@ typedef struct plx_subscription_s plx_subscription_t;
 typedef struct plx_shm_state_s {
     struct plx_meta_s *meta;
     bool importer;
+    bool stop_requested;
     uint64_t age_ns;
     uint64_t source_version, source_boot;
     int control_fd;
@@ -65,10 +68,12 @@ struct plx_subscription_s {
 struct plx_ctx_s {
     plx_shm_state_t shm;
     plx_subscription_t *subscriptions;
+    struct plx_timer_s *timers, *active_timer;
+    plx_timer_id_t next_timer_id;
     plx_sub_id_t next_sub_id;
     size_t subscription_count;
     size_t poll_start;        /* 下一轮 poll 扫描起点，保证多订阅轮转公平 */
-    _Atomic int poll_guard;   /* 拒绝重入与并发 poll */
+    _Atomic int poll_guard;   /* 互斥运行 poll 和 run */
 };
 
 /*
@@ -131,6 +136,8 @@ int plx_backend_snapshot_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, void *dat
                                size_t capacity, plx_snapshot_t *info);
 int plx_internal_name(char *buf, size_t size, const char *format);
 int plx_backend_poll(plx_ctx_t *plx, int timeout_ms);
+int plx_backend_dispatch(plx_ctx_t *plx, const struct timespec *deadline, bool wait);
+void plx_clear_timers(plx_ctx_t *plx);
 int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
                             plx_topic_stats_t *stats);
 

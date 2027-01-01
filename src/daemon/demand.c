@@ -21,6 +21,9 @@ typedef struct source_s {
     unsigned route, size;
     plx_shm_topic_t *mapped;
     struct edge_s *targets;
+    plx_meta_t *first_write;
+    struct source_s *next;
+    uint64_t deadline;
 } source_t;
 
 typedef struct edge_s {
@@ -49,7 +52,8 @@ typedef struct session_s {
 } session_t;
 
 typedef struct plxd_demand_s {
-    source_t *sources;
+    source_t *sources, *pending;
+    unsigned checked;
     _Atomic(source_t *) by_route[PLXD_META_COUNT + 1u];
     mirror_t *mirrors[PLXD_META_COUNT + 1u];
     _Atomic unsigned published, imported;
@@ -154,7 +158,8 @@ int plxd_demand_plan(const plxd_net_t *n, const char *name, int *route, unsigned
     return PLX_OK;
 }
 
-void plxd_demand_register(plxd_net_t *n, const char *name, int route, uint64_t size)
+void plxd_demand_register(plxd_net_t *n, const char *name, int route, uint64_t size,
+                          plx_meta_t *first_write)
 {
     demand_t *d = n->demand;
     if (route < 0) {
@@ -162,6 +167,10 @@ void plxd_demand_register(plxd_net_t *n, const char *name, int route, uint64_t s
     } else {
         unsigned i = atomic_load(&d->published);
         source_t *src = &d->sources[i];
+        src->first_write = first_write;
+        if (first_write) {
+            first_write->discovery_ms = (uint32_t)(n->cfg.lease_us / 1000u);
+        }
         src->size = (unsigned)size;
         src->route = (unsigned)route;
         strcpy(src->name, name);
@@ -756,6 +765,36 @@ bool plxd_demand_input(plxd_net_t *n, unsigned peer, unsigned type, uint64_t seq
     }
 }
 
+/* Only auto-created sources wait for already advertised interests. Do not
+ * block the network worker or serialize independent initial registrations. */
+static void finish_discovery(plxd_net_t *n, unsigned scanned)
+{
+    demand_t *d = n->demand;
+    unsigned count = atomic_load(&d->published);
+    while (d->checked < count) {
+        source_t *src = &d->sources[d->checked++];
+        if (src->first_write) {
+            src->deadline = n->now + n->cfg.lease_us;
+            src->next = d->pending;
+            d->pending = src;
+        }
+    }
+    source_t **link = &d->pending;
+    while (*link) {
+        source_t *src = *link;
+        bool ready = src < d->sources + scanned;
+        for (edge_t *e = src->targets; ready && e; e = e->next) {
+            ready = e->target.revision == e->serial;
+        }
+        if (ready || n->now >= src->deadline) {
+            plxd_source_ready(src->first_write);
+            *link = src->next;
+        } else {
+            link = &src->next;
+        }
+    }
+}
+
 void plxd_demand_tick(plxd_net_t *n, bool sync)
 {
     demand_t *d = n->demand;
@@ -792,6 +831,7 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
             }
         }
     }
+    unsigned scanned = atomic_load(&d->published);
     bool give_pub_turn = sync && n->flow.pub_turn;
     if (!give_pub_turn) {
         send_commands(n);
@@ -803,11 +843,16 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
         }
         send_interest(n, id);
         reconcile(n, id);
+        session_t *p = &d->peers[id];
+        if (p->count && p->scanned < scanned) {
+            scanned = p->scanned;
+        }
         if (sync) {
             send_bindings(n, id);
             send_samples(n, id);
         }
     }
+    finish_discovery(n, scanned);
     if (sync) {
         d->next_peer = (d->next_peer + 1u) % PLXD_IDS;
     }

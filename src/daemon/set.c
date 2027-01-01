@@ -780,6 +780,11 @@ static void plxd_confirm(plx_meta_t *meta, uint64_t revision, uint64_t boot, uin
     }
 }
 
+void plxd_source_ready(plx_meta_t *meta)
+{
+    plxd_confirm(meta, 1u, 0u, 0u);
+}
+
 /* Only the acknowledged sources in this snapshot may finish discovery. */
 void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask)
 {
@@ -788,7 +793,7 @@ void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask)
     (void)pthread_mutex_lock(&s->lock);
     for (route = 1u; route <= PLXD_ROUTES; route++) {
         if (plxd_has(&mask, route) && s->exports[route]) {
-            plxd_confirm(&s->meta[s->exports[route] - 1u], 1u, 0u, 0u);
+            plxd_source_ready(&s->meta[s->exports[route] - 1u]);
         }
     }
     (void)pthread_mutex_unlock(&s->lock);
