@@ -1,7 +1,8 @@
 # Plexus
 
-Plexus **v0.13.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.14.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
+- [按 topic 调度](doc/flow.md#按-topic-调度)支持在源端配置优先级、目标最低频率、最大年龄和动态聚合窗口。
 - [对等组网](doc/mesh.md#对等组网)使用 `domain peer 0x1` 和 `mesh auto`，支持通过一个 UDP 邻居加入、分区内继续通信和重连。
 - [自动拓扑与多跳](doc/mesh.md)支持 `mesh observe` 观测和 `mesh auto` 转发。可在单台 Linux 上运行[隔离网络实验](doc/mesh-lab.md)。
 - [聚合、备用路径与带宽调度](doc/flow.md)支持小样本紧凑打包、直连中断时经指定节点中继、恢复切回和按链路质量调整发送频率。
@@ -10,7 +11,7 @@ Plexus **v0.13.0 实验版**在 Linux 上同步 topic 的最新完整值。应�
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_subscribe(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　沿用 v0.9.1 的本机协议 v21、网络协议 v3 和回调结构。启用新功能请更新各节点 daemon，所有节点的 `aggregate`、`mesh`、`backup` 配置必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　沿用 v0.9.1 的本机协议 v21、网络协议 v3 和回调结构。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup` 配置必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 虚拟双机验证
 
@@ -43,6 +44,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.14.0 | 按 topic 调度，支持优先级、目标最低频率、最大年龄和动态聚合窗口。 |
 | v0.13.0 | 支持对等准入、UDP 邻居动态加入和分区合并。 |
 | v0.12.0 | 按拓扑自动多跳转发，跨路径保留端到端确认，支持只配置邻居地址。 |
 | v0.11.0 | 自动发现双向链路、传播拓扑、计算最小代价路径，供观测使用。 |
@@ -123,7 +125,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.13.0   # 版本化库文件
+build/lib/libplexus.so.0.14.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -172,7 +174,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.13.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.14.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

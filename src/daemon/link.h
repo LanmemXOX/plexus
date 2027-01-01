@@ -24,11 +24,20 @@ typedef struct plxd_route_s {
     unsigned owner;
 } plxd_route_t;
 
+typedef struct plxd_policy_s {
+    char name[PLX_MAX_TOPIC + 1u];
+    unsigned priority;
+    uint64_t interval, max_age;
+} plxd_policy_t;
+
 typedef struct plxd_config_s {
     unsigned local, leader, cpu;
     uint64_t domains, nodes, topics, catalog;
     uint64_t tick_us, lease_us, sync_us, refresh_us;
     bool compact;
+    uint64_t window_us;
+    unsigned policy_count;
+    plxd_policy_t policies[PLXD_IDS];
     enum plxd_mesh_mode mesh;
     uint64_t candidates;
     uint8_t via[PLXD_IDS + 1u][PLXD_IDS + 1u];

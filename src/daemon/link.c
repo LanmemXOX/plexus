@@ -135,6 +135,23 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
     } else if (!strcmp(v[0], "bandwidth") && n == 3u && id && !cfg->kbps[id]) {
         cfg->kbps[id] = (uint32_t)plxd_number(v[2], 1000000000u);
         ok = cfg->kbps[id] != 0u;
+    } else if (!strcmp(v[0], "policy") && n == 5u && cfg->policy_count < PLXD_IDS &&
+               strlen(v[1]) <= PLX_MAX_TOPIC) {
+        plxd_policy_t *policy = &cfg->policies[cfg->policy_count++];
+        policy->priority = (unsigned)plxd_number(v[2], 255u);
+        a = plxd_number(v[3], 100000u);
+        b = plxd_number(v[4], 60000u);
+        if ((!policy->priority && strcmp(v[2], "0")) || (!a && strcmp(v[3], "0")) ||
+            (!b && strcmp(v[4], "0"))) {
+            goto out;
+        }
+        memcpy(policy->name, v[1], strlen(v[1]) + 1u);
+        policy->interval = a ? 1000000u / a : 0u;
+        policy->max_age = b * 1000u;
+        ok = true;
+    } else if (!strcmp(v[0], "aggregate") && n == 3u && !strcmp(v[1], "window") && !cfg->window_us) {
+        cfg->window_us = plxd_number(v[2], 1000000u);
+        ok = cfg->window_us != 0u;
     } else if (!strcmp(v[0], "aggregate") && n == 2u &&
                !strcmp(v[1], "compact") && !cfg->compact) {
         ok = cfg->compact = true;
@@ -203,7 +220,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     } else if (!(cfg->nodes & PLXD_BIT(cfg->leader)) || !cfg->candidates) {
         goto out;
     }
-    if (ferror(f) || !cfg->local || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
+    if (ferror(f) || !cfg->local || (cfg->window_us && !cfg->sync_us) || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
         (cfg->mesh != PLXD_MESH_AUTO && cfg->nodes != (cfg->candidates | PLXD_BIT(cfg->local))) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;

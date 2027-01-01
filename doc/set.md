@@ -36,7 +36,7 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 ## 建立订阅链
 
-1. 两端使用 v0.13.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
+1. 两端使用 v0.14.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
 2. 订阅进程调用 `plx_subscribe(ctx, "sensor.mode", on_mode, NULL)`，随后循环 `plx_poll(ctx, -1)`。`plx_topic_init` 只登记区域，真正的订阅从注册回调开始。
 3. 两个进程可以任意顺序启动。在线时，镜像端登记等待源端确认。对端离线时本机仍可以独立初始化。建链、准入或登记尚未完成的节点不会补收之前的 SET。详见[上线与重启](two-node.md#上线与重启)。
 

@@ -289,6 +289,69 @@ def quality(lab):
         wire.close()
 
 
+def policy(lab):
+    wire = Wire(lab, (1, 2))
+    names = ["q/slow", "q/fast", "q/stale", "q/spacer"]
+    try:
+        # One full-size PUB consumes 120 ms of budget. Hold the egress
+        # while the other priorities become ready, then inspect the wire.
+        for i in (1, 2):
+            extra = ["sync 5000 2000"]
+            if i == 1:
+                extra += ["bandwidth 2 80", "policy q/fast 10 0 0", "policy q/stale 20 0 30",
+                          "policy q/* 1 0 0"]
+            lab.start(i, control=True, routes=[], exports=[(1, "q/*")], extra=extra)
+        a, b = lab.app(1), lab.app(2)
+        assert b("subscribe", "q/*") > 0
+        for name in names:
+            assert a("init", name) == 0
+        assert a("publish", names[3], 8, 1092) == 0
+        wait(lambda: wire.frames(1, 2, 17))
+        for i, name in enumerate(names[:3]):
+            assert a("publish", name, i + 1, 1092) == 0
+        wait(lambda: len(wire.frames(1, 2, 17)) >= 3)
+        assert [f[60] for _, f in wire.frames(1, 2, 17)[:3]] == [4, 2, 1]
+        assert a("snapshot", names[2])[1].startswith("03")
+        for i, name in enumerate(names[:3]):
+            assert a("set", name, 5 + i, 1024, 0) == 0
+        for name in names[:3]:
+            assert a("wait", name, 1600) == 0
+        assert [f[60] for _, f in wire.frames(1, 2, 18)[:3]] == [3, 2, 1]
+        assert all(f[60] != 3 for _, f in wire.frames(1, 2, 17))
+        print("PASS policy order, PUB age at constrained egress, local snapshot, independent SETs")
+    finally:
+        wire.close()
+
+
+def window(lab):
+    wire = Wire(lab, (1, 2))
+    try:
+        for i in (1, 2):
+            opts = ["sync 5000 1000", "aggregate compact"]
+            if i == 1:
+                opts += ["aggregate window 160000", "policy x 8 20 0"]
+            lab.start(i, control=True, routes=[(1, "x"), (1, "y"), (1, "z")], extra=opts)
+        a, b = lab.app(1), lab.app(2)
+        for name in "xyz":
+            assert a("init", name) == 0 and b("subscribe", name) > 0
+        assert a("publish", "y", 1, 8) == 0
+        time.sleep(0.02)
+        assert a("publish", "z", 2, 32) == a("publish", "y", 3, 8) == 0
+        assert a("set", "z", 5, 8, 0) == a("wait", "z", 700) == 0
+        wait(lambda: wire.frames(1, 2, 17))
+        first = wire.frames(1, 2, 17)[0]
+        assert records(first[1]) == [(2, 2, bytes([3])*8), (3, 1, bytes([2])*32)]
+        assert wire.frames(1, 2, 18)[0][0] < first[0]
+        assert a("publish", "x", 4, 8) == 0
+        wait(lambda: len(wire.frames(1, 2, 17)) >= 6)
+        frames = wire.frames(1, 2, 17)[1:6]
+        elapsed = frames[-1][0] - frames[0][0]
+        assert all(f[60] == 1 for _, f in frames) and 0.18 <= elapsed < 0.6
+        print(f"PASS bounded aggregation across ticks, latest only, SET bypass, 4 refresh periods {elapsed:.3f}s")
+    finally:
+        wire.close()
+
+
 def run(case, count, *args):
     with tempfile.TemporaryDirectory() as tmp:
         lab = Lab(Path(tmp), count)
@@ -311,3 +374,5 @@ if __name__ == "__main__":
         run(backup_only, 3)
         run(pacing, 2)
         run(quality, 2)
+        run(policy, 2)
+        run(window, 2)
