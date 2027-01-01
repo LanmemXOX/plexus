@@ -1,4 +1,6 @@
 """Demand-driven imports, independent source IDs and per-target SET receipts."""
+import time
+
 from cluster import wait
 from flow import Wire, run
 
@@ -33,7 +35,7 @@ def verify_receipts(lab, wire):
     assert b("subscribe", names[0]) > 0
     sub = c("subscribe", names[0])
     assert sub > 0 and a("subscribe", "demo_topic*") > 0
-    wait(lambda: all(targets(lab, i, 2 if i == 1 else 1) for i in range(1, 4)))
+    wait(lambda: [client("targets", name) for client, name in zip(tx, names)] == [2, 1, 1])
     # Withhold only C's takeover receipt. The other two ACKs must not release A.
     wire.blocked.add((3, 1, 27))
     for i, (client, name) in enumerate(zip(tx, names)):
@@ -56,12 +58,12 @@ def verify_receipts(lab, wire):
         assert client("poll", 500)[1] == [[names[0], 8, "01" * 8, "01"]]
         assert client("poll", 0) == [0, []]
     assert c("unsubscribe", sub) == 0
-    wait(lambda: targets(lab, 1, 1))
+    wait(lambda: tx[0]("targets", names[0]) == 1)
     assert tx[0]("set", names[0], 4, 8, 0) == 0
     for client in (a, b):
         assert client("poll", 500)[1][0][2] == "04" * 8
     assert c("subscribe", names[0]) > 0
-    wait(lambda: targets(lab, 1, 2))
+    wait(lambda: tx[0]("targets", names[0]) == 2)
     assert c("poll", 50) == [0, []]
     assert tx[0]("publish", names[0], 5, 8) == 0
     assert c("poll", 500)[1][0][2] == "05" * 8
@@ -99,6 +101,66 @@ def selective(lab):
     print("PASS 10000 exports, relay 0 mirrors, 64 imports, isolated overflow, high-ID PUB and SET")
 
 
+def batch(lab):
+    exports = [(1, "bulk/*")]
+    wire = Wire(lab, (1, 2))
+    try:
+        start(lab, 1, exports, (1200, 0), extra=["bandwidth 2 12000"])
+        start(lab, 2, exports, (0, 1200))
+        tx, rx = lab.app(1), lab.app(2)
+        for i in range(1200):
+            assert tx("small", f"bulk/{i}", 64) == 0
+        # The first batch is installed but its acknowledgements are lost.
+        wire.blocked.add((2, 1, 24))
+        assert rx("subscribe", "bulk/*") > 0
+        wait(lambda: len(wire.frames(2, 1, 24)) >= 8)
+        wire.blocked.clear()
+        wait(lambda: targets(lab, 1, 1200), 10)
+        assert any(len(p) > 800 for _, p in wire.frames(1, 2, 23))
+        assert rx("poll", 0) == [0, []]
+        marker = len(wire.seen)
+        # One more logical registration. Its acknowledged base is reused.
+        sub = rx("subscribe", "unmatched/*")
+        assert sub > 0
+        wait(lambda: wire.frames(1, 2, 22, marker))
+        delta = wire.frames(2, 1, 21, marker)[-1][1]
+        assert int.from_bytes(delta[68:76], "little") and b"bulk/*" not in delta
+        assert rx("unsubscribe", sub) == 0
+        time.sleep(0.3)
+        marker = len(wire.seen)
+        wire.blocked.add((1, 2, 25))
+        for i in range(1200):
+            assert tx("publish", f"bulk/{i}", i % 256, 8) == 0
+        wait(lambda: any(len(p) >= 1100 for _, p in wire.frames(1, 2, 25, marker)))
+        frames = wire.frames(1, 2, 25, marker)
+        assert all(len(p) <= 1172 for _, p in frames)
+        assert any(t2 - t1 < 0.008 for (t1, _), (t2, _) in zip(frames, frames[1:]))
+        invalid = bytearray(next(p for _, p in frames if len(p) >= 1100))
+        invalid[106:108] = b"\xff\xff"  # second item declares an impossible length
+        wire.inject(1, 2, invalid)
+        assert rx("poll", 50) == [0, []]
+        wire.blocked.clear()
+        remaining = {f"bulk/{i}": i % 256 for i in range(1200)}
+        while remaining:
+            rc, rows = rx("poll", 2500)
+            assert rc == 1, len(remaining)
+            for name, length, _, value in rows:
+                assert length == 8 and int(value, 16) == remaining.pop(name)
+        assert not wire.frames(2, 1, 21, marker)
+        wire.blocked.update(((1, 2), (2, 1)))
+        wait(lambda: targets(lab, 1, 0))
+        assert tx("set", "bulk/1199", 55, 8, 0) == tx("wait", "bulk/1199", 0) == 0
+        wire.blocked.clear()
+        wait(lambda: targets(lab, 1, 1200), 10)
+        assert rx("poll", 100) == [0, []]
+        assert tx("set", "bulk/1199", 56, 8, 0) == tx("wait", "bulk/1199", 1000) == 0
+        assert rx("poll", 500)[1][0][2] == "38" * 8
+        print("PASS 1200 bulk registrations, lost ACK, delta, multi-frame PUB, malformed suffix, partition and rejoin")
+    finally:
+        wire.close()
+
+
 if __name__ == "__main__":
     run(bidirectional, 3)
     run(selective, 3)
+    run(batch, 2)

@@ -211,6 +211,15 @@ uint64_t plxd_flow_due(const plxd_flow_t *f, unsigned id, bool pub)
     return pub && due < f->pub_due[id] ? f->pub_due[id] : due;
 }
 
+/* Demand mode may spend at most one sync interval of unused link time
+ * in a burst. Slow links still incur the full delay of a single frame. */
+static uint64_t debit(uint64_t due, uint64_t now, uint64_t cost, uint64_t window)
+{
+    uint64_t credit = window > cost ? window - cost : 0u;
+    uint64_t earliest = now > credit ? now - credit : 0u;
+    return (due > earliest ? due : earliest) + cost;
+}
+
 /* Source pacing is per physical egress and per end-to-end bottleneck.
  * Only committed sends consume the budget. Control and receipts bypass it. */
 bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint64_t now)
@@ -239,8 +248,9 @@ bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint
             f->paths[hop][DIRECT].sent++;
         }
         spacing = plxd_spacing(size, plxd_min_rate(cfg->kbps[hop], path->kbps));
-        path->ready = now + (spacing << path->penalty);
-        f->ready[hop] = now + plxd_spacing(size, cfg->kbps[hop]);
+        uint64_t window = cfg->demand ? cfg->sync_us : 0u;
+        path->ready = debit(path->ready, now, spacing << path->penalty, window);
+        f->ready[hop] = debit(f->ready[hop], now, plxd_spacing(size, cfg->kbps[hop]), window);
         if (buf[5] == EXT || buf[5] == SAMPLE) {
             f->pub_due[id] = now + (cfg->sync_us << path->penalty);
             f->set_burst[hop] = 0u;
@@ -269,7 +279,7 @@ static enum plxd_ingress plxd_forward(plxd_flow_t *f, unsigned hop, uint8_t *buf
     }
     /* Allow one frame of jitter. No relay queue can retain stale values
      * or take ownership of a command. An unacknowledged SET retries. */
-    if (plxd_data(buf[5]) && due > now + plxd_spacing(size, rate)) {
+    if (plxd_data(buf[5]) && due > now + plxd_spacing(size, rate) + (cfg->demand ? cfg->sync_us : 0u)) {
         f->congested++;
         return PLXD_HANDLED;
     }

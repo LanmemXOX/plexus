@@ -258,7 +258,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     }
     if (cfg->demand) {
         /* Quotas are local. Only the routing mode is part of the catalog. */
-        cfg->catalog ^= UINT64_C(0xb12c18aedaa83192);
+        cfg->catalog ^= UINT64_C(0xb12c19aedaa83192);
     }
     if (cfg->capacity != 64u || cfg->reclaim_us) {
         cfg->catalog ^= UINT64_C(0xcc9d2fb367861700) + cfg->capacity + (cfg->reclaim_us ? 256u : 0u);
@@ -341,6 +341,10 @@ bool plxd_link_open(plxd_link_t *link, const plxd_config_t *cfg)
         bind(link->fd, (const struct sockaddr *)address, sizeof(*address)) < 0) {
         perror("plexusd: UDP bind");
         goto out;
+    }
+    if (cfg->demand) {
+        int bytes = 4 << 20;
+        (void)setsockopt(link->fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
     }
     ok = true;
 out:

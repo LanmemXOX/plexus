@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.18.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.19.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [大规模收发](doc/scale.md)支持单个上下文用一个通配模式接收一万个名称，使用 `--client-topics` 限制每个业务连接的引用数。
 - [按需网络路由](doc/scale.md)支持各节点独立配置源和镜像配额。一个通配模式可同时消费本机和多个远端的具体名称，纯中继可以零映射运行。
@@ -47,6 +47,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.19.0 | 增量订阅、批量登记、多帧调度和已确认的远端节点数查询。 |
 | v0.18.0 | 按需跨机登记，独立收发配额与源内编号，双向多目标 SET。 |
 | v0.17.0 | 分档小载荷、分段扩展映射、按变更组轮询，单通配匹配两万条。 |
 | v0.16.0 | 动态连接引用表、客户端名称哈希、单通配订阅一万项。 |
@@ -132,7 +133,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.18.0   # 版本化库文件
+build/lib/libplexus.so.0.19.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -182,7 +183,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.18.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.19.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

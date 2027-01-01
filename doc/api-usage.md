@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.18.0（协议 v22）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.19.0（协议 v22）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -35,9 +35,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 18u
+#define PLX_VERSION_MINOR 19u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.18.0"
+#define PLX_VERSION_STRING "0.19.0"
 ```
 
 ### 1.1 上限
@@ -785,3 +785,5 @@ sh script/run_demo.sh
 [known-limitations.md](known-limitations.md) 与 [README.md](../README.md)。
 
 小载荷可用 `plx_topic_init_small(ctx, name, payload_limit)`，限值与开销见[分档布局](scale.md)。
+
+发布端可用 `plx_topic_targets(ctx, name)` 查询该具体源已确认的远端节点数，不含本机，失败返回负数。详见[批量同步](scale.md)。

@@ -10,7 +10,10 @@
 
 #define BODY (PLXD_MTU - HEADER - 8u)
 #define RETRY_US 20000u
-#define SAMPLE_HEADER 22u
+#define SAMPLE_HEADER 20u
+#define AGE_LIMIT UINT64_C(0xffffffffffff)
+#define SAMPLE_BURST 16u
+_Static_assert(BODY - SAMPLE_HEADER == PLX_SET_REMOTE_MAX, "maximum data payload");
 #define MAX_PATTERNS (PLX_MAX_SUBSCRIPTIONS * PLX_SHM_MAX_CONNECTIONS)
 
 typedef struct source_s {
@@ -37,7 +40,7 @@ typedef struct mirror_s {
 
 typedef struct session_s {
     plxd_pattern_t *patterns, *staging;
-    unsigned count, receiving, total, scanned;
+    unsigned count, receiving, total, scanned, suffix;
     uint64_t revision, incoming, acknowledged, retry;
     unsigned offset, listed;
     edge_t **edges;
@@ -52,7 +55,8 @@ typedef struct plxd_demand_s {
     _Atomic unsigned published, imported;
     session_t peers[PLXD_IDS + 1u];
     plxd_pattern_t *patterns;
-    unsigned count, cursor;
+    unsigned count, cursor, prefix, suffix, next_peer;
+    uint64_t previous;
     uint64_t owners, revision, rejected, targets, controls;
 } demand_t;
 
@@ -263,14 +267,22 @@ static void send_interest(plxd_net_t *n, unsigned id)
     demand_t *d = n->demand;
     session_t *p = &d->peers[id];
     uint8_t frame[PLXD_MTU], *b = frame + HEADER + 8u;
-    size_t off = 4;
+    size_t off = 16;
     if (!(d->owners & PLXD_BIT(id)) || !d->revision || p->acknowledged == d->revision ||
         p->retry > n->now || (!d->count && !p->listed)) {
         return;
     }
+    /* Retain unchanged prefix/suffix only against a confirmed base.
+     * A lost final receipt, skipped generation or reconnect gets a full page. */
+    bool delta = d->previous && p->acknowledged == d->previous;
+    unsigned first = delta ? d->prefix : 0u;
+    unsigned suffix = delta ? d->suffix : 0u;
     put(b, d->count, 2u);
     put(b + 2, p->offset, 2u);
-    for (unsigned i = p->offset; i < d->count; ++i) {
+    put(b + 4, first, 2u);
+    put(b + 6, suffix, 2u);
+    put(b + 8, delta ? d->previous : 0u, 8u);
+    for (unsigned i = p->offset; i < d->count - suffix; ++i) {
         size_t len = strlen(d->patterns[i].name);
         if (off + 9u + len > BODY) {
             break;
@@ -289,34 +301,44 @@ static bool receive_interest(plxd_net_t *n, unsigned id, uint64_t seq, const uin
 {
     session_t *p = &n->demand->peers[id];
     uint8_t frame[PLXD_MTU];
-    if (len < 4u || seq < p->revision || seq < p->incoming) {
+    if (len < 16u || seq < p->revision || seq < p->incoming) {
         return false;
     }
     unsigned total = (unsigned)get(b, 2u), start = (unsigned)get(b + 2, 2u);
-    if (total > MAX_PATTERNS || start > total) {
+    unsigned first = (unsigned)get(b + 4, 2u), suffix = (unsigned)get(b + 6, 2u);
+    uint64_t base = get(b + 8, 8u);
+    if (total > MAX_PATTERNS || first > start || start + suffix > total) {
         return false;
     }
     if (seq > p->incoming) {
-        if (start) {
+        if (start != first || first + suffix > p->count ||
+            ((base || first || suffix) && (!base || base != p->revision))) {
             return false;
         }
         plxd_pattern_t *list = calloc(total ? total : 1u, sizeof(*list));
         if (!list) {
             return false;
         }
+        if (first) {
+            memcpy(list, p->patterns, first * sizeof(*list));
+        }
+        if (suffix) {
+            memcpy(list + total - suffix, p->patterns + p->count - suffix, suffix * sizeof(*list));
+        }
         free(p->staging);
         p->staging = list;
         p->incoming = seq;
         p->total = total;
-        p->receiving = 0u;
+        p->receiving = first;
+        p->suffix = suffix;
     }
-    if (p->total != total || start > p->receiving) {
+    if (p->total != total || p->suffix != suffix || start > p->receiving) {
         return false;
     }
     if (start == p->receiving && p->revision < seq) {
         unsigned count = start;
-        for (size_t off = 4; off < len;) {
-            if (count >= total || len - off < 9u) {
+        for (size_t off = 16; off < len;) {
+            if (count + suffix >= total || len - off < 9u) {
                 return false;
             }
             plxd_pattern_t *v = &p->staging[count++];
@@ -332,7 +354,8 @@ static bool receive_interest(plxd_net_t *n, unsigned id, uint64_t seq, const uin
             off += bytes;
         }
         p->receiving = count;
-        if (count == total) {
+        if (count + suffix == total) {
+            p->receiving = total;
             free(p->patterns);
             p->patterns = p->staging;
             p->staging = NULL;
@@ -408,41 +431,69 @@ static int install(plxd_net_t *n, unsigned peer, unsigned wire, uint64_t serial,
     return PLX_OK;
 }
 
+/* One bounded group per frame, acknowledged per concrete registration.
+ * A full receiver can decline one name without blocking any other edge. */
+#define BIND_HEADER 25u
+#define BIND_RESULT 13u
 static void send_bindings(plxd_net_t *n, unsigned id)
 {
     session_t *p = &n->demand->peers[id];
     uint8_t frame[PLXD_MTU], *b = frame + HEADER + 8u;
-    unsigned budget = 32u;
-    for (unsigned i = 0; i < p->used && budget; ++i) {
-        p->offer %= p->used;
-        edge_t *e = p->edges[p->offer++];
-        if (e->target.revision == e->serial || n->now < e->retry) {
-            continue;
+    unsigned left = p->used, budget = 4u;
+    while (left && budget--) {
+        size_t used = 0u;
+        while (left) {
+            p->offer %= p->used;
+            edge_t *e = p->edges[p->offer];
+            if (e->target.revision != e->serial && n->now >= e->retry) {
+                size_t len = strlen(e->source->name);
+                if (used + BIND_HEADER + len > BODY) {
+                    break;
+                }
+                uint8_t *item = b + used;
+                put(item, e->source->route, 4u);
+                put(item + 4, e->source->size, 4u);
+                put(item + 8, e->floor, 8u);
+                put(item + 16, e->serial, 8u);
+                item[24] = (uint8_t)len;
+                memcpy(item + BIND_HEADER, e->source->name, len);
+                used += BIND_HEADER + len;
+                e->retry = n->now + 5u * RETRY_US;
+            }
+            --left;
+            ++p->offer;
         }
-        size_t len = strlen(e->source->name);
-        put(b, e->source->route, 4u);
-        put(b + 4, e->source->size, 4u);
-        put(b + 8, e->floor, 8u);
-        memcpy(b + 16, e->source->name, len);
-        send_frame(n, id, BIND, e->serial, frame, 16u + len);
-        e->retry = n->now + 5u * RETRY_US;
-        --budget;
+        if (used) {
+            send_frame(n, id, BIND, ++n->seq, frame, used);
+        }
     }
 }
 
-static bool receive_binding(plxd_net_t *n, unsigned id, uint64_t serial, const uint8_t *b, size_t len)
+static bool receive_binding(plxd_net_t *n, unsigned id, uint64_t seq, const uint8_t *b, size_t len)
 {
-    char name[PLX_MAX_TOPIC + 1u] = {0};
     uint8_t frame[PLXD_MTU], *reply = frame + HEADER + 8u;
-    if (len <= 16u || len > 16u + PLX_MAX_TOPIC || memchr(b + 16, 0, len - 16u)) {
-        return false;
+    size_t used = 0u;
+    for (size_t off = 0; off < len;) {
+        if (len - off < BIND_HEADER || !b[off + 24] || b[off + 24] > PLX_MAX_TOPIC ||
+            len - off - BIND_HEADER < b[off + 24] || memchr(b + off + BIND_HEADER, 0, b[off + 24])) {
+            return false;
+        }
+        off += BIND_HEADER + b[off + 24];
     }
-    memcpy(name, b + 16, len - 16u);
-    unsigned wire = (unsigned)get(b, 4u);
-    int status = install(n, id, wire, serial, (unsigned)get(b + 4, 4u), get(b + 8, 8u), name);
-    put(reply, wire, 4u);
-    reply[4] = (uint8_t)-status;
-    return send_frame(n, id, BIND_ACK, serial, frame, 5u);
+    for (size_t off = 0; off < len;) {
+        const uint8_t *item = b + off;
+        char name[PLX_MAX_TOPIC + 1u] = {0};
+        unsigned wire = (unsigned)get(item, 4u);
+        uint64_t serial = get(item + 16, 8u);
+        memcpy(name, item + BIND_HEADER, item[24]);
+        int rc = install(n, id, wire, serial, (unsigned)get(item + 4, 4u), get(item + 8, 8u), name);
+        put(reply + used, wire, 4u);
+        put(reply + used + 4, serial, 8u);
+        reply[used + 12] = (uint8_t)-rc;
+        used += BIND_RESULT;
+        off += BIND_HEADER + item[24];
+    }
+    return used && send_frame(n, id, BIND_ACK, seq, frame, used);
 }
 
 static bool accept_binding(plxd_net_t *n, unsigned peer, unsigned route, uint64_t serial, int rc)
@@ -550,66 +601,105 @@ static bool receive_command(plxd_net_t *n, unsigned id, unsigned type, uint64_t 
     return send_frame(n, id, RECEIPT, seq, frame, 13u);
 }
 
+/* Refresh and change notifications share one rotating scan. Debit the
+ * actual frame length on the selected path. Commit cursors only on send. */
 static void send_samples(plxd_net_t *n, unsigned id)
 {
     session_t *p = &n->demand->peers[id];
     uint8_t frame[PLXD_MTU], *b = frame + HEADER + 8u;
+    unsigned left = p->used, budget = SAMPLE_BURST;
+    struct {
+        edge_t *edge;
+        uint64_t version;
+    } packed[BODY / SAMPLE_HEADER];
+
     if (plxd_flow_due(&n->flow, id, true) > n->now) {
         return;
     }
-    for (unsigned i = 0; i < p->used; ++i) {
-        p->cursor %= p->used;
-        edge_t *e = p->edges[p->cursor++];
-        if (!e->target.revision) {
-            continue;
+    while (left && budget-- && plxd_flow_due(&n->flow, id, false) <= n->now) {
+        size_t used = 0u;
+        unsigned count = 0u;
+        while (left && used + SAMPLE_HEADER <= BODY) {
+            p->cursor %= p->used;
+            edge_t *e = p->edges[p->cursor];
+            uint64_t v = e->target.revision ? plx_backend_committed(e->source->mapped) : 0u;
+            if (v && (v != e->sent || n->now - e->refreshed >= n->cfg.refresh_us)) {
+                plx_snapshot_t snap;
+                uint8_t *item = b + used;
+                size_t room = BODY - used - SAMPLE_HEADER;
+                int rc = plx_backend_snapshot_entry(n->ctx, e->source->mapped, item + SAMPLE_HEADER,
+                                                     room, &snap);
+                if (rc && count) {
+                    break;
+                }
+                if (!rc) {
+                    put(item, e->source->route, 4u);
+                    put(item + 4, snap.version, 8u);
+                    put(item + 12, snap.age_ns < AGE_LIMIT ? snap.age_ns : AGE_LIMIT, 6u);
+                    put(item + 18, snap.len, 2u);
+                    packed[count].edge = e;
+                    packed[count++].version = snap.version;
+                    used += SAMPLE_HEADER + snap.len;
+                } else {
+                    n->oversize++;
+                }
+            }
+            ++p->cursor;
+            --left;
         }
-        uint64_t v = plx_backend_committed(e->source->mapped);
-        if (!v || (v == e->sent && n->now - e->refreshed < n->cfg.refresh_us)) {
-            continue;
-        }
-        plx_snapshot_t snap;
-        if (plx_backend_snapshot_entry(n->ctx, e->source->mapped, b + SAMPLE_HEADER,
-                                       BODY - SAMPLE_HEADER, &snap)) {
-            n->oversize++;
-            continue;
-        }
-        put(b, e->source->route, 4u);
-        put(b + 4, snap.version, 8u);
-        put(b + 12, snap.age_ns, 8u);
-        put(b + 20, snap.len, 2u);
-        if (send_frame(n, id, SAMPLE, ++n->seq, frame, SAMPLE_HEADER + snap.len)) {
-            e->sent = snap.version;
-            e->refreshed = n->now;
+        if (count) {
+            if (!send_frame(n, id, SAMPLE, ++n->seq, frame, used)) {
+                break;
+            }
+            for (unsigned j = 0; j < count; ++j) {
+                packed[j].edge->sent = packed[j].version;
+                packed[j].edge->refreshed = n->now;
+            }
             n->packets++;
-            n->items++;
-            n->bytes += HEADER + 8u + SAMPLE_HEADER + snap.len;
+            n->items += count;
+            n->bytes += HEADER + 8u + used;
         }
-        break;
     }
 }
 
+/* Verify the complete datagram before changing any shared memory. */
 static bool receive_sample(plxd_net_t *n, unsigned id, const uint8_t *b, size_t len)
 {
-    if (len < SAMPLE_HEADER || get(b + 20, 2u) != len - SAMPLE_HEADER) {
+    session_t *p = &n->demand->peers[id];
+    if (!len || len > BODY) {
         return false;
     }
-    mirror_t *m = lookup(&n->demand->peers[id], (unsigned)get(b, 4u));
-    uint64_t version = get(b + 4, 8u);
-    if (!m || !version || len - SAMPLE_HEADER > plx_payload_limit(m->size)) {
-        return false;
+    for (size_t off = 0; off < len;) {
+        if (len - off < SAMPLE_HEADER) {
+            return false;
+        }
+        mirror_t *m = lookup(p, (unsigned)get(b + off, 4u));
+        size_t size = (size_t)get(b + off + 18, 2u);
+        if (!m || !get(b + off + 4, 8u) || size > plx_payload_limit(m->size) ||
+            size > len - off - SAMPLE_HEADER) {
+            return false;
+        }
+        off += SAMPLE_HEADER + size;
     }
-    if (version <= m->version) {
-        n->duplicates++;
-        return true;
-    }
-    n->ctx->shm.age_ns = get(b + 12, 8u);
-    n->ctx->shm.source_version = version;
-    n->ctx->shm.source_boot = m->boot;
-    if (plx_backend_publish_entry(n->ctx, m->mapped, b + SAMPLE_HEADER, len - SAMPLE_HEADER)) {
-        n->drops++;
-    } else {
-        m->version = version;
-        n->applied++;
+    for (size_t off = 0; off < len;) {
+        const uint8_t *item = b + off;
+        mirror_t *m = lookup(p, (unsigned)get(item, 4u));
+        uint64_t version = get(item + 4, 8u);
+        size_t size = (size_t)get(item + 18, 2u);
+        off += SAMPLE_HEADER + size;
+        if (version <= m->version) {
+            n->duplicates++;
+            continue;
+        }
+        n->ctx->shm.age_ns = get(item + 12, 6u);
+        n->ctx->shm.source_version = version;
+        n->ctx->shm.source_boot = m->boot;
+        if (plx_backend_publish_entry(n->ctx, m->mapped, item + SAMPLE_HEADER, size)) {
+            n->drops++;
+        } else {
+            m->version = version;
+            n->applied++;
+        }
     }
     return true;
 }
@@ -635,7 +725,13 @@ bool plxd_demand_input(plxd_net_t *n, unsigned peer, unsigned type, uint64_t seq
     case BIND:
         return receive_binding(n, peer, seq, b, len);
     case BIND_ACK:
-        return len == 5u && accept_binding(n, peer, (unsigned)get(b, 4u), seq, -(int)b[4]);
+        if (!len || len % BIND_RESULT) {
+            return false;
+        }
+        for (size_t i = 0; i < len; i += BIND_RESULT) {
+            accept_binding(n, peer, (unsigned)get(b + i, 4u), get(b + i + 4, 8u), -(int)b[i + 12]);
+        }
+        return true;
     case SAMPLE:
         return receive_sample(n, peer, b, len);
     case COMMAND:
@@ -652,20 +748,44 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
     demand_t *d = n->demand;
     unsigned id;
     if (plxd_sets_changed(n->sets) || !d->revision) {
-        uint64_t old = d->revision;
-        if (plxd_sets_patterns(n->sets, &d->patterns, &d->count, &d->revision)) {
+        uint64_t rev = d->revision;
+        plxd_pattern_t *list = NULL;
+        unsigned count = 0u;
+        if (plxd_sets_patterns(n->sets, &list, &count, &rev)) {
             d->revision = 0;
             return;
         }
-        if (d->revision != old) {
+        if (rev != d->revision) {
+            unsigned common = count < d->count ? count : d->count;
+            unsigned first = 0u, suffix = 0u;
+            while (first < common && list[first].serial == d->patterns[first].serial) {
+                ++first;
+            }
+            while (first + suffix < common &&
+                   list[count - 1u - suffix].serial == d->patterns[d->count - 1u - suffix].serial) {
+                ++suffix;
+            }
+            free(d->patterns);
+            d->patterns = list;
+            d->count = count;
+            d->prefix = first;
+            d->suffix = suffix;
+            d->previous = d->revision;
+            d->revision = rev;
             PLXD_EACH(id) {
-                d->peers[id].offset = d->peers[id].retry = 0;
+                session_t *p = &d->peers[id];
+                p->offset = d->previous && p->acknowledged == d->previous ? first : 0u;
+                p->retry = 0u;
             }
         }
     }
-    send_commands(n);
-    EACH_PEER(n, id) {
-        if (!plxd_allowed(n, id)) {
+    bool give_pub_turn = sync && n->flow.pub_turn;
+    if (!give_pub_turn) {
+        send_commands(n);
+    }
+    for (unsigned i = 0u; i < PLXD_IDS; ++i) {
+        id = 1u + (i + d->next_peer) % PLXD_IDS;
+        if (id == SELF(n) || !plxd_allowed(n, id)) {
             continue;
         }
         send_interest(n, id);
@@ -674,6 +794,12 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
             send_bindings(n, id);
             send_samples(n, id);
         }
+    }
+    if (sync) {
+        d->next_peer = (d->next_peer + 1u) % PLXD_IDS;
+    }
+    if (give_pub_turn) {
+        send_commands(n);
     }
 }
 

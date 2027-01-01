@@ -868,6 +868,22 @@ int plx_backend_snapshot_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, void *dat
     return plx_read_latest(entry, 0u, data, capacity, info, NULL);
 }
 
+/* Expose the same confirmed remote count a new SET would capture. */
+int plx_topic_targets(plx_ctx_t *plx, const char *topic)
+{
+    if (!plx || !plx_internal_valid_topic(topic, NULL)) {
+        return PLX_ERR_INVAL;
+    }
+    if (plx->shm.invalid) {
+        return PLX_ERR_PROTO;
+    }
+    plx_shm_topic_t *entry = plx_shm_find_topic(&plx->shm, topic);
+    if (!plx_shm_topic_ready(entry)) {
+        return PLX_ERR_NOTFOUND;
+    }
+    return (int)PLXD_SET_REMOTE(atomic_load(&entry->meta->set_members));
+}
+
 /* SET has an independent cursor. A PUB or snapshot can never satisfy its ACK. */
 int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
                     int timeout_ms, bool wait_only)

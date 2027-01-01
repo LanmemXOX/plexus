@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 起至 v0.18.0 使用本机 v22 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 起至 v0.19.0 使用本机 v22 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -30,7 +30,8 @@
 | v0.15.0 | [4e258a7](https://github.com/LanmemXOX/plexus/commit/4e258a7d86c0bb7d52f430dbdd2fe2686d4971d4) | [扩展至 255 条网络路由，分页确认订阅，支持回收空闲动态编号和共享区域。](two-node.md#路由容量与回收) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53069953843) |
 | v0.16.0 | [1bfa418](https://github.com/LanmemXOX/plexus/commit/1bfa4186018a83d43657f42f3693801b79127ce0) | [动态连接引用表、客户端名称哈希、单通配订阅一万项。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53074069624) |
 | v0.17.0 | [53d3dbb](https://github.com/LanmemXOX/plexus/commit/53d3dbbbc43ddc0e2fb532f8db5ecdf925fb8d8c) | [分档小载荷、分段扩展映射、按变更组轮询，单通配匹配两万条。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53074795727) |
-| v0.18.0 | 当前版本 | [按需跨机登记，独立收发配额与源内编号，双向多目标 SET。](scale.md) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.18.0 | [b8141eb](https://github.com/LanmemXOX/plexus/commit/b8141eb952b89c81d20b15aab9e13248afdfffb9) | [按需跨机登记，独立收发配额与源内编号，双向多目标 SET。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53100524465) |
+| v0.19.0 | 当前版本 | [增量订阅、批量登记、多帧调度和已确认的远端节点数查询。](scale.md) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 

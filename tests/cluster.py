@@ -69,6 +69,7 @@ def client_loop():
     ctx = bind("open", P)(None)
     init = bind("topic_init", I, S, Z)
     small = bind("topic_init_small", I, S, Z)
+    targets = bind("topic_targets", I, S)
     sub = bind("subscribe", I, S, callback, P)
     unsub = bind("unsubscribe", I, I)
     pub = bind("pub", I, S, P, Z)
@@ -81,6 +82,8 @@ def client_loop():
         name = str(topic).encode()
         if op == "init":
             result = init(ctx, name, args[0] if args else 65536)
+        elif op == "targets":
+            result = targets(ctx, name)
         elif op == "small":
             result = small(ctx, name, args[0])
         elif op == "subscribe":
