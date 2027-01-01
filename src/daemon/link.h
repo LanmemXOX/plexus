@@ -11,6 +11,40 @@
 #define PLXD_BIT(id) (UINT64_C(1) << ((id) - 1u))
 #define PLXD_EACH(i) for ((i) = 1u; (i) <= PLXD_IDS; (i)++)
 
+/* Peer IDs and route IDs are separate namespaces. One filter page fits
+ * even a full 64-entry receipt in a single datagram. Route zero is invalid. */
+#define PLXD_ROUTES 255u
+#define PLXD_PAGES 4u
+#define PAGE(id) (((id) - 1u) / 64u)
+#define SLOT(id) (UINT64_C(1) << (((id) - 1u) % 64u))
+#define EACH_PAGE_ROUTE(i, page) for ((i) = 64u * (page) + 1u; \
+    (i) <= 64u * ((page) + 1u) && (i) <= PLXD_ROUTES; (i)++)
+#define EACH_ROUTE(i, cfg) for ((i) = 1u; (i) <= (cfg)->capacity; (i)++)
+
+typedef struct plxd_map_s {
+    uint64_t page[PLXD_PAGES];
+} plxd_map_t;
+
+static inline bool plxd_has(const plxd_map_t *m, unsigned id)
+{
+    return (m->page[PAGE(id)] & SLOT(id)) != 0u;
+}
+
+static inline bool plxd_any(const plxd_map_t *m)
+{
+    return m->page[0] || m->page[1] || m->page[2] || m->page[3];
+}
+
+static inline void plxd_add(plxd_map_t *m, unsigned id)
+{
+    m->page[PAGE(id)] |= SLOT(id);
+}
+
+static inline void plxd_remove(plxd_map_t *m, unsigned id)
+{
+    m->page[PAGE(id)] &= ~SLOT(id);
+}
+
 enum plxd_mesh_mode { PLXD_MESH_OFF, PLXD_MESH_OBSERVE, PLXD_MESH_AUTO };
 
 typedef struct plxd_address_s {
@@ -32,7 +66,9 @@ typedef struct plxd_policy_s {
 
 typedef struct plxd_config_s {
     unsigned local, leader, cpu;
-    uint64_t domains, nodes, topics, catalog;
+    unsigned capacity, pages;
+    uint64_t domains, nodes, catalog, reclaim_us;
+    plxd_map_t topics;
     uint64_t tick_us, lease_us, sync_us, refresh_us;
     bool compact;
     uint64_t window_us;
@@ -45,7 +81,7 @@ typedef struct plxd_config_s {
     char device[IF_NAMESIZE];
     char dpdk[256];
     plxd_address_t addr[PLXD_IDS + 1u];
-    plxd_route_t routes[PLXD_IDS + 1u];
+    plxd_route_t routes[PLXD_ROUTES + 1u];
     unsigned rule_count;
     plxd_route_t rules[PLXD_IDS]; /* owner and export pattern, fixed at startup */
 } plxd_config_t;

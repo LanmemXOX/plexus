@@ -17,6 +17,7 @@ typedef struct plxd_set_tx_s {
 plxd_sets_t *plxd_sets_open(plx_meta_t *meta);
 void plxd_sets_close(plxd_sets_t *sets);
 void plxd_sets_leave(plxd_sets_t *sets, unsigned client);
+bool plxd_sets_unbind(plxd_sets_t *sets, unsigned route, unsigned index);
 void plxd_sets_bind(plxd_sets_t *sets, int route, uint32_t index);
 /* The pattern slot and its concrete bindings have one unsubscribe ID. */
 typedef int (*plxd_attach_fn)(void *state, unsigned client, unsigned index);
@@ -32,16 +33,17 @@ bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned 
 
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
-void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask);
+void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask);
+uint64_t plxd_sets_barrier(plxd_sets_t *sets);
 bool plxd_sets_changed(plxd_sets_t *sets);
-uint64_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision, uint64_t *joins);
+plxd_map_t plxd_sets_interest(plxd_sets_t *sets, uint64_t *revision, uint64_t *joins);
 void plxd_sets_confirm(plxd_sets_t *sets, unsigned route, uint64_t revision,
                        uint64_t boot, uint64_t floor);
-bool plxd_sets_filter(plxd_sets_t *sets, unsigned peer, uint64_t filter, uint64_t revision);
+bool plxd_sets_filter(plxd_sets_t *sets, unsigned peer, unsigned page, uint64_t filter, uint64_t revision);
 int plxd_sets_fd(const plxd_sets_t *sets);
 void plxd_sets_report(plxd_sets_t *sets);
-uint64_t plxd_sets_fresh(plxd_sets_t *sets);
-uint64_t plxd_sets_active(const plxd_sets_t *sets);
+plxd_map_t plxd_sets_fresh(plxd_sets_t *sets);
+plxd_map_t plxd_sets_active(const plxd_sets_t *sets);
 bool plxd_sets_send(plxd_sets_t *sets, unsigned route, plxd_set_tx_t *tx);
 bool plxd_sets_ack(plxd_sets_t *sets, unsigned route, unsigned peer, uint64_t id,
                    uint64_t revision, int status);

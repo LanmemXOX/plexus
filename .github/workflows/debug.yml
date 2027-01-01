@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.14.0
+          test -f build/lib/libplexus.so.0.15.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -93,6 +93,10 @@ jobs:
         if: steps.trigger.outputs.enabled == 'true'
         run: timeout 60 python3 tests/mesh.py
 
+      - name: Check paged subscriptions, route reclamation and generation isolation
+        if: steps.trigger.outputs.enabled == 'true'
+        run: timeout 60 python3 tests/capacity.py
+
       - name: Check daemon with strict atomic copy and ASan/UBSan
         if: steps.trigger.outputs.enabled == 'true'
         env:
@@ -105,3 +109,4 @@ jobs:
           export PLX_DAEMON="$PWD/build/san/bin/plexusd"
           timeout 90 python3 tests/cluster.py --review
           timeout 60 python3 tests/mesh.py
+          timeout 60 python3 tests/capacity.py

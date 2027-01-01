@@ -297,7 +297,7 @@ static enum plxd_ingress plxd_transit(plxd_flow_t *f, unsigned *src, uint8_t *bu
     const unsigned from = buf[10], dst = buf[11], type = buf[5];
     const plxd_route_path_t *r = &f->mesh.routes[dst];
     bool control = type >= HELLO && type <= GRANT;
-    bool business = (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE);
+    bool business = type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE);
 
     if (buf[6] != *src || !buf[7] || buf[7] >= PLXD_IDS || from == self ||
         !(f->mesh.rows[self].mask & PLXD_BIT(*src)) || (!control && !business) ||
@@ -371,7 +371,7 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
         return PLXD_INVALID;
     } else if (via == cfg->local && buf[7] == TO_RELAY && from == *src) {
         if (!probe && !(type >= HELLO && type <= GRANT) &&
-            (!admitted || !((type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE)))) {
+            (!admitted || !(type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE)))) {
             return PLXD_INVALID;
         }
         return plxd_forward(f, dst, buf, size, now);

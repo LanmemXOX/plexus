@@ -102,7 +102,7 @@ typedef struct plxd_init_response_s {
 #define PLXD_SET_MAGIC UINT32_C(0x504C5853)
 enum plxd_set_op {
     PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK,
-    PLXD_SUB_LIST, PLXD_SUB_ORIGIN
+    PLXD_SUB_LIST, PLXD_SUB_ORIGIN, PLXD_ROUTE_RELEASE
 };
 
 /* The daemon holds a reference to each binding for this connection. The

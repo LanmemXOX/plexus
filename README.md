@@ -1,7 +1,8 @@
 # Plexus
 
-Plexus **v0.14.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.15.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
+- [路由容量与回收](doc/two-node.md#路由容量与回收)允许通过 `capacity 255` 扩展网络目录，按需开启 `reclaim 5000` 回收空闲动态路由。
 - [按 topic 调度](doc/flow.md#按-topic-调度)支持在源端配置优先级、目标最低频率、最大年龄和动态聚合窗口。
 - [对等组网](doc/mesh.md#对等组网)使用 `domain peer 0x1` 和 `mesh auto`，支持通过一个 UDP 邻居加入、分区内继续通信和重连。
 - [自动拓扑与多跳](doc/mesh.md)支持 `mesh observe` 观测和 `mesh auto` 转发。可在单台 Linux 上运行[隔离网络实验](doc/mesh-lab.md)。
@@ -11,7 +12,7 @@ Plexus **v0.14.0 实验版**在 Linux 上同步 topic 的最新完整值。应�
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_subscribe(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　沿用 v0.9.1 的本机协议 v21、网络协议 v3 和回调结构。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup` 配置必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　沿用 v0.9.1 的本机协议 v21、网络协议 v3 和回调结构。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup`、`capacity` 配置和 `reclaim` 开关必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 虚拟双机验证
 
@@ -44,6 +45,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.15.0 | 扩展至 255 条网络路由，分页确认订阅，支持回收空闲动态编号和共享区域。 |
 | v0.14.0 | 按 topic 调度，支持优先级、目标最低频率、最大年龄和动态聚合窗口。 |
 | v0.13.0 | 支持对等准入、UDP 邻居动态加入和分区合并。 |
 | v0.12.0 | 按拓扑自动多跳转发，跨路径保留端到端确认，支持只配置邻居地址。 |
@@ -125,7 +127,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.14.0   # 版本化库文件
+build/lib/libplexus.so.0.15.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -150,7 +152,8 @@ make clean && make debug CC=gcc \
 sh script/run_demo.sh          # 双进程双 topic 基础收发
 python3 tests/cluster.py       # 进程隔离的网络与内存测试
 python3 tests/cluster.py --wildcard  # 单独复验本机及跨节点通配订阅
-sh tests/run_regress.sh        # 28 项本机检查（含 150 进程扇出与断连回收）
+python3 tests/capacity.py      # 分页登记、路由回收、同名重建
+sh tests/run_regress.sh        # 31 项本机检查（含 150 进程扇出与断连回收）
 ```
 
 压测工具：
@@ -174,7 +177,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.14.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.15.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

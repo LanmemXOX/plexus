@@ -1507,6 +1507,22 @@ plx_shm_topic_t *plx_backend_bind(plx_ctx_t *plx, const char *topic)
 }
 
 /* The active version is committed. A reserved pub_seq may never publish. */
+/* Only the daemon's private client can release the last two references.
+ * A successful reply means the old shared region can already be reused. */
+bool plx_backend_release_route(plx_ctx_t *plx, plx_shm_topic_t *entry, uint64_t idle)
+{
+    plxd_set_request_t request = {.op = PLXD_ROUTE_RELEASE, .id = idle};
+    plxd_set_reply_t reply;
+
+    request.index = (uint32_t)(entry->meta - plx->shm.meta);
+    if (!plx->shm.importer || plx_set_control(&plx->shm, &request, &reply) != PLX_OK) {
+        return false;
+    }
+    entry->explicit_init = false;
+    plx_backend_prune(plx);
+    return true;
+}
+
 uint64_t plx_backend_committed(plx_shm_topic_t *entry)
 {
     return plx_shm_topic_ready(entry) ? PLX_TB_VERSION(atomic_load(&entry->ring->ctrl)) : 0u;

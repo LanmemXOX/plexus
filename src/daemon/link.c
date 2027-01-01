@@ -94,19 +94,29 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         rule->owner = id;
         memcpy(rule->name, v[2], strlen(v[2]) + 1u);
         ok = true;
-    } else if (!strcmp(v[0], "topic") && n == 4u && id && !cfg->routes[id].owner) {
+    } else if (!strcmp(v[0], "capacity") && n == 2u && !cfg->capacity) {
+        cfg->capacity = (unsigned)plxd_number(v[1], PLXD_ROUTES);
+        ok = cfg->capacity != 0u;
+    } else if (!strcmp(v[0], "reclaim") && n == 2u && !cfg->reclaim_us) {
+        cfg->reclaim_us = 1000u * plxd_number(v[1], 3600000u);
+        ok = cfg->reclaim_us != 0u;
+    } else if (!strcmp(v[0], "topic") && n == 4u) {
+        id = (unsigned)plxd_number(v[1], PLXD_ROUTES);
+        if (!id || cfg->routes[id].owner) {
+            goto out;
+        }
         owner = plxd_number(v[2], PLXD_IDS);
         if (!owner || !plx_internal_valid_topic(v[3], NULL)) {
             goto out;
         }
-        PLXD_EACH(i) {
+        for (i = 1u; i <= PLXD_ROUTES; i++) {
             if (!strcmp(v[3], cfg->routes[i].name)) {
                 goto out;
             }
         }
         cfg->routes[id].owner = owner;
         memcpy(cfg->routes[id].name, v[3], strlen(v[3]) + 1u);
-        cfg->topics |= PLXD_BIT(id);
+        plxd_add(&cfg->topics, id);
         ok = true;
     } else if (!strcmp(v[0], "timer") && n == 3u && !cfg->tick_us) {
         a = plxd_number(v[1], 10000u);
@@ -178,7 +188,7 @@ static int plxd_compare_rules(const void *a, const void *b)
            x->owner < y->owner ? -1 : 1;
 }
 
-/* Static topic IDs allow one exact 64-bit filter per node. A mismatch in
+/* Static topic IDs occupy fixed slots on every node. A mismatch in
  * ownership or catalog fails the handshake instead of reinterpreting IDs. */
 bool plxd_parse_config(plxd_config_t *cfg, const char *file)
 {
@@ -220,11 +230,15 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     } else if (!(cfg->nodes & PLXD_BIT(cfg->leader)) || !cfg->candidates) {
         goto out;
     }
-    if (ferror(f) || !cfg->local || (cfg->window_us && !cfg->sync_us) || (cfg->sync_us && !cfg->topics && !cfg->rule_count) ||
+    if (ferror(f) || !cfg->local || (cfg->window_us && !cfg->sync_us) || (cfg->sync_us && !plxd_any(&cfg->topics) && !cfg->rule_count) ||
         (cfg->mesh != PLXD_MESH_AUTO && cfg->nodes != (cfg->candidates | PLXD_BIT(cfg->local))) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
+    if (!cfg->capacity) {
+        cfg->capacity = 64u;
+    }
+    cfg->pages = PAGE(cfg->capacity) + 1u;
     if (!cfg->tick_us) {
         cfg->tick_us = 100000u;
         cfg->lease_us = 600000u;
@@ -232,6 +246,9 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
     if (!cfg->leader) {
         cfg->catalog ^= UINT64_C(0xef39b8225888f34d) ^ cfg->domains;
+    }
+    if (cfg->capacity != 64u || cfg->reclaim_us) {
+        cfg->catalog ^= UINT64_C(0xcc9d2fb367861700) + cfg->capacity + (cfg->reclaim_us ? 256u : 0u);
     }
     if (cfg->compact) {
         cfg->catalog ^= UINT64_C(0xb1369e7107122a03);
@@ -259,8 +276,10 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         if (cfg->dpdk[0] && (cfg->candidates & PLXD_BIT(i)) && !cfg->addr[i].has_mac) {
             goto out;
         }
+    }
+    for (i = 1u; i <= PLXD_ROUTES; i++) {
         if (cfg->routes[i].owner) {
-            if (!(cfg->nodes & PLXD_BIT(cfg->routes[i].owner))) {
+            if (i > cfg->capacity || !(cfg->nodes & PLXD_BIT(cfg->routes[i].owner))) {
                 goto out;
             }
             cfg->catalog ^= plx_internal_topic_hash(cfg->routes[i].name);

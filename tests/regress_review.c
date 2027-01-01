@@ -54,12 +54,12 @@ static void contexts(void)
 
 static void receipts(void)
 {
-    static plx_meta_t meta[2];
+    static plx_meta_t meta[3];
     plxd_sets_t *sets = plxd_sets_open(meta);
 
     assert(sets);
     plxd_sets_confirm(sets, 0u, 1u, 1u, 0u);
-    plxd_sets_confirm(sets, PLXD_IDS + 1u, 1u, 1u, 0u);
+    plxd_sets_confirm(sets, PLXD_ROUTES + 1u, 1u, 1u, 0u);
     plxd_sets_confirm(sets, 1u, 1u, 1u, 0u);
     assert(!atomic_load(&meta[0].filter_revision));
     plxd_sets_bind(sets, -1, 0u);
@@ -67,13 +67,18 @@ static void receipts(void)
     plxd_sets_confirm(sets, 1u, 1u, 4u, 19u);
     assert(atomic_load(&meta[0].filter_floor) == 17u);
     plxd_sets_bind(sets, 2, 1u);
-    assert(plxd_sets_filter(sets, 1u, PLXD_BIT(2), 1u));
+    assert(plxd_sets_filter(sets, 1u, 0u, SLOT(2), 1u));
+    plxd_sets_bind(sets, 66, 2u);
     atomic_store(&meta[1].set_state, 1);
-    assert(!plxd_sets_filter(sets, 1u, 0u, 2u));
+    /* A reservation in the first page must not delay another page. */
+    assert(plxd_sets_filter(sets, 1u, 1u, SLOT(66), 2u));
+    assert(PLXD_SET_REMOTE(atomic_load(&meta[2].set_members)) == 1u);
+    assert(!plxd_sets_filter(sets, 1u, 0u, 0u, 2u));
     assert(PLXD_SET_REMOTE(atomic_load(&meta[1].set_members)) == 1u);
     atomic_store(&meta[1].set_state, 0);
-    assert(plxd_sets_filter(sets, 1u, 0u, 2u));
+    assert(plxd_sets_filter(sets, 1u, 0u, 0u, 2u));
     assert(PLXD_SET_REMOTE(atomic_load(&meta[1].set_members)) == 0u);
+    assert(PLXD_SET_REMOTE(atomic_load(&meta[2].set_members)) == 1u);
     plxd_sets_close(sets);
 }
 

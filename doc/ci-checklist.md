@@ -1,4 +1,4 @@
-# v0.14.0 检查入口
+# v0.15.0 检查入口
 
 保留原工作流触发条件。手动触发或提交信息第二行起有独立的 `action: debug` 行时，执行以下检查。
 
@@ -7,8 +7,10 @@
 3. `sh tests/run_regress.sh` 运行 31 项检查，含 64 节点模拟转发。新增的 `regress_baseline` 用 100000 轮单进程 256 B 发布与快照检查版本、数据、吞吐、延迟和内存。宽松的 CI 下限为 100000 对每秒，p99 上限 10 µs，初始 arena 实占上限 128 KiB，进程 PSS 增量小于 4 MiB。用于发现明显退化。
 4. `python3 tests/cluster.py` 在本机和回环地址上测试动态路由、64 个满帧路由轮转、滞后轮询、连续 10000 次写入无重复登记、通配订阅、193 个匹配项、配额回滚、跨节点多源和双方上线次序、进程重启、空订阅写入共享内存、登记回执丢失、延迟旧命令隔离、SET 的非阻塞提交、写前等待、竞争发布者、逐订阅回执、跨机接管、断链、队满、重复包与旧回执，以及错误版本与错误会话、断链重连、三节点授权撤销与恢复、故障注入、两机示例、准入、订阅、恢复、大对象及 1537 个 topic 的扩容。脚本需要 Linux /proc、/dev/shm 和 Python 3。
 5. `python3 tests/flow.py` 运行聚合抓包、切换、纯中继启动、独立确认、自适应限频、优先级、最大年龄和跨周期聚合用例。
-6. 严格原子拷贝及 ASan/UBSan 构建的 daemon 单独执行 `tests/cluster.py --review` 与 `tests/mesh.py`。
+6. 严格原子拷贝及 ASan/UBSan 构建的 daemon 单独执行 `tests/cluster.py --review`、`tests/mesh.py` 与 `tests/capacity.py`。
 7. DPDK 在具备开发环境的机器上单独运行 `make dpdk` 和 `PLX_BUILD=build-dpdk python3 tests/cluster.py --memif`。不把未运行的硬件测试计为通过。
+
+`python3 tests/capacity.py` 验证 255 条反序路由、四页回执、动态路由回收、延迟帧和同名重建。
 
 `python3 tests/mesh.py` 独立检查链路状态通告、路径变化、断链与恢复、对等入网与分区合并。网络命名空间和 netem 的[独立实验](mesh-lab.md)按需在本地运行。
 

@@ -405,6 +405,7 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
     client->topics[client->topic_count] = record_index;
     client->topic_count++;
     record->refcount++;
+    plxd_net_refs(state->net, record->route, record->refcount);
 
 out:
     return result;
@@ -587,6 +588,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
 
         if (record->refcount > 0u) {
             record->refcount--;
+            plxd_net_refs(state->net, record->route, record->refcount);
             if (record->refcount == 0u) {
                 plxd_topic_destroy(state, record_index);
             }
@@ -822,6 +824,7 @@ rollback:
         i = client->topics[--client->topic_count];
         client->bytes -= state->topics[i].requested_size;
         state->topics[i].refcount--;
+        plxd_net_refs(state->net, state->topics[i].route, state->topics[i].refcount);
     }
     return result;
 }
@@ -994,10 +997,11 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         plxd_match_t match = plxd_match(state, record_index);
         plxd_sets_expand(state->sets, &match, plxd_attach_match, state);
         if (owner) {
-            /* The directory holds a reference until shutdown, including the
-             * gap between a publisher closing and the worker mapping it. */
+            /* Keep a directory reference through the initial mapping gap
+             * and until the worker explicitly retires the idle route. */
             record->refcount++;
             plxd_net_register(state->net, record->topic, route, owner);
+            plxd_net_refs(state->net, route, record->refcount);
         }
     }
     response->meta_index = record_index;
@@ -1028,7 +1032,9 @@ static void plxd_prune(plxd_state_t *state, plxd_client_t *client)
         client->topic_count--;
         client->topics[i] = client->topics[client->topic_count];
         client->pinned[i] = client->pinned[client->topic_count];
-        if (--record->refcount == 0u) {
+        record->refcount--;
+        plxd_net_refs(state->net, record->route, record->refcount);
+        if (record->refcount == 0u) {
             plxd_topic_destroy(state, index);
         }
     }
@@ -1142,6 +1148,22 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
                 plxd_topic_record_t *record = &state->topics[r->index];
                 plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
                 route = record->route;
+                if (r->op == PLXD_ROUTE_RELEASE && client->pid == getpid()) {
+                    /* The worker paused use of this mapping while requesting
+                     * release. No external reference may have joined since. */
+                    reply.status = PLX_ERR_BUSY;
+                    if (record->refcount == 2u &&
+                        plxd_net_release(state->net, route, r->index, r->id)) {
+                        client->bytes -= record->requested_size;
+                        client->topic_count--;
+                        client->topics[i] = client->topics[client->topic_count];
+                        client->pinned[i] = client->pinned[client->topic_count];
+                        plxd_topic_destroy(state, r->index);
+                        reply.status = PLX_OK;
+                    }
+                    keep = true;
+                    break;
+                }
                 keep = plxd_sets_request(state->sets, r, client->connection_id, &reply,
                                          route, plx_shm_set_slot(ring));
                 break;

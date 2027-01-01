@@ -65,14 +65,20 @@ class Network:
                     "delay", f"{self.delay}ms", "rate", f"{self.rate}mbit")
 
 
-def experiment(lab, net):
+def experiment(lab, net, peer):
     last = lab.count
     tick = max(60, (net.delay + 2) * last * 4)
     for i in range(1, last):
         net.connect(i, i + 1)
     for i in range(1, last + 1):
-        lines = [f"{'node' if j == i else 'peer'} {j} {address(j)} 47600" for j in range(1, last + 1)]
-        lines += ["domain 1 1", "mesh auto", "aggregate compact", "export 1 lab/*",
+        neighbors = range(1, last + 1) if not peer else [i, i - 1 if i > 1 else last]
+        lines = [f"{'node' if j == i else 'peer'} {j} {address(j)} 47600" for j in neighbors]
+        if peer:
+            lines += ["domain peer 1", "capacity 255", "topic 255 1 lab/high", "reclaim 1000",
+                      "policy lab/* 100 50 1000", "aggregate window 4000"]
+        else:
+            lines.append("domain 1 1")
+        lines += ["mesh auto", "aggregate compact", "export 1 lab/*",
                   "sync 2000 200", f"timer {tick} {8 * tick}"]
         cfg = lab.path / f"{i}.conf"
         cfg.write_text("\n".join(lines) + "\n")
@@ -86,15 +92,21 @@ def experiment(lab, net):
     tx, rx = lab.app(1), lab.app(last)
     assert rx("subscribe", "lab/*") > 0 and tx("init", "lab/x") == 0
 
+    if peer:
+        assert tx("init", "lab/high") == 0
+
     def send(hops, tag):
+        topic = "lab/high" if peer and tag > 1 else "lab/x"
         wait(lambda: route(lab, 1, last) == (last if hops == 1 else 2, hops)
              and route(lab, last, 1) == (1 if hops == 1 else last - 1, hops), timeout)
-        assert tx("publish", "lab/x", tag, 32) == 0
-        assert rx("poll", 3000)[1][0][2] == bytes([tag] * 32).hex()
+        assert tx("publish", topic, tag, 32) == 0
+        item = rx("poll", 3000)[1][0]
+        assert item[0] == topic and item[2] == bytes([tag] * 32).hex()
         start = time.monotonic()
-        assert tx("set", "lab/x", tag, 64, 0) == tx("wait", "lab/x", 3000) == 0
+        assert tx("set", topic, tag, 64, 0) == tx("wait", topic, 3000) == 0
         elapsed = (time.monotonic() - start) * 1000
-        assert rx("poll", 3000)[1][0][2] == bytes([tag] * 32).hex()
+        item = rx("poll", 3000)[1][0]
+        assert item[0] == topic and item[2] == bytes([tag] * 32).hex()
         print(f"PASS {last} namespaces, hops={hops}, PUB + SET, receipt in {elapsed:.1f} ms", flush=True)
 
     send(last - 1, 1)
@@ -106,6 +118,7 @@ def experiment(lab, net):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--peer", action="store_true", help="one seed per node, scheduling and 255 slots")
     parser.add_argument("--nodes", type=int, default=5)
     parser.add_argument("--delay-ms", type=int, default=1)
     parser.add_argument("--rate-mbit", type=int, default=100)
@@ -129,7 +142,7 @@ def main():
         lab = Lab(Path(tmp), args.nodes)
         net = Network(stack, args.nodes, args.delay_ms, args.rate_mbit)
         try:
-            experiment(lab, net)
+            experiment(lab, net, args.peer)
         except BaseException:
             for i in lab.nodes:
                 print(lab.log(i)[-1200:], file=sys.stderr)

@@ -60,16 +60,16 @@ struct plxd_sets_s {
     plxd_subscription_t *slots[PLX_SHM_MAX_CONNECTIONS][PLX_MAX_SUBSCRIPTIONS];
     plxd_subscription_t *watches;
     plxd_binding_t *bindings[PLXD_META_COUNT];
-    uint32_t imports[PLXD_IDS + 1u], exports[PLXD_IDS + 1u];
-    uint64_t peers[PLXD_IDS + 1u][PLXD_IDS + 1u]; /* route, peer -> join epoch */
-    uint64_t targets[PLXD_IDS + 1u];
-    uint64_t requested[PLXD_IDS + 1u];
-    uint64_t serial, revision, revisions[PLXD_IDS + 1u];
+    uint32_t imports[PLXD_ROUTES + 1u], exports[PLXD_ROUTES + 1u];
+    uint64_t peers[PLXD_ROUTES + 1u][PLXD_IDS + 1u]; /* route, peer -> join epoch */
+    uint64_t targets[PLXD_ROUTES + 1u];
+    uint64_t requested[PLXD_ROUTES + 1u];
+    uint64_t serial, revision, revisions[PLXD_PAGES][PLXD_IDS + 1u];
     _Atomic bool changed;
     uint32_t discovery_ms;
     plxd_delivery_t *head;
-    plxd_delivery_t *out[PLXD_IDS + 1u];
-    _Atomic uint64_t active, fresh;
+    plxd_delivery_t *out[PLXD_ROUTES + 1u];
+    _Atomic uint64_t active[PLXD_PAGES], fresh[PLXD_PAGES];
     uint64_t accepted, delivered, abandoned;
     int event;
 };
@@ -80,8 +80,10 @@ plxd_sets_t *plxd_sets_open(plx_meta_t *meta)
 
     if (s != NULL) {
         s->meta = meta;
-        atomic_init(&s->active, 0u);
-        atomic_init(&s->fresh, 0u);
+        for (unsigned i = 0u; i < PLXD_PAGES; i++) {
+            atomic_init(&s->active[i], 0u);
+            atomic_init(&s->fresh[i], 0u);
+        }
         atomic_init(&s->changed, false);
         s->revision = 1u;
         s->event = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -133,7 +135,7 @@ static void plxd_finish(plxd_sets_t *s, plxd_delivery_t **link, int status)
     *link = d->next;
     if (d->route && s->out[d->route] == d) {
         s->out[d->route] = NULL;
-        (void)atomic_fetch_and(&s->active, ~PLXD_BIT(d->route));
+        (void)atomic_fetch_and(&s->active[PAGE(d->route)], ~SLOT(d->route));
     }
     for (client = 0u; client < PLX_SHM_MAX_CONNECTIONS; client++) {
         if (d->pending[client]) {
@@ -165,7 +167,7 @@ static void plxd_collect(plxd_sets_t *s)
         } else {
             if (d->route && !d->targets && s->out[d->route] == d) {
                 s->out[d->route] = NULL;
-                (void)atomic_fetch_and(&s->active, ~PLXD_BIT(d->route));
+                (void)atomic_fetch_and(&s->active[PAGE(d->route)], ~SLOT(d->route));
             }
             link = &d->next;
         }
@@ -463,10 +465,10 @@ static int plxd_enqueue(plxd_sets_t *s, unsigned index, unsigned route, bool inb
     memcpy(d->data, data, len);
     *tail = d;
     if (targets) {
-        memcpy(d->revisions, s->revisions, sizeof(d->revisions));
+        memcpy(d->revisions, s->revisions[PAGE(route)], sizeof(d->revisions));
         s->out[route] = d;
-        (void)atomic_fetch_or(&s->active, PLXD_BIT(route));
-        (void)atomic_fetch_or(&s->fresh, PLXD_BIT(route));
+        (void)atomic_fetch_or(&s->active[PAGE(route)], SLOT(route));
+        (void)atomic_fetch_or(&s->fresh[PAGE(route)], SLOT(route));
         (void)eventfd_write(s->event, 1u);
     }
     if (d->remaining) {
@@ -608,6 +610,28 @@ bool plxd_sets_request(plxd_sets_t *s, const plxd_set_request_t *r, unsigned cli
     return keep;
 }
 
+bool plxd_sets_unbind(plxd_sets_t *s, unsigned route, unsigned index)
+{
+    bool ok = false;
+
+    (void)pthread_mutex_lock(&s->lock);
+    if ((s->imports[route] == index + 1u || s->exports[route] == index + 1u) &&
+        !s->bindings[index] && !s->out[route] && !s->targets[route] &&
+        atomic_load(&s->meta[index].set_state) <= 0) {
+        for (plxd_delivery_t *d = s->head; d; d = d->next) {
+            if (d->index == index) {
+                goto out;
+            }
+        }
+        s->imports[route] = s->exports[route] = 0u;
+        s->requested[route] = 0u;
+        ok = true;
+    }
+out:
+    (void)pthread_mutex_unlock(&s->lock);
+    return ok;
+}
+
 void plxd_sets_bind(plxd_sets_t *s, int route, uint32_t index)
 {
     (void)pthread_mutex_lock(&s->lock);
@@ -644,20 +668,30 @@ void plxd_sets_configure(plxd_sets_t *s, uint32_t discovery_ms)
     s->discovery_ms = discovery_ms;
 }
 
+/* A recycled wire ID can only carry SETs addressed to a new filter. */
+uint64_t plxd_sets_barrier(plxd_sets_t *s)
+{
+    uint64_t revision;
+    (void)pthread_mutex_lock(&s->lock);
+    revision = ++s->revision;
+    (void)pthread_mutex_unlock(&s->lock);
+    return revision;
+}
+
 bool plxd_sets_changed(plxd_sets_t *s)
 {
     return atomic_load(&s->changed) && atomic_exchange(&s->changed, false);
 }
 
 /* Read the complete filter and its revision as one snapshot. */
-uint64_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *joins)
+plxd_map_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *joins)
 {
     unsigned route;
-    uint64_t mask = 0u;
+    plxd_map_t mask = {0};
 
     (void)pthread_mutex_lock(&s->lock);
     *revision = s->revision;
-    PLXD_EACH(route) {
+    for (route = 1u; route <= PLXD_ROUTES; route++) {
         plxd_binding_t *head, *pending;
         unsigned index;
         if (!s->imports[route]) {
@@ -683,7 +717,7 @@ uint64_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *joins)
             s->requested[route] = head->joined;
         }
         joins[route] = s->requested[route];
-        mask |= PLXD_BIT(route);
+        plxd_add(&mask, route);
     }
     (void)pthread_mutex_unlock(&s->lock);
     return mask;
@@ -711,13 +745,13 @@ static void plxd_confirm(plx_meta_t *meta, uint64_t revision, uint64_t boot, uin
 }
 
 /* Only the acknowledged sources in this snapshot may finish discovery. */
-void plxd_sets_discovered(plxd_sets_t *s, uint64_t mask)
+void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask)
 {
     unsigned route;
 
     (void)pthread_mutex_lock(&s->lock);
-    PLXD_EACH(route) {
-        if ((mask & PLXD_BIT(route)) && s->exports[route]) {
+    for (route = 1u; route <= PLXD_ROUTES; route++) {
+        if (plxd_has(&mask, route) && s->exports[route]) {
             plxd_confirm(&s->meta[s->exports[route] - 1u], 1u, 0u, 0u);
         }
     }
@@ -732,7 +766,7 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
     plxd_binding_t *b;
 
     (void)pthread_mutex_lock(&s->lock);
-    if (!route || route > PLXD_IDS || !s->imports[route]) {
+    if (!route || route > PLXD_ROUTES || !s->imports[route]) {
         (void)pthread_mutex_unlock(&s->lock);
         return;
     }
@@ -761,7 +795,7 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
 /* A zero revision revokes an entire peer. A normal filter change must not
  * retarget a SET whose writer has reserved the slot but not yet handed its
  * bytes to the daemon. In that short window retry on the next full filter. */
-bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, uint64_t filter, uint64_t revision)
+bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, unsigned page, uint64_t filter, uint64_t revision)
 {
     plxd_delivery_t *d;
     unsigned route;
@@ -770,8 +804,8 @@ bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, uint64_t filter, uint64_t r
     int32_t state;
 
     (void)pthread_mutex_lock(&s->lock);
-    if (revision && revision != s->revisions[peer]) {
-        PLXD_EACH(route) {
+    if (revision && revision != s->revisions[page][peer]) {
+        EACH_PAGE_ROUTE(route, page) {
             if (s->peers[route][peer]) {
                 state = atomic_load(&s->meta[s->exports[route] - 1u].set_state);
                 if (state > 0 && state != PLXD_SET_INFLIGHT) {
@@ -780,9 +814,9 @@ bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, uint64_t filter, uint64_t r
             }
         }
     }
-    s->revisions[peer] = revision;
-    PLXD_EACH(route) {
-        present = (filter & PLXD_BIT(route)) != 0u;
+    s->revisions[page][peer] = revision;
+    EACH_PAGE_ROUTE(route, page) {
+        present = (filter & SLOT(route)) != 0u;
         if (s->exports[route] && present != (s->peers[route][peer] != 0u)) {
             epoch = plxd_membership(&s->meta[s->exports[route] - 1u], 0, present ? 1 : -1);
             s->peers[route][peer] = present ? epoch : 0u;
@@ -790,7 +824,7 @@ bool plxd_sets_filter(plxd_sets_t *s, unsigned peer, uint64_t filter, uint64_t r
         }
     }
     for (d = s->head; d; d = d->next) {
-        if ((d->targets & PLXD_BIT(peer)) && !(filter & PLXD_BIT(d->route))) {
+        if ((d->targets & PLXD_BIT(peer)) && PAGE(d->route) == page && !(filter & SLOT(d->route))) {
             d->targets &= ~PLXD_BIT(peer);
             d->status = PLX_ERR_DELIVERY;
         }
@@ -807,16 +841,24 @@ int plxd_sets_fd(const plxd_sets_t *s)
     return s->event;
 }
 
-uint64_t plxd_sets_active(const plxd_sets_t *s)
+plxd_map_t plxd_sets_active(const plxd_sets_t *s)
 {
-    return atomic_load(&s->active);
+    plxd_map_t result;
+    for (unsigned i = 0u; i < PLXD_PAGES; i++) {
+        result.page[i] = atomic_load(&s->active[i]);
+    }
+    return result;
 }
 
 /* UDP also needs an eventfd to interrupt ppoll. The busy-polling PMD
  * observes new operations without a syscall in its idle loop. */
-uint64_t plxd_sets_fresh(plxd_sets_t *s)
+plxd_map_t plxd_sets_fresh(plxd_sets_t *s)
 {
-    return atomic_load(&s->fresh) ? atomic_exchange(&s->fresh, 0u) : 0u;
+    plxd_map_t result;
+    for (unsigned i = 0u; i < PLXD_PAGES; i++) {
+        result.page[i] = atomic_load(&s->fresh[i]) ? atomic_exchange(&s->fresh[i], 0u) : 0u;
+    }
+    return result;
 }
 
 void plxd_sets_report(plxd_sets_t *s)
