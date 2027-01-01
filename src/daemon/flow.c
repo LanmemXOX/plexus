@@ -29,7 +29,7 @@ static uint64_t plxd_spacing(size_t size, unsigned kbps)
 
 static bool plxd_data(unsigned type)
 {
-    return type == EXT || type == SET;
+    return type == EXT || type == SET || type == SAMPLE || type == COMMAND;
 }
 
 void plxd_flow_init(plxd_flow_t *f, plxd_link_t *link, uint64_t boot, bool quiet)
@@ -241,7 +241,7 @@ bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint
         spacing = plxd_spacing(size, plxd_min_rate(cfg->kbps[hop], path->kbps));
         path->ready = now + (spacing << path->penalty);
         f->ready[hop] = now + plxd_spacing(size, cfg->kbps[hop]);
-        if (buf[5] == EXT) {
+        if (buf[5] == EXT || buf[5] == SAMPLE) {
             f->pub_due[id] = now + (cfg->sync_us << path->penalty);
             f->set_burst[hop] = 0u;
             f->pub_turn &= ~PLXD_BIT(hop);
@@ -297,7 +297,7 @@ static enum plxd_ingress plxd_transit(plxd_flow_t *f, unsigned *src, uint8_t *bu
     const unsigned from = buf[10], dst = buf[11], type = buf[5];
     const plxd_route_path_t *r = &f->mesh.routes[dst];
     bool control = type >= HELLO && type <= GRANT;
-    bool business = type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE);
+    bool business = type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= CANCEL);
 
     if (buf[6] != *src || !buf[7] || buf[7] >= PLXD_IDS || from == self ||
         !(f->mesh.rows[self].mask & PLXD_BIT(*src)) || (!control && !business) ||
@@ -371,7 +371,7 @@ enum plxd_ingress plxd_flow_input(plxd_flow_t *f, unsigned *src, uint8_t *buf, s
         return PLXD_INVALID;
     } else if (via == cfg->local && buf[7] == TO_RELAY && from == *src) {
         if (!probe && !(type >= HELLO && type <= GRANT) &&
-            (!admitted || !(type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= RETIRE)))) {
+            (!admitted || !(type == SLOTS || (type >= FILTER && type <= OFFER) || (type >= EXT && type <= CANCEL)))) {
             return PLXD_INVALID;
         }
         return plxd_forward(f, dst, buf, size, now);

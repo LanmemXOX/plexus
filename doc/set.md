@@ -36,7 +36,7 @@ int plx_set_wait(plx_ctx_t *plx, const char *topic, int timeout_ms);
 
 ## 建立订阅链
 
-1. 两端使用 v0.17.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
+1. 两端使用 v0.18.0，分配源和目标进程各自的上下文。源端先 `plx_topic_init`。精确和通配订阅端均可直接调用 `plx_subscribe`。跨机在两端配置同一行 `topic 4 1 sensor.mode`，表示节点 1 是唯一源，使用 65536 B 区域。SET 可独立于 `sync` 使用。
 2. 订阅进程调用 `plx_subscribe(ctx, "sensor.mode", on_mode, NULL)`，随后循环 `plx_poll(ctx, -1)`。`plx_topic_init` 只登记区域，真正的订阅从注册回调开始。
 3. 两个进程可以任意顺序启动。在线时，镜像端登记等待源端确认。对端离线时本机仍可以独立初始化。建链、准入或登记尚未完成的节点不会补收之前的 SET。详见[上线与重启](two-node.md#上线与重启)。
 
@@ -88,3 +88,5 @@ PLX_BUILD=build-dpdk python3 tests/cluster.py --memif --set
 源 daemon 从第一次发送起，按目标和消息号分别计时。一个租约内没有匹配该消息号和订阅版本的有效回执，会在下一次约 20 ms 的重试检查时停止向该目标发送。心跳、其他消息的确认以及调用方的等待超时均不重置计时。目标明确回复队满会续期，正常的本机慢回调和远端队满仍会限制下一次写入。
 
 失去确认的目标被移出本条消息的等待集合，继续跟踪本机和其他目标。全部结束后 plx_set_wait 可返回 PLX_ERR_DELIVERY。回执丢失时目标可能已经接管甚至执行，调用方不应假定命令没有执行。下一次写入仍按当前登记的目标集合提交。过期时发送一次 RETIRE，尽力拒收仍在途的旧副本。它本身也可能丢失，无法撤回已接管的消息。日志 unconfirmed 累计因持续无回执而结束的远端目标次数。
+
+按需网络模式下的多目标及反向 SET 场景参见[按需网络路由](scale.md)。

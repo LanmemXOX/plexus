@@ -124,6 +124,7 @@ int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 plx_shm_topic_t *plx_backend_bind(plx_ctx_t *plx, const char *topic);
 bool plx_backend_release_route(plx_ctx_t *plx, plx_shm_topic_t *entry, uint64_t idle);
 uint64_t plx_backend_committed(plx_shm_topic_t *entry);
+unsigned plx_backend_index(plx_ctx_t *plx, plx_shm_topic_t *entry);
 bool plx_backend_interested(plx_ctx_t *plx, plx_shm_topic_t *entry);
 int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void *data, size_t len);
 int plx_backend_snapshot_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, void *data,

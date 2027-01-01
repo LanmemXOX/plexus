@@ -950,14 +950,6 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
 
     int route = 0;
     unsigned owner = 0u;
-    result = plxd_net_plan(state->net, request->topic, &route, &owner);
-    if (result != PLX_OK) {
-        goto out;
-    }
-    if (route && request->max_size != 65536u) {
-        result = PLX_ERR_INVAL;
-        goto out;
-    }
     hash = plx_internal_topic_hash(request->topic);
     entry = plxd_topic_index_lookup(state, request->topic, hash);
     if (entry != 0u) {
@@ -991,6 +983,11 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         if (record_index >= PLXD_META_COUNT) {
             return PLX_ERR_LIMIT;
+        }
+        result = plxd_net_plan(state->net, request->topic, &route, &owner,
+                               (unsigned)record_index, request->max_size);
+        if (result != PLX_OK) {
+            goto out;
         }
         if (record_index == state->topic_count) {
             result = plxd_topics_reserve(state);
@@ -1061,7 +1058,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             /* Keep a directory reference through the initial mapping gap
              * and until the worker explicitly retires the idle route. */
             record->refcount++;
-            plxd_net_register(state->net, record->topic, route, owner);
+            plxd_net_register(state->net, record->topic, route, owner, record->requested_size);
             plxd_net_refs(state->net, route, record->refcount);
         }
     }

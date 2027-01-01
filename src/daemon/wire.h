@@ -8,7 +8,8 @@
 
 enum plxd_type {
     HELLO = 1, WELCOME, ADMIT, GRANT, FILTER, FILTER_ACK, OFFER, PROBE, PROBE_REPLY,
-    LINK_STATE, SLOTS, EXT = 17, SET, SET_ACK, RETIRE
+    LINK_STATE, SLOTS, EXT = 17, SET, SET_ACK, RETIRE,
+    INTEREST, INTEREST_ACK, BIND, BIND_ACK, SAMPLE, COMMAND, RECEIPT, CANCEL
 };
 
 /* Explicit little-endian wire values; no C padding or unaligned loads. */

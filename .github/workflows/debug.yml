@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.17.0
+          test -f build/lib/libplexus.so.0.18.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -99,7 +99,9 @@ jobs:
 
       - name: Check scalable local and network subscriptions
         if: steps.trigger.outputs.enabled == 'true'
-        run: timeout 120 python3 tests/scale.py
+        run: |
+          timeout 120 python3 tests/scale.py
+          timeout 120 python3 tests/demand.py
 
       - name: Check daemon with strict atomic copy and ASan/UBSan
         if: steps.trigger.outputs.enabled == 'true'

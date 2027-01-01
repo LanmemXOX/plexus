@@ -31,6 +31,25 @@ void plxd_sets_expand(plxd_sets_t *sets, const plxd_match_t *match,
 bool plxd_sets_request(plxd_sets_t *sets, const plxd_set_request_t *r, unsigned client,
                        plxd_set_reply_t *reply, int route, const plx_set_slot_t *slot);
 
+/* Demand mode uses a local metadata slot as a stable, boot-scoped ID.
+ * Targets are owned by the worker and linked/unlinked under the SET lock. */
+typedef struct plxd_target_s {
+    struct plxd_target_s *next;
+    unsigned peer;
+    uint64_t epoch, revision;
+} plxd_target_t;
+
+typedef struct plxd_pattern_s {
+    uint64_t serial;
+    char name[PLX_MAX_TOPIC + 1u];
+} plxd_pattern_t;
+
+void plxd_sets_demand(plxd_sets_t *s);
+void plxd_sets_target(plxd_sets_t *s, unsigned route, plxd_target_t *target, uint64_t revision);
+unsigned plxd_sets_pending(plxd_sets_t *s, unsigned *routes, unsigned capacity, unsigned *cursor);
+int plxd_sets_patterns(plxd_sets_t *s, plxd_pattern_t **patterns, unsigned *count, uint64_t *revision);
+bool plxd_sets_wanted(plxd_sets_t *s, const char *name, uint64_t serial);
+
 /* Network worker only. The worker never waits for a subscriber. */
 void plxd_sets_configure(plxd_sets_t *sets, uint32_t discovery_ms);
 void plxd_sets_discovered(plxd_sets_t *s, plxd_map_t mask);

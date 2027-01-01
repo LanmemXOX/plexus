@@ -67,6 +67,8 @@ typedef struct plxd_policy_s {
 typedef struct plxd_config_s {
     unsigned local, leader, cpu;
     unsigned capacity, pages;
+    bool demand;
+    unsigned export_limit, import_limit;
     uint64_t domains, nodes, catalog, reclaim_us;
     plxd_map_t topics;
     uint64_t tick_us, lease_us, sync_us, refresh_us;

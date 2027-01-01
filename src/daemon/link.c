@@ -94,6 +94,11 @@ static bool plxd_line(plxd_config_t *cfg, char **v, unsigned n)
         rule->owner = id;
         memcpy(rule->name, v[2], strlen(v[2]) + 1u);
         ok = true;
+    } else if (!strcmp(v[0], "demand") && n == 3u && !cfg->demand) {
+        cfg->export_limit = (unsigned)plxd_number(v[1], PLXD_META_COUNT);
+        cfg->import_limit = (unsigned)plxd_number(v[2], PLXD_META_COUNT);
+        cfg->demand = true;
+        ok = (cfg->export_limit || !strcmp(v[1], "0")) && (cfg->import_limit || !strcmp(v[2], "0"));
     } else if (!strcmp(v[0], "capacity") && n == 2u && !cfg->capacity) {
         cfg->capacity = (unsigned)plxd_number(v[1], PLXD_ROUTES);
         ok = cfg->capacity != 0u;
@@ -235,6 +240,10 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
     }
+    if (cfg->demand && (cfg->leader || cfg->capacity || cfg->reclaim_us || !cfg->sync_us ||
+                        plxd_any(&cfg->topics) || cfg->policy_count || cfg->window_us || cfg->compact)) {
+        goto out;
+    }
     if (!cfg->capacity) {
         cfg->capacity = 64u;
     }
@@ -246,6 +255,10 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     cfg->catalog = (cfg->nodes * UINT64_C(1099511628211)) ^ cfg->leader;
     if (!cfg->leader) {
         cfg->catalog ^= UINT64_C(0xef39b8225888f34d) ^ cfg->domains;
+    }
+    if (cfg->demand) {
+        /* Quotas are local. Only the routing mode is part of the catalog. */
+        cfg->catalog ^= UINT64_C(0xb12c18aedaa83192);
     }
     if (cfg->capacity != 64u || cfg->reclaim_us) {
         cfg->catalog ^= UINT64_C(0xcc9d2fb367861700) + cfg->capacity + (cfg->reclaim_us ? 256u : 0u);

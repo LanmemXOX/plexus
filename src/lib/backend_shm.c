@@ -1657,6 +1657,11 @@ bool plx_backend_release_route(plx_ctx_t *plx, plx_shm_topic_t *entry, uint64_t 
     return true;
 }
 
+unsigned plx_backend_index(plx_ctx_t *plx, plx_shm_topic_t *entry)
+{
+    return (unsigned)(entry->meta - plx->shm.meta);
+}
+
 uint64_t plx_backend_committed(plx_shm_topic_t *entry)
 {
     return plx_shm_topic_ready(entry) ? PLX_TB_VERSION(atomic_load(&entry->ring->ctrl)) : 0u;
