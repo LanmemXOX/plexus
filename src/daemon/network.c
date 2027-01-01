@@ -1071,6 +1071,12 @@ static bool plxd_dispatch(plxd_net_t *n, unsigned id, uint8_t *buf, size_t size)
         goto out;
     }
     if (type == HELLO && !dest && len == 2u && b[0] == WIRE_VERSION && b[1] >= WIRE_VERSION) {
+        /* A neighbor can finish computing its route one tick ahead.
+         * Wait for the next HELLO if there is no return path yet. */
+        if (!n->flow.hop[id]) {
+            n->flow.delayed++;
+            return true;
+        }
         b[0] = WIRE_VERSION;
         ok = plxd_send(n, id, WELCOME, sender, seq, buf, 1u);
         goto out;

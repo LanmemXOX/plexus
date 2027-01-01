@@ -12,7 +12,7 @@
 #define RETRY_US 20000u
 #define SAMPLE_HEADER 20u
 #define AGE_LIMIT UINT64_C(0xffffffffffff)
-#define SAMPLE_BURST 16u
+#define SAMPLE_BURST 28u
 _Static_assert(BODY - SAMPLE_HEADER == PLX_SET_REMOTE_MAX, "maximum data payload");
 #define MAX_PATTERNS (PLX_MAX_SUBSCRIPTIONS * PLX_SHM_MAX_CONNECTIONS)
 
@@ -58,6 +58,7 @@ typedef struct plxd_demand_s {
     unsigned count, cursor, prefix, suffix, next_peer;
     uint64_t previous;
     uint64_t owners, revision, rejected, targets, controls;
+    uint64_t data_errors, control_errors, deferred, receipt_count;
 } demand_t;
 
 bool plxd_demand_open(plxd_net_t *n)
@@ -174,10 +175,22 @@ static bool send_frame(plxd_net_t *n, unsigned id, uint8_t type, uint64_t seq,
                        uint8_t *frame, size_t len)
 {
     put(frame + HEADER, n->boots[0], 8u);
-    if (type != SAMPLE && type != COMMAND) {
-        n->demand->controls++;
+    bool data = type == SAMPLE || type == COMMAND;
+    if (!n->flow.hop[id]) {
+        /* The response path may converge after the inbound path.
+         * The peer retries its unacknowledged request. */
+        n->demand->deferred++;
+        return false;
     }
-    return plxd_send(n, id, type, n->peers[id].remote, seq, frame, len + 8u);
+    bool ok = plxd_send(n, id, type, n->peers[id].remote, seq, frame, len + 8u);
+    if (!ok) {
+        n->demand->data_errors += data;
+        n->demand->control_errors += !data;
+    } else {
+        n->demand->controls += !data;
+        n->demand->receipt_count += type == RECEIPT;
+    }
+    return ok;
 }
 
 static uint64_t match_serial(const plxd_pattern_t *list, unsigned count, const char *name)
@@ -458,7 +471,7 @@ static void send_bindings(plxd_net_t *n, unsigned id)
                 item[24] = (uint8_t)len;
                 memcpy(item + BIND_HEADER, e->source->name, len);
                 used += BIND_HEADER + len;
-                e->retry = n->now + 5u * RETRY_US;
+                e->retry = n->now + (n->cfg.tick_us > 5u * RETRY_US ? n->cfg.tick_us : 5u * RETRY_US);
             }
             --left;
             ++p->offer;
@@ -546,7 +559,7 @@ static void send_commands(plxd_net_t *n)
                     n->unconfirmed++;
                     send_frame(n, peer, CANCEL, tx.id, frame, 12u);
                 }
-            } else if (n->now >= e->resend && plxd_flow_due(&n->flow, peer, false) <= n->now) {
+            } else if (n->flow.hop[peer] && n->now >= e->resend && plxd_flow_due(&n->flow, peer, false) <= n->now) {
                 if (!e->deadline) {
                     e->deadline = n->now + n->cfg.lease_us;
                 }
@@ -785,7 +798,7 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
     }
     for (unsigned i = 0u; i < PLXD_IDS; ++i) {
         id = 1u + (i + d->next_peer) % PLXD_IDS;
-        if (id == SELF(n) || !plxd_allowed(n, id)) {
+        if (id == SELF(n) || !n->flow.hop[id] || !plxd_allowed(n, id)) {
             continue;
         }
         send_interest(n, id);
@@ -807,6 +820,18 @@ void plxd_demand_report(plxd_net_t *n)
 {
     demand_t *d = n->demand;
     fprintf(stderr, "plexusd: demand exports=%u imports=%u targets=%" PRIu64
-            " rejected=%" PRIu64 " control=%" PRIu64 "\n",
-            atomic_load(&d->published), atomic_load(&d->imported), d->targets, d->rejected, d->controls);
+            " rejected=%" PRIu64 " control=%" PRIu64
+            " data_errors=%" PRIu64 " control_errors=%" PRIu64 " no_path=%" PRIu64
+            " receipts=%" PRIu64 "\n",
+            atomic_load(&d->published), atomic_load(&d->imported), d->targets, d->rejected,
+            d->controls, d->data_errors, d->control_errors, d->deferred, d->receipt_count);
+    unsigned id;
+    PLXD_EACH(id) {
+        const plxd_egress_t *e = &n->link.egress[id];
+        if (e->frames) {
+            fprintf(stderr, "plexusd: egress dst=%u frames=%" PRIu64 " bytes=%" PRIu64
+                    " control=%" PRIu64 " control_bytes=%" PRIu64 "\n",
+                    id, e->frames, e->bytes, e->control, e->control_bytes);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 /* 2026-12-30 | v0.7 | static endpoint configuration and UDP transport. */
 #define _GNU_SOURCE
 #include "link.h"
+#include "wire.h"
 #include "lib/internal.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -376,6 +377,15 @@ bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_
 #endif
     {
         sent = sendto(link->fd, bytes, size, 0, (const struct sockaddr *)addr, sizeof(*addr)) == (ssize_t)size;
+    }
+    if (sent && link->cfg->demand && size >= HEADER) {
+        plxd_egress_t *out = &link->egress[dst];
+        out->frames++;
+        out->bytes += size + 28u;
+        if (bytes[5] != SAMPLE && bytes[5] != COMMAND) {
+            out->control++;
+            out->control_bytes += size + 28u;
+        }
     }
     return sent;
 }

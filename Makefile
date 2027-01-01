@@ -24,7 +24,7 @@ PLEXUS_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -fPIC -pthread
 PLEXUS_MODE_CPPFLAGS :=
 PLEXUS_MODE_CFLAGS :=
 
-PLEXUS_VERSION := 0.19.0
+PLEXUS_VERSION := 0.20.0
 LIB_MAJOR := 0
 LIB_NAME := libplexus.so
 LIB_SONAME := $(LIB_NAME).$(LIB_MAJOR)
@@ -132,6 +132,7 @@ check: debug
 	python3 tests/capacity.py
 	python3 tests/scale.py
 	python3 tests/demand.py
+	python3 tests/fabric.py
 
 clean:
 	rm -rf -- $(BUILD_DIR)

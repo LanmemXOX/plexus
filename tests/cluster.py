@@ -214,15 +214,41 @@ class Lab:
         p = self.nodes.pop(i)
         if p.poll() is None:
             p.send_signal(signal.SIGKILL if crash else signal.SIGTERM)
-        rc = p.wait(timeout=6)
+        try:
+            rc = p.wait(timeout=6)
+        except sp.TimeoutExpired:
+            p.kill()
+            p.wait()
+            raise
         assert rc == (-9 if crash else 0), (rc, self.log(i))
 
     def cleanup(self):
         for p in self.clients:
             p.stdin.close()
             p.wait(timeout=3)
-        for i in list(self.nodes):
-            self.stop(i)
+        # The memif client depends on the server's control socket. Disconnect
+        # it first and let the server observe the loss before closing the port.
+        # Always stop the remaining daemons even if one exit is abnormal.
+        errors = []
+        order = sorted(self.nodes, reverse=True) if PMD else list(self.nodes)
+        for i in order:
+            try:
+                if PMD and i == 1 and self.nodes[i].poll() is None:
+                    def detached():
+                        log = self.log(1)
+                        # The admission lease can expire just before the
+                        # heartbeat lease. Both paths reset the peer.
+                        down = max(log.rfind("peer=2 link=down"), log.rfind("peer=2 up=0 allowed=0"))
+                        return self.nodes[1].poll() is not None or down >= log.rfind("peer=2 link=up")
+                    wait(detached, 5)
+            except AssertionError as error:
+                errors.append(error)
+            try:
+                self.stop(i)
+            except (AssertionError, sp.TimeoutExpired) as error:
+                errors.append(error)
+        if errors:
+            raise errors[0]
 
 
 def pair(lab):
@@ -242,8 +268,7 @@ def pair(lab):
         if b.poll() is None:
             b.kill()
             b.wait()
-    lab.stop(1)
-    lab.stop(2)
+    lab.cleanup()
     row = lab.log(1).split("plexusd: net")[-1].splitlines()[0]
     stats = {k: int(v) for k, v in re.findall(r"(packets|bytes|items|skipped)=(\d+)", row)}
     assert 0 < stats["packets"] < stats["items"] <= 2 * stats["packets"]

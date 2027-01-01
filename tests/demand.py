@@ -67,7 +67,30 @@ def verify_receipts(lab, wire):
     assert c("poll", 50) == [0, []]
     assert tx[0]("publish", names[0], 5, 8) == 0
     assert c("poll", 500)[1][0][2] == "05" * 8
-    print("PASS A->B,C SET, B+C->A wildcard SET, independent local ACK, withdrawal and rejoin")
+    for client in (a, b):
+        assert client("poll", 500)[1][0][2] == "05" * 8
+    # Application process restarts preserve the daemon route on the source
+    # and remove just the disconnected receiver on the destination.
+    tx[0].process.kill()
+    tx[0].process.wait(timeout=3)
+    tx[0] = lab.app(1)
+    assert tx[0]("small", names[0], 64) == 0
+    assert tx[0]("targets", names[0]) == 2
+    c.process.kill()
+    c.process.wait(timeout=3)
+    wait(lambda: tx[0]("targets", names[0]) == 1)
+    assert tx[0]("set", names[0], 6, 8, 0) == 0
+    for client in (a, b):
+        assert client("poll", 500)[1][0][2] == "06" * 8
+    c = lab.app(3)
+    assert c("subscribe", names[0]) > 0
+    wait(lambda: tx[0]("targets", names[0]) == 2)
+    assert c("poll", 80) == [0, []]
+    assert tx[0]("set", names[0], 7, 8, 500) == 0
+    for client in (a, b, c):
+        assert client("poll", 500)[1][0][2] == "07" * 8
+    assert tx[0]("wait", names[0], 500) == 0
+    print("PASS A->B,C SET, B+C->A wildcard SET, independent local ACK, withdrawal and application restarts")
 
 
 def selective(lab):

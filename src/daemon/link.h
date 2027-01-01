@@ -88,7 +88,12 @@ typedef struct plxd_config_s {
     plxd_route_t rules[PLXD_IDS]; /* owner and export pattern, fixed at startup */
 } plxd_config_t;
 
+typedef struct plxd_egress_s {
+    uint64_t frames, bytes, control, control_bytes;
+} plxd_egress_t;
+
 typedef struct plxd_link_s {
+    plxd_egress_t egress[PLXD_IDS + 1u];
     const plxd_config_t *cfg;
     struct sockaddr_in sender, learned[PLXD_IDS + 1u];
     uint64_t dynamic, expires[PLXD_IDS + 1u];
