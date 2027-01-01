@@ -152,8 +152,8 @@ static void busy_loop(void)
 
 static void capacities(void)
 {
-    static const unsigned lengths[] = {0, 1, 512, 513, 1152, 1153, 2048, 2049, 4096};
-    static const unsigned limits[] = {512, 512, 512, 1152, 1152, 2048, 2048, 4096, 4096};
+    static const unsigned lengths[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 32, 63, 64, 65,
+                                       255, 256, 257, 512, 513, 1152, 1153, 2048, 2049, 4096};
     plx_ctx_t *a = plx_open(NULL), *b = plx_open(NULL);
     char data[4097] = {0};
     assert(a && b);
@@ -161,17 +161,24 @@ static void capacities(void)
     assert(plx_set_wait(a, "too_big", 0) == PLX_ERR_NOTFOUND);
     for (unsigned i = 0; i < sizeof(lengths) / sizeof(*lengths); ++i) {
         char topic[32];
-        unsigned len = lengths[i], limit = limits[i];
+        unsigned len = lengths[i], other = len ? len - 1u : 1u;
         snprintf(topic, sizeof(topic), "auto/%u", len);
         int rc = i % 2 ? plx_pub(a, topic, data, len) :
                          plx_set(a, topic, len ? data : NULL, len, 0);
         assert(rc == PLX_OK && plx_set_wait(a, topic, 0) == PLX_OK);
-        assert(plx_pub(b, topic, data, 1) == PLX_OK);
-        assert(plx_pub(b, topic, data, limit) == PLX_OK);
-        assert(plx_set(a, topic, data, limit, 0) == PLX_OK);
-        assert(plx_pub(b, topic, data, limit + 1u) == PLX_ERR_INVAL);
-        assert(plx_set(a, topic, data, limit + 1u, 0) ==
-               (limit == 4096u ? PLX_ERR_LIMIT : PLX_ERR_INVAL));
+        assert(plx_pub(b, topic, data, other) == PLX_ERR_INVAL);
+        assert(plx_set(b, topic, data, other, 0) == PLX_ERR_INVAL);
+        assert(plx_topic_targets(b, topic) == PLX_ERR_NOTFOUND);
+        memset(data, 0x5a, len);
+        assert(plx_pub(b, topic, data, len) == PLX_OK);
+        assert(plx_set(a, topic, data, len, 0) == PLX_OK);
+        assert(plx_pub(b, topic, data, len + 1u) == PLX_ERR_INVAL);
+        assert(plx_set(a, topic, data, len + 1u, 0) ==
+               (len == 4096u ? PLX_ERR_LIMIT : PLX_ERR_INVAL));
+        plx_snapshot_t snap;
+        char copy[4096];
+        assert(plx_snapshot(a, topic, copy, sizeof(copy), &snap) == PLX_OK);
+        assert(snap.len == len && !memcmp(copy, data, len));
     }
     assert(plx_topic_init_small(a, "tiny", 64) == PLX_OK);
     assert(plx_set(b, "tiny", data, 65, 0) == PLX_ERR_INVAL);

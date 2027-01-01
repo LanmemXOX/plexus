@@ -66,12 +66,22 @@ void (*plx_test_hook)(int stage, uint64_t position) = NULL;
 #define PLX_TEST_HOOK(stage, position) ((void)0)
 #endif
 
+#define PLX_PAGE_BUCKETS 1024u
+
+typedef struct plx_page_s {
+    struct plx_page_s *next;
+    uint64_t offset;
+    size_t refs, size;
+    uint8_t *base;
+} plx_page_t;
+
 struct plx_shm_topic_s {
     char topic[PLX_MAX_TOPIC + 1u];
     uint64_t requested_size;
     uint64_t region_size;
     uint64_t generation;
     plx_shm_ring_t *ring;
+    plx_page_t *page;
     plx_meta_t *meta;
     uint32_t connection_id;
     int large_fd;
@@ -425,6 +435,54 @@ out:
     return result;
 }
 
+/* 一个上下文内，同一文件页只映射一次。映射生命周期独立于每个 topic 的代际。 */
+static int plx_acquire_page(plx_shm_state_t *state, int fd, uint64_t offset,
+                            size_t size, plx_page_t **out)
+{
+    if (!state->pages) {
+        state->pages = calloc(PLX_PAGE_BUCKETS, sizeof(*state->pages));
+        if (!state->pages) {
+            return PLX_ERR_NOMEM;
+        }
+    }
+    plx_page_t **head = &state->pages[offset / size % PLX_PAGE_BUCKETS];
+    for (plx_page_t *page = *head; page; page = page->next) {
+        if (page->offset == offset) {
+            page->refs++;
+            *out = page;
+            return PLX_OK;
+        }
+    }
+    plx_page_t *page = malloc(sizeof(*page));
+    if (!page) {
+        return PLX_ERR_NOMEM;
+    }
+    uint8_t *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)offset);
+    if (base == MAP_FAILED) {
+        free(page);
+        return PLX_ERR_IO;
+    }
+    *page = (plx_page_t){*head, offset, 1u, size, base};
+    *out = *head = page;
+    return PLX_OK;
+}
+
+static void plx_release_mapping(plx_shm_state_t *state, plx_page_t *page,
+                                plx_shm_ring_t *ring, size_t size)
+{
+    if (!page) {
+        (void)munmap(ring, size);
+    } else if (!--page->refs) {
+        plx_page_t **link = &state->pages[page->offset / page->size % PLX_PAGE_BUCKETS];
+        while (*link != page) {
+            link = &(*link)->next;
+        }
+        *link = page->next;
+        (void)munmap(page->base, page->size);
+        free(page);
+    }
+}
+
 /* 申请并映射一个固定 topic 区域，加入上下文缓存。 */
 static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
                              size_t max_size, plx_subscription_t *watch, uint32_t operation)
@@ -433,6 +491,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     plx_shm_topic_t *entry = NULL;
     struct stat info;
     plx_shm_ring_t *ring = MAP_FAILED;
+    plx_page_t *page = NULL;
     int fds[3] = {-1, -1, -1};
     size_t i = 0u;
     uint8_t *large = NULL;
@@ -477,10 +536,12 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     if (result != PLX_OK) {
         goto out;
     }
+    size_t unit = plx_subpage_bytes(max_size);
+    bool packed = unit && unit < page_size && page_size % unit == 0u;
     if ((max_size < PLX_LARGE_THRESHOLD && response.region_size < max_size) ||
         response.region_size < plx_ring_bytes(max_size) ||
-        response.region_size % page_size != 0u ||
-        response.offset % page_size != 0u ||
+        (packed ? response.region_size != unit : response.region_size % page_size != 0u) ||
+        response.offset < page_size || response.offset % (packed ? unit : page_size) != 0u ||
         response.offset > (uint64_t)INT64_MAX ||
         response.capacity != PLX_SHM_SLOT_COUNT) {
         result = PLX_ERR_PROTO;
@@ -505,12 +566,25 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         result = PLX_ERR_IO;
         goto out;
     }
-    ring = mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                fds[0], mapping_offset);
-    if (ring == MAP_FAILED) {
-        ring = NULL;
-        result = PLX_ERR_IO;
-        goto out;
+    if (packed) {
+        size_t delta = response.offset % page_size;
+        uint64_t base = response.offset - delta;
+        if (base + page_size > (uint64_t)info.st_size) {
+            result = PLX_ERR_PROTO;
+            goto out;
+        }
+        result = plx_acquire_page(state, fds[0], base, page_size, &page);
+        if (result != PLX_OK) {
+            goto out;
+        }
+        ring = (plx_shm_ring_t *)(page->base + delta);
+    } else {
+        ring = mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    fds[0], mapping_offset);
+        if (ring == MAP_FAILED) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
     }
     result = plx_shm_validate(ring, response.region_size, response.capacity, topic, max_size);
     if (result != PLX_OK) {
@@ -547,6 +621,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
     entry->requested_size = max_size;
     entry->explicit_init = operation != PLXD_OP_MAP;
     entry->region_size = response.region_size;
+    entry->page = page;
     entry->generation = atomic_load_explicit(&ring->generation,
                                              memory_order_acquire);
     entry->ring = ring;
@@ -564,8 +639,7 @@ map_fail:
     if (large != NULL && large != MAP_FAILED) {
         (void)munmap(large, max_size * PLX_SHM_SLOT_COUNT);
     }
-    rv = munmap(ring, mapping_size);
-    (void)rv; /* 映射失败路径不覆盖首个错误。 */
+    plx_release_mapping(state, page, ring, mapping_size);
 out:
     /* A successful reply already holds references on the server. If
      * mapping failed, disconnect instead of silently leaking its quota. */
@@ -766,7 +840,12 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
         stamp = atomic_load_explicit(&slot->stamp_ns, memory_order_relaxed);
         age = atomic_load_explicit(&slot->age_ns, memory_order_relaxed);
         if (info->len <= capacity && info->len <= ring->payload_capacity) {
-            plx_shm_copy_from_slot(data, slot, info->len);
+            if (ring->payload_capacity <= 8u) {
+                uint64_t value = atomic_load_explicit(&slot->inline_data, memory_order_relaxed);
+                memcpy(data, &value, info->len);
+            } else {
+                plx_shm_copy_from_slot(data, slot, info->len);
+            }
         }
         if (!plx_shm_active_unchanged(ring, slot, ctrl, seq) || info->version != PLX_TB_VERSION(ctrl)) {
             PLX_CPU_PAUSE();
@@ -1318,13 +1397,13 @@ void plx_backend_init(plx_ctx_t *plx)
     state->waitv_supported = true;
 }
 
-static void plx_unmap_entry(plx_shm_topic_t *entry)
+static void plx_unmap_entry(plx_shm_state_t *state, plx_shm_topic_t *entry)
 {
     if (entry->large) {
         (void)munmap(entry->large, entry->requested_size * PLX_SHM_SLOT_COUNT);
         (void)close(entry->large_fd);
     }
-    (void)munmap(entry->ring, (size_t)entry->region_size);
+    plx_release_mapping(state, entry->page, entry->ring, (size_t)entry->region_size);
     free(entry);
 }
 
@@ -1349,7 +1428,7 @@ void plx_backend_prune(plx_ctx_t *plx)
         } else {
             *link = entry->next;
             plx_index_remove(state, entry);
-            plx_unmap_entry(entry);
+            plx_unmap_entry(state, entry);
         }
     }
 }
@@ -1360,9 +1439,11 @@ void plx_backend_destroy(plx_ctx_t *plx)
     while (state->topics) {
         plx_shm_topic_t *entry = state->topics;
         state->topics = entry->next;
-        plx_unmap_entry(entry);
+        plx_unmap_entry(state, entry);
     }
     free(state->groups);
+    free(state->pages);
+    state->pages = NULL;
     free(state->buckets);
     state->buckets = NULL;
     state->topic_count = state->bucket_count = 0u;
@@ -1411,6 +1492,25 @@ static int plx_map_writer(plx_shm_state_t *state, const char *topic, size_t size
     return rc;
 }
 
+/* 由订阅映射转为发布引用时也需要区分自动定长和显式容量。 */
+static int plx_pin_writer(plx_shm_state_t *state, plx_shm_topic_t *entry,
+                          size_t size, uint32_t operation)
+{
+    plxd_init_response_t response;
+    int fds[3] = {-1, -1, -1};
+    int rc = plx_shm_request_topic(state, entry->topic, size, operation, &response, fds);
+    for (unsigned i = 0u; i < 3u; i++) {
+        if (fds[i] >= 0) {
+            (void)close(fds[i]);
+        }
+    }
+    entry->explicit_init = rc == PLX_OK;
+    if (entry->explicit_init && !entry->ring->mirror && entry->meta->discovery_ms) {
+        plx_wait_filter(entry->meta, NULL, plx_now_ns());
+    }
+    return rc;
+}
+
 /*
  * 功能：向 daemon 申请并缓存一个固定 topic 写入区域。
  * 入参 plx：上下文，不得为空。
@@ -1437,18 +1537,7 @@ int plx_backend_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
         } else if (!ready) {
             result = PLX_ERR_NOTFOUND;
         } else if (!entry->explicit_init) {
-            plxd_init_response_t response;
-            int fds[3] = {-1, -1, -1};
-            result = plx_shm_request_topic(state, topic, max_size, PLXD_OP_INIT_TOPIC, &response, fds);
-            for (unsigned i = 0u; i < 3u; i++) {
-                if (fds[i] >= 0) {
-                    (void)close(fds[i]);
-                }
-            }
-            entry->explicit_init = result == PLX_OK;
-            if (entry->explicit_init && !entry->ring->mirror && entry->meta->discovery_ms) {
-                plx_wait_filter(entry->meta, NULL, plx_now_ns());
-            }
+            result = plx_pin_writer(state, entry, max_size, PLXD_OP_INIT_TOPIC);
         }
         goto out;
     }
@@ -1482,10 +1571,15 @@ static int plx_lookup_write(plx_ctx_t *plx, const char *topic, size_t len,
             (!entry->large || len > entry->requested_size))) {
             return PLX_ERR_INVAL;
         }
-        int rc = plx_backend_topic_init(plx, topic, entry->requested_size);
+        int rc = entry->large ?
+                 plx_pin_writer(state, entry, entry->requested_size, PLXD_OP_INIT_TOPIC) :
+                 plx_pin_writer(state, entry, len, PLXD_OP_ENSURE_TOPIC);
         if (rc != PLX_OK) {
             return rc;
         }
+    }
+    if (!plx_length_matches(atomic_load(&entry->meta->fixed_length), len)) {
+        return PLX_ERR_INVAL;
     }
     *out = entry;
     return PLX_OK;
@@ -1581,6 +1675,12 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
             entry->reserved[slot_idx] = len;
         }
         memcpy(entry->large + slot_idx * entry->requested_size, data, len);
+    } else if (ring->payload_capacity <= 8u) {
+        uint64_t value = 0u;
+        if (len) {
+            memcpy(&value, data, len);
+        }
+        atomic_store_explicit(&slot->inline_data, value, memory_order_relaxed);
     } else {
         plx_shm_copy_to_slot(slot, data, len);
     }

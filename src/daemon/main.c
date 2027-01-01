@@ -73,6 +73,7 @@ typedef struct plxd_topic_record_s {
     int route;
     size_t refcount;
     bool active;
+    bool writer_declared; /* 网络线程预映射不决定业务消息长度。 */
 } plxd_topic_record_t;
 
 typedef struct plxd_client_s {
@@ -164,6 +165,15 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
     if ((!plx_small(max_size) && max_size < PLX_SHM_MIN_REGION_SIZE) || max_size > PLXD_MAX_ARENA_BYTES) {
         result = max_size < PLX_SHM_MIN_REGION_SIZE ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
         goto out;
+    }
+    size_t unit = plx_subpage_bytes(max_size);
+    if (unit && unit <= page_size && page_size % unit == 0u) {
+        if (unit < plx_ring_bytes(max_size)) {
+            return PLX_ERR_PROTO;
+        }
+        *region_size = unit;
+        *capacity = PLX_SHM_SLOT_COUNT;
+        return PLX_OK;
     }
     if (max_size < plx_ring_bytes(max_size)) {
         max_size = plx_ring_bytes(max_size);
@@ -707,54 +717,62 @@ out:
     return result;
 }
 
-/* 从空闲链表或 arena 尾部分配一个页对齐 topic 区域。 */
-static int plxd_alloc_region(plxd_state_t *state, uint64_t size,
-                             uint64_t *offset)
+/* 小区域按自身大小对齐并共享页，普通区域仍按页对齐。回收时统一合并。 */
+static int plxd_alloc_region(plxd_state_t *state, uint64_t size, uint64_t *offset)
 {
-    plxd_free_block_t **link = &state->free_blocks;
+    uint64_t align = size < state->page_size ? size : state->page_size;
     plxd_free_block_t **best = NULL;
-    plxd_free_block_t *block = NULL;
-    uint64_t end = 0u;
-    int result = PLX_OK;
+    uint64_t prefix = 0u;
 
-    while (*link != NULL) {
-        if ((*link)->size >= size &&
-            (best == NULL || (*link)->size < (*best)->size)) {
+    for (plxd_free_block_t **link = &state->free_blocks; *link; link = &(*link)->next) {
+        plxd_free_block_t *block = *link;
+        uint64_t pad = (align - block->offset % align) % align;
+        if (block->size >= pad + size && (!best || block->size < (*best)->size)) {
             best = link;
+            prefix = pad;
+            if (block->size == size) {
+                break;
+            }
         }
-        link = &(*link)->next;
     }
-    if (best != NULL) {
-        block = *best;
-        *offset = block->offset;
-        if (block->size == size) {
+    if (best) {
+        plxd_free_block_t *block = *best;
+        *offset = block->offset + prefix;
+        uint64_t suffix = block->size - prefix - size;
+        if (prefix) {
+            if (suffix) {
+                plxd_free_block_t *tail = malloc(sizeof(*tail));
+                if (!tail) {
+                    return PLX_ERR_NOMEM;
+                }
+                *tail = (plxd_free_block_t){*offset + size, suffix, block->next};
+                block->next = tail;
+            }
+            block->size = prefix;
+        } else if (suffix) {
+            block->offset += size;
+            block->size = suffix;
+        } else {
             *best = block->next;
             free(block);
-            block = NULL;
-        } else {
-            block->offset += size;
-            block->size -= size;
         }
-        goto out;
+        return PLX_OK;
     }
-    if (state->arena_used > UINT64_MAX - size) {
-        result = PLX_ERR_NOMEM;
-        goto out;
-    }
-    end = state->arena_used + size;
-    if (end > state->arena_limit) {
-        result = PLX_ERR_NOMEM;
-        goto out;
-    }
-    result = plxd_extend_arena(state, end);
-    if (result != PLX_OK) {
-        goto out;
-    }
-    *offset = state->arena_used;
-    state->arena_used = end;
 
-out:
-    return result;
+    /* 文件尾始终是完整的页，当前分配未用到的部分立即回到空闲链表。 */
+    uint64_t grow = size < state->page_size ? state->page_size : size;
+    if (grow > state->arena_limit - state->arena_used) {
+        return PLX_ERR_NOMEM;
+    }
+    int rc = plxd_extend_arena(state, state->arena_used + grow);
+    if (rc == PLX_OK && grow > size) {
+        rc = plxd_free_region(state, state->arena_used + size, grow - size);
+    }
+    if (rc == PLX_OK) {
+        *offset = state->arena_used;
+        state->arena_used += grow;
+    }
+    return rc;
 }
 
 /* 在新分配区域初始化 ring 元数据，不接触既有 topic。 */
@@ -779,6 +797,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->capacity = PLX_SHM_SLOT_COUNT;
     ring->mirror = route < 0;
     ring->payload_capacity = plx_payload_limit(record->requested_size);
+    atomic_init(&meta->fixed_length, 0u);
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
     memcpy(ring->topic, record->topic, strlen(record->topic) + 1u);
@@ -818,6 +837,10 @@ static void plxd_initialize_ring(plxd_state_t *state,
         atomic_init(&plx_slot(ring, index)->stamp_ns, 0u);
         atomic_init(&plx_slot(ring, index)->source_version, 0u);
         atomic_init(&plx_slot(ring, index)->source_boot, 0u);
+        atomic_init(&plx_slot(ring, index)->inline_data, 0u);
+        if (ring->payload_capacity <= 8u) {
+            continue;
+        }
         for (word = 0u; word < ring->payload_capacity / sizeof(uint64_t); word++) {
             atomic_init(&plx_slot(ring, index)->payload[word], 0u);
         }
@@ -884,18 +907,6 @@ rollback:
         plxd_net_refs(state->net, state->topics[i].route, state->topics[i].refcount);
     }
     return result;
-}
-
-/* 四个 PUB 槽和一个 SET 槽共用同一规格。前三档均只占一个 4 KiB 页。 */
-static uint64_t plxd_write_size(uint64_t len)
-{
-    if (len <= 512u) {
-        return 512u;
-    }
-    if (len <= 1152u) {
-        return 1152u;
-    }
-    return len <= 2048u ? 2048u : 65536u;
 }
 
 /* 校验请求并执行幂等 topic 分配。 */
@@ -969,7 +980,9 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         /* 在控制线程内完成查找与创建，多个发布者只会获得一个规格。 */
         if (automatic) {
-            if (record->route < 0 || size > plx_payload_limit(record->requested_size)) {
+            uint32_t fixed = atomic_load(&state->meta[record_index].fixed_length);
+            if (record->route < 0 || size > plx_payload_limit(record->requested_size) ||
+                !plx_length_matches(fixed, (size_t)size)) {
                 return PLX_ERR_INVAL;
             }
             size = record->requested_size;
@@ -983,7 +996,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             return PLX_ERR_NOTFOUND;
         }
         if (automatic) {
-            size = plxd_write_size(size);
+            size = plx_write_size(size);
         }
         /* 尚无记录，不可能重复引用；先检查会话是否还有空间。 */
         if (client->topic_count >= (client->pid == getpid() ? PLXD_META_COUNT : state->client_topics)) {
@@ -1079,6 +1092,14 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             plxd_topic_destroy(state, record_index);
         }
         goto out;
+    }
+    /* 首个业务写者声明模式，订阅、网络预映射和失败的配额申请都不能抢占。 */
+    if (!record->writer_declared && client->pid != getpid() &&
+        (automatic || request->operation == PLXD_OP_INIT_TOPIC)) {
+        record->writer_declared = true;
+        if (automatic) {
+            atomic_store(&state->meta[record_index].fixed_length, (uint32_t)request->max_size + 1u);
+        }
     }
     if (!entry) {
         plxd_match_t match = plxd_match(state, record_index);
@@ -1236,7 +1257,9 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
             i = client->position[r->index] - 1u;
             plxd_topic_record_t *record = &state->topics[r->index];
             plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
-            if (r->len > ring->payload_capacity) {
+            if (r->len > ring->payload_capacity ||
+                (r->op == PLXD_SET_BEGIN &&
+                 !plx_length_matches(atomic_load(&state->meta[r->index].fixed_length), r->len))) {
                 goto out;
             }
             route = record->route;

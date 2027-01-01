@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22，v0.22.0 使用本机 v23 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -33,7 +33,8 @@
 | v0.18.0 | [b8141eb](https://github.com/LanmemXOX/plexus/commit/b8141eb952b89c81d20b15aab9e13248afdfffb9) | [按需跨机登记，独立收发配额与源内编号，双向多目标 SET。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53100524465) |
 | v0.19.0 | [18f0820](https://github.com/LanmemXOX/plexus/commit/18f08208f0f0ce9fb3007a8875e6eedd1a3ba825) | [增量订阅、批量登记、多帧调度和已确认的远端节点数查询。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53100969194) |
 | v0.20.0 | [cabcf35](https://github.com/LanmemXOX/plexus/commit/cabcf352d1de4c4cd5cd827bf2b0fd08e8ac9e68) | [多级多跳组网验收，56 个 daemon、12 万个跨机源名称和 180768 条投递关系。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53102153423) |
-| v0.21.0 | 当前版本 | [单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。](api-usage.md#事件循环) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
+| v0.21.0 | [bb122a2](https://github.com/LanmemXOX/plexus/commit/bb122a2492fe3993f523ed38b015ba2cbea01fbf) | [单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。](api-usage.md#事件循环) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53111960784) |
+| v0.22.0 | 当前版本 | [首次写入固定长度，微型状态内联和页内分配，跨机登记校验。](scale.md) | [工作流](https://github.com/LanmemXOX/plexus/actions/workflows/debug.yml) |
 
 工作流名称为 Debug Build。检查具体提交时，确认构建和回归步骤均已执行。DPDK 的 memif 验证在本地独立运行，物理网口仍待双机实测。
 

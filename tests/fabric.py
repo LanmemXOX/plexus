@@ -103,11 +103,14 @@ def run(lab, sources, width, hot, full, clients):
         assert time.monotonic() < deadline, [latest(lab, i, "demand ") for i in lab.nodes]
         time.sleep(0.25)
     assert all(r == [1] for r in call(rx, "0 0 0 0 0 0", 120))
-    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v22-{lab.tag}{i}").stat().st_size
+    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}{i}").stat().st_size
               for i in range(1, lab.count + 1)]
     page = os.sysconf("SC_PAGE_SIZE")
     assert arenas[-2:] == [page, page], arenas
-    assert sum(arenas) == (lab.count + width * sources + total) * page
+    # 64-byte variable topics use 1024-byte regions. Each daemon rounds
+    # only its own tail to a full page, plus one arena header page.
+    counts = [width] * sources + [count * size for _, count, size in ends.values()] + [0, 0]
+    assert arenas == [(1 + (n * 1024 + page - 1) // page) * page for n in counts], arenas
     emit(stage="bound", ready=ready, elapsed_s=round(time.monotonic() - started, 3),
          arena_bytes=sum(arenas), relay_data_bytes=sum(arenas[-2:]) - 2 * page)
     trials = [(1, 3 if full else 1, width), (0, 1, 1)]

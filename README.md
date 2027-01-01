@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.21.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.22.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [业务事件循环](doc/api-usage.md#事件循环)用 `plx_sub` 和 `plx_timer` 登记任务，`plx_run` 驱动回调。首次 PUB、SET 自动复用或创建 topic。
 - [大规模收发](doc/scale.md)已在回环网络验证 56 个 daemon、12 万个跨机名称和 180768 条投递关系。本机单通配模式验证两万个名称，使用 `--client-topics` 限制每个业务连接的引用数。
@@ -15,7 +15,7 @@ Plexus **v0.21.0 实验版**在 Linux 上同步 topic 的最新完整值。应�
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_sub(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　本机布局沿用 v22，新增自动初始化请求，需要同步更新应用和 daemon。网络协议 v3 和回调结构保持兼容。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup`、`capacity` 配置和 `reclaim` 开关必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　本机布局升级为 v23，更新本机库和 daemon 后重启。网络仍为 v3，按需路由的登记规格已改变，需整组升级。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup`、`capacity` 配置和 `reclaim` 开关必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 虚拟双机验证
 
@@ -48,6 +48,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.22.0 | 首次写入固定长度，微型状态内联和页内分配，跨机登记校验。 |
 | v0.21.0 | 单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。 |
 | v0.20.0 | 多级多跳组网验收，56 个 daemon、12 万个跨机源名称和 180768 条投递关系。 |
 | v0.19.0 | 增量订阅、批量登记、多帧调度和已确认的远端节点数查询。 |
@@ -127,7 +128,7 @@ return ok ? 0 : 1;
 
 `node-info/*` 只匹配带斜杠的后缀。`node-info*` 还包括 `node-info` 和 `node-info2`。跨机使用相同写法，可以配置 `export 1 node-info/*` 在初始化时登记完整名称，详见[跨机路由](doc/two-node.md#初始化时登记路由)。
 
-首次写入传实际字节数 `len`。新建时自动选用 512、1152、2048、4096 B 档，已有名称沿用原规格。容量固定，变长数据可预先用 `plx_topic_init_small` 或 `plx_topic_init` 指定上限。首次映射和跨机登记可能等待，周期敏感的任务可在进入循环前准备好写入区域。详见[容量选择](doc/api-usage.md#首次写入和容量选择)。
+直接 `plx_pub` 或 `plx_set` 创建的 topic 以首条长度为准，后续两种写入必须严格等长。4 B 位状态可传 `sizeof(uint32_t)`，4 KiB 页上可放 8 个这样的 topic。变长字符串可在首次发布前用 `plx_topic_init_small` 或 `plx_topic_init` 指定上限。首次映射和跨机登记可能等待，周期敏感的任务可在进入循环前准备好写入区域。详见[容量选择](doc/api-usage.md#首次写入和容量选择)。
 
 ## 构建
 
@@ -138,7 +139,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.21.0   # 版本化库文件
+build/lib/libplexus.so.0.22.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -181,14 +182,14 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 | 文档 | 说明 |
 | --- | --- |
-| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v22 全局 arena、4 槽 SeqLock 与通知设计 |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v23 全局 arena、4 槽 SeqLock 与通知设计 |
 | [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
 | [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
 | [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.21.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.22.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

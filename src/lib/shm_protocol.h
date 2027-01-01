@@ -20,6 +20,8 @@
  *   2026-12-31 v19 通配订阅成员列表和目录变化通知。
  *   2026-12-31 v20 允许查询每个订阅登记的初始源版本。
  *   v21 区分显式初始化与订阅自动映射，退订释放自动映射。
+ *   v22 小载荷分档与按需路由。
+ *   v23 自动初始化固定消息长度，微型状态内联，按页共享映射。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -32,7 +34,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 22u
+#define PLX_SHM_PROTOCOL_VERSION 23u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -53,9 +55,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v22"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v22.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v22.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v23"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v23.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v23.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -144,7 +146,7 @@ typedef struct plx_shm_slot_s {
     _Atomic uint64_t age_ns;
     _Atomic uint64_t source_version;
     _Atomic uint64_t source_boot;
-    uint8_t pad[8];
+    _Atomic uint64_t inline_data; /* 1–8 B 直接复用槽头末尾的字。 */
     _Atomic uint64_t payload[];
 } plx_shm_slot_t;
 
@@ -172,7 +174,7 @@ typedef struct plx_shm_ring_s {
 
     /* 全局单调发布版本号（读者游标与防慢写者回写）。 */
     _Alignas(64) _Atomic uint64_t pub_seq;
-    uint8_t reserved_seq[56];
+    _Alignas(8) uint8_t reserved_seq[56];
 } plx_shm_ring_t;
 
 /* memfd 中的独立通知表。索引与 daemon 目录一致。 */
@@ -194,7 +196,8 @@ typedef struct plx_meta_s {
     _Atomic uint64_t filter_boot;
     _Atomic uint64_t filter_floor;
     _Atomic uint64_t watch_revision;
-    uint8_t reserved_stats[24];
+    _Atomic uint32_t fixed_length; /* 0 表示变长，否则为首次长度 + 1，含空消息。 */
+    uint8_t reserved_stats[20];
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
@@ -257,9 +260,32 @@ typedef struct plx_set_slot_s {
 #define PLX_SHM_REGION_BYTES (PLX_SHM_SET_OFFSET + sizeof(plx_set_slot_t) + PLX_MAX_PAYLOAD)
 _Static_assert(offsetof(plx_shm_slot_t, payload) == 64u && sizeof(plx_shm_slot_t) == 64u, "slot header");
 
+/* 区域规格只决定内存布局，实际写入长度另行校验。 */
+static inline uint64_t plx_write_size(uint64_t len)
+{
+    if (len <= 8u) {
+        return len ? len : 1u;
+    }
+    if (len <= 256u) {
+        return len <= 64u ? 64u : 256u;
+    }
+    if (len <= 512u) {
+        return 512u;
+    }
+    if (len <= 1152u) {
+        return 1152u;
+    }
+    return len <= 2048u ? 2048u : 65536u;
+}
+
+static inline bool plx_length_matches(uint32_t fixed, size_t len)
+{
+    return !fixed || len == fixed - 1u;
+}
+
 static inline bool plx_small(uint64_t size)
 {
-    return size == 64u || size == 256u || size == 512u || size == 1152u || size == 2048u;
+    return (size && size <= 8u) || size == 64u || size == 256u || size == 512u || size == 1152u || size == 2048u;
 }
 
 static inline uint32_t plx_payload_limit(uint64_t size)
@@ -269,18 +295,34 @@ static inline uint32_t plx_payload_limit(uint64_t size)
 
 static inline size_t plx_ring_bytes(uint64_t size)
 {
+    if (size && size <= 8u) {
+        return sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t);
+    }
     return sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) +
            sizeof(plx_set_slot_t) + (PLX_SHM_SLOT_COUNT + 1u) * plx_payload_limit(size);
 }
 
+/* 页内分配要求区域为 2 的整次幂，一个区域不跨页。 */
+static inline size_t plx_subpage_bytes(uint64_t size)
+{
+    if (!plx_small(size) || size > 256u) {
+        return 0u;
+    }
+    return size <= 8u ? 512u : size <= 64u ? 1024u : 2048u;
+}
+
 static inline plx_shm_slot_t *plx_slot(plx_shm_ring_t *ring, size_t index)
 {
-    return (plx_shm_slot_t *)((uint8_t *)(ring + 1) + index *
-                             (sizeof(plx_shm_slot_t) + ring->payload_capacity));
+    size_t tail = ring->payload_capacity <= 8u ? 0u : ring->payload_capacity;
+    return (plx_shm_slot_t *)((uint8_t *)(ring + 1) + index * (sizeof(plx_shm_slot_t) + tail));
 }
 
 static inline plx_set_slot_t *plx_shm_set_slot(plx_shm_ring_t *ring)
 {
+    /* 微型状态仍保留独立 SET 槽，不覆盖 PUB 快照。 */
+    if (ring->payload_capacity <= 8u) {
+        return (plx_set_slot_t *)(void *)ring->reserved_seq;
+    }
     return (plx_set_slot_t *)plx_slot(ring, PLX_SHM_SLOT_COUNT);
 }
 

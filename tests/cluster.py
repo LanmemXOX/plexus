@@ -677,6 +677,7 @@ def routing(lab):
     # First SET must discover the existing wildcard and use the legacy layout.
     assert a("set", first, 7, 1, 0) == a("wait", first, 1000) == 0
     assert a("init", first) == 0
+    assert a("publish", first, 9, 2) == a("set", first, 9, 0, 0) == -1
     assert b("poll", 1000) == [1, [[first, 1, "07", "07"]]]
     assert a("publish", second, 8, 1) == a("init", second) == 0
     assert b("poll", 1000) == [1, [[second, 1, "08", "08"]]]
@@ -1157,7 +1158,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v22-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}1")
         with arena.open("rb") as f:
             f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096

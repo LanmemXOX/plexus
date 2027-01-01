@@ -43,8 +43,18 @@ def first_write(lab):
         assert tx("publish", "auto/state", 18, 513) == 0
         for client in (b, c):
             assert client("poll", 1000) == [1, [["auto/state", 513, "12" * 32, "12"]]]
-        assert other("publish", "auto/state", 19, 8) == 0
+        assert other("publish", "auto/state", 19, 8) == -1
         assert other("small", "auto/state", 1152) == 0
+        assert other("set", "auto/state", 19, 512, 0) == -1
+        assert tx("publish", "auto/flags", 0x55, 4) == 0
+        assert other("set", "auto/flags", 0, 3, 0) == -1
+        for client in (b, c):
+            assert client("poll", 1000) == [1, [["auto/flags", 4, "55" * 4, "55"]]]
+        assert other("set", "auto/flags", 0xaa, 4, 0) == 0
+        assert other("wait", "auto/flags", 1000) == 0
+        for client in (b, c):
+            assert client("poll", 1000) == [1, [["auto/flags", 4, "aa" * 4, "aa"]]]
+            assert client("snapshot", "auto/flags")[1] == "55" * 4
         print("PASS first automatic PUB/SET, two targets, delayed binding and existing size")
     finally:
         wire.close()

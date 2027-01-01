@@ -258,8 +258,8 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
         cfg->catalog ^= UINT64_C(0xef39b8225888f34d) ^ cfg->domains;
     }
     if (cfg->demand) {
-        /* Quotas are local. Only the routing mode is part of the catalog. */
-        cfg->catalog ^= UINT64_C(0xb12c19aedaa83192);
+        /* 定长 BIND 需要双方识别相同的规格编码。各节点配额仍独立。 */
+        cfg->catalog ^= UINT64_C(0xb12c19aedaa83193);
     }
     if (cfg->capacity != 64u || cfg->reclaim_us) {
         cfg->catalog ^= UINT64_C(0xcc9d2fb367861700) + cfg->capacity + (cfg->reclaim_us ? 256u : 0u);

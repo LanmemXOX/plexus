@@ -54,9 +54,9 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 21u
+#define PLX_VERSION_MINOR 22u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.21.0"
+#define PLX_VERSION_STRING "0.22.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -146,7 +146,7 @@ void plx_close(plx_ctx_t *plx);
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
-/* 显式指定小载荷上限，可选 64、256、512、1152 和 2048 字节。 */
+/* 显式指定变长载荷上限，可选 1 至 8、64、256、512、1152 和 2048 字节。 */
 int plx_topic_init_small(plx_ctx_t *plx, const char *topic, size_t payload_limit);
 
 /* 已确认接管此源的远端节点数，不含本机。瞬时快照，错误返回负数。 */
@@ -161,8 +161,9 @@ int plx_topic_targets(plx_ctx_t *plx, const char *topic);
  * 返回值：成功返回 PLX_OK；参数非法或写入路径失败返回 PLX_ERR_* 负数错误码。
  *         没有可覆盖的槽位时返回 PLX_ERR_BUSY（其余槽被暂停/未回收写者独占，
  *         或只剩最后一个已提交样本），发布不因订阅者慢而阻塞。
- * 备注：首次 PUB 或 SET 复用已有规格，新建按 len 选 512、1152、2048、4096 B。
- *       传统网络路由固定 4096 B 载荷。超容量不会扩容，大对象需预先初始化。
+ * 备注：直接 PUB 或 SET 创建时按 len 定长，后续两种操作均须等长，含 0 字节。
+ *       显式初始化创建的区域允许在上限内变长。重复初始化不能修改既有规则。
+ *       传统网络路由的物理容量仍为 4096 B，大对象需预先初始化。
  *       首次映射会访问 daemon，网络源发现最多等待一个租约。
  *       无论有没有订阅者都写入 ring；订阅者只取最新可读值，
  *       不保证逐条收到，也不记录 gap。

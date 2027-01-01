@@ -40,8 +40,9 @@ def compact(lab):
     tx, rx = lab.app(1), lab.app(1)
     for i in range(20000):
         assert tx("small", f"tiny/{i}", 64) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v22-{lab.tag}1").stat()
-    assert arena.st_size == 20001 * os.sysconf("SC_PAGE_SIZE")
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}1").stat()
+    page = os.sysconf("SC_PAGE_SIZE")
+    assert arena.st_size == page * (1 + (20000 * 1024 + page - 1) // page)
     assert rx("subscribe", "tiny/*") > 0
     assert rx("poll", 0) == [0, []]
     start = time.monotonic()
@@ -71,6 +72,61 @@ def compact(lab):
     print(f"PASS 20000 compact topics, arena {arena.st_size} B, 100 sparse PUB/poll RPCs {elapsed:.3f}s")
 
 
+def flags(lab):
+    page = os.sysconf("SC_PAGE_SIZE")
+    count = 20000
+    expected = page * (1 + (count * 512 + page - 1) // page)
+    lab.start(1, client_topics=count, arena_bytes=expected)
+    tx, rx = lab.app(1), lab.app(1)
+    sub = rx("subscribe", "flags/*")
+    assert sub > 0
+    for i in range(count):
+        assert tx("publish", f"flags/{i}", i % 256, 4) == 0
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}1").stat()
+    assert arena.st_size == expected
+    seen = set()
+    while len(seen) < count:
+        rc, rows = rx("poll", 500)
+        assert rc == 1
+        for name, length, data, _ in rows:
+            i = int(name.split("/")[1])
+            assert i not in seen and length == 4 and data == f"{i % 256:02x}" * 4
+            seen.add(i)
+    assert rx("unsubscribe", sub) == 0
+    assert rx("subscribe", "flags/0") > 0 and rx("poll", 0) == [0, []]
+    assert tx("set", "flags/0", 11, 4, 0) == 0
+    assert rx("poll", 500) == [1, [["flags/0", 4, "0b" * 4, "0b"]]]
+    assert tx("wait", "flags/0", 500) == 0
+    assert tx("snapshot", "flags/0")[1] == "00" * 4
+    print(f"PASS {count} automatic 4 B topics, arena {arena.st_size} B, allocated {arena.st_blocks * 512} B")
+
+
+def reuse(lab):
+    page = os.sysconf("SC_PAGE_SIZE")
+    lab.start(1, arena_bytes=2 * page)
+    a, b, rx = [lab.app(1) for _ in range(3)]
+    assert a("publish", "keep", 65, 4) == 0
+    assert b("publish", "replace", 66, 4) == 0
+    for i in range(2, page // 512):
+        assert a("publish", f"pad/{i}", i % 256, 4) == 0
+    keep = rx("subscribe", "keep")
+    other = rx("subscribe", "replace")
+    assert keep > 0 and other > 0 and rx("snapshot", "keep")[1] == "41" * 4
+    assert rx("unsubscribe", other) == 0
+    assert a("publish", "overflow", 0, 4) == -2
+    b.process.kill()
+    b.process.wait(timeout=3)
+    # A new generation can use a different length, even at the same offset.
+    from cluster import wait
+    wait(lambda: a("publish", "replace", 88, 8) == 0)
+    assert rx("subscribe", "replace") > 0
+    assert rx("snapshot", "replace")[1] == "58" * 8
+    assert a("publish", "keep", 99, 4) == 0
+    assert rx("poll", 500) == [1, [["keep", 4, "63" * 4, "63"]]]
+    assert rx("unsubscribe", keep) == 0 and rx("snapshot", "replace")[1] == "58" * 8
+    print("PASS packed page remains valid across unsubscribe, crash, quota failure and reuse")
+
+
 def quota(lab):
     lab.start(1, client_topics=2)
     tx, extra, rx = (lab.app(1) for _ in range(3))
@@ -85,3 +141,5 @@ if __name__ == "__main__":
     run(local, 1)
     run(quota, 1)
     run(compact, 1)
+    run(flags, 1)
+    run(reuse, 1)

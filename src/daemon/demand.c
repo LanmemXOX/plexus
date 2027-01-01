@@ -11,6 +11,8 @@
 #define BODY (PLXD_MTU - HEADER - 8u)
 #define RETRY_US 20000u
 #define SAMPLE_HEADER 20u
+/* BIND 的规格字段高位标识定长，其余位是字节数，包括 0。 */
+#define FIXED_SIZE UINT32_C(0x80000000)
 #define AGE_LIMIT UINT64_C(0xffffffffffff)
 #define SAMPLE_BURST 28u
 _Static_assert(BODY - SAMPLE_HEADER == PLX_SET_REMOTE_MAX, "maximum data payload");
@@ -18,7 +20,7 @@ _Static_assert(BODY - SAMPLE_HEADER == PLX_SET_REMOTE_MAX, "maximum data payload
 
 typedef struct source_s {
     char name[PLX_MAX_TOPIC + 1u];
-    unsigned route, size;
+    unsigned route, size, wire_size;
     plx_shm_topic_t *mapped;
     struct edge_s *targets;
     plx_meta_t *first_write;
@@ -36,7 +38,7 @@ typedef struct edge_s {
 
 typedef struct mirror_s {
     plx_shm_topic_t *mapped;
-    unsigned route, size;
+    unsigned route, size, fixed;
     uint64_t boot, version, command, serial;
     int status;
 } mirror_t;
@@ -172,6 +174,8 @@ void plxd_demand_register(plxd_net_t *n, const char *name, int route, uint64_t s
             first_write->discovery_ms = (uint32_t)(n->cfg.lease_us / 1000u);
         }
         src->size = (unsigned)size;
+        uint32_t fixed = first_write ? atomic_load(&first_write->fixed_length) : 0u;
+        src->wire_size = fixed ? FIXED_SIZE | (fixed - 1u) : src->size;
         src->route = (unsigned)route;
         strcpy(src->name, name);
         d->by_route[route] = src;
@@ -414,7 +418,15 @@ static int install(plxd_net_t *n, unsigned peer, unsigned wire, uint64_t serial,
 {
     demand_t *d = n->demand;
     session_t *p = &d->peers[peer];
-    unsigned owner = 0;
+    unsigned owner = 0, fixed = 0;
+    if (size & FIXED_SIZE) {
+        size &= ~FIXED_SIZE;
+        if (size > PLX_MAX_PAYLOAD) {
+            return PLX_ERR_INVAL;
+        }
+        fixed = size + 1u;
+        size = (unsigned)plx_write_size(size);
+    }
     if (!wire || wire > PLXD_META_COUNT || (size != 65536u && !plx_small(size)) ||
         !plx_internal_valid_topic(name, NULL) || !plxd_owner(&n->cfg, name, &owner) ||
         owner != peer || !plxd_sets_wanted(n->sets, name, serial)) {
@@ -445,7 +457,10 @@ static int install(plxd_net_t *n, unsigned peer, unsigned wire, uint64_t serial,
         d->mirrors[route] = m;
     }
     if (m->boot != n->boots[peer]) {
-        *m = (mirror_t){.boot = n->boots[peer], .mapped = mapped, .route = route, .size = size};
+        *m = (mirror_t){.boot = n->boots[peer], .mapped = mapped, .route = route,
+                        .size = size, .fixed = fixed};
+    } else if (m->size != size || m->fixed != fixed) {
+        return PLX_ERR_INVAL;
     }
     p->pages[page][(wire - 1u) % 256u] = m;
     m->serial = serial;
@@ -474,7 +489,7 @@ static void send_bindings(plxd_net_t *n, unsigned id)
                 }
                 uint8_t *item = b + used;
                 put(item, e->source->route, 4u);
-                put(item + 4, e->source->size, 4u);
+                put(item + 4, e->source->wire_size, 4u);
                 put(item + 8, e->floor, 8u);
                 put(item + 16, e->serial, 8u);
                 item[24] = (uint8_t)len;
@@ -595,7 +610,8 @@ static bool receive_command(plxd_net_t *n, unsigned id, unsigned type, uint64_t 
                plxd_sets_ack(n->sets, wire, id, seq, serial, -(int)b[12]);
     }
     mirror_t *m = lookup(&n->demand->peers[id], wire);
-    if (!m || seq < m->command || len - 12u > plx_payload_limit(m->size)) {
+    if (!m || seq < m->command || len - 12u > plx_payload_limit(m->size) ||
+        !plx_length_matches(m->fixed, len - 12u)) {
         return false;
     }
     if (type == CANCEL) {
@@ -698,7 +714,7 @@ static bool receive_sample(plxd_net_t *n, unsigned id, const uint8_t *b, size_t 
         mirror_t *m = lookup(p, (unsigned)get(b + off, 4u));
         size_t size = (size_t)get(b + off + 18, 2u);
         if (!m || !get(b + off + 4, 8u) || size > plx_payload_limit(m->size) ||
-            size > len - off - SAMPLE_HEADER) {
+            !plx_length_matches(m->fixed, size) || size > len - off - SAMPLE_HEADER) {
             return false;
         }
         off += SAMPLE_HEADER + size;

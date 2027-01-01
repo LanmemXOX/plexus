@@ -1,4 +1,4 @@
-# v0.21.0 检查入口
+# v0.22.0 检查入口
 
 保留原工作流触发条件。手动触发或提交信息第二行起有独立的 `action: debug` 行时，执行以下检查。
 
@@ -10,7 +10,7 @@
 6. 严格原子拷贝及 ASan/UBSan 构建的 daemon 单独执行 `tests/cluster.py --review`、`tests/mesh.py`、`tests/capacity.py` 与 `tests/demand.py`。
 7. DPDK 在具备开发环境的机器上单独运行 `make dpdk` 和 `PLX_BUILD=build-dpdk python3 tests/cluster.py --memif`。不把未运行的硬件测试计为通过。
 
-`python3 tests/scale.py` 检查普通规格一万项、小规格两万项、混合 SET/PUB 及配额回滚。
+`python3 tests/scale.py` 检查普通规格一万项、小规格两万项、另两万个 4 B 定长状态、页内复用与崩溃重建、混合 SET/PUB 及配额回滚。
 
 `python3 tests/demand.py` 验证自动创建后的首条 PUB 和多目标 SET、延迟绑定、双向多目标 SET、单目标回执丢失、应用重启、1 万源选择性导入、批处理和断链重连。
 
