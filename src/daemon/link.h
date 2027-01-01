@@ -65,6 +65,9 @@ typedef struct plxd_policy_s {
 } plxd_policy_t;
 
 typedef struct plxd_config_s {
+    bool enabled, quiet;
+    uint64_t arena_bytes, client_bytes;
+    unsigned client_topics;
     unsigned local, leader, cpu;
     unsigned capacity, pages;
     bool demand;
@@ -102,7 +105,7 @@ typedef struct plxd_link_s {
 } plxd_link_t;
 
 /* Configuration, UDP and optional user-space PMD transport. */
-bool plxd_parse_config(plxd_config_t *cfg, const char *file);
+bool plxd_parse_config(plxd_config_t *cfg, const char *file, bool legacy);
 bool plxd_link_open(plxd_link_t *link, const plxd_config_t *cfg);
 void plxd_link_close(plxd_link_t *link);
 bool plxd_link_send(plxd_link_t *link, unsigned dst, const uint8_t *bytes, size_t size);

@@ -148,7 +148,7 @@ class Lab:
         return (self.path / f"{i}.log").read_text()
 
     def start(self, i, mask=1, demo=False, control=False, routes=None, exports=(), network=False,
-              extra=(), candidates=None, timer=(40, 280), authority=1, **kw):
+              extra=(), candidates=None, timer=(40, 280), authority=1, config=None, **kw):
         cfg = self.path / f"{i}.conf"
         lines = []
         for j in range(1, self.count + 1):
@@ -176,9 +176,13 @@ class Lab:
             role = "server" if i == 1 else "client"
             cpu = sorted(os.sched_getaffinity(0))[i - 1]
             lines.append(f"dpdk {cpu} net_memif0,role={role},socket={self.tag},mac=02:00:00:00:00:0{i}")
+        if config is not None:
+            lines.insert(0, "network " + config)
         lines.extend(extra)
         cfg.write_text("\n".join(lines) + "\n")
         args = [BIN] if kw and not network else [BIN, "--net", cfg]
+        if config is not None:
+            args = [BIN, "--config", cfg]
         for k, v in kw.items():
             args += ["--" + k.replace("_", "-"), str(v)]
         with (self.path / f"{i}.log").open("w") as log:
@@ -1503,6 +1507,51 @@ def review_worker(lab):
     print("PASS network worker independent of per-client quota")
 
 
+def config_network(lab):
+    # The same entry point selects a Linux device or the memif PMD.
+    extra = [] if PMD else ["device lo"]
+    for i in (1, 2):
+        lab.start(i, config="on", extra=extra)
+    tx, rx = lab.app(1), lab.app(2)
+    wait(lambda: all("allowed=1" in lab.log(i) for i in (1, 2)))
+    assert rx("subscribe", "x") > 0
+    assert tx("publish", "x", 5, 4) == 0
+    assert rx("poll", 1500) == [1, [["x", 4, "05" * 4, "05"]]]
+    assert tx("set", "x", 8, 4, 0) == tx("wait", "x", 1000) == 0
+    assert rx("poll", 1500) == [1, [["x", 4, "08" * 4, "08"]]]
+    assert tx("set", "x", 8, 3, 0) == -1
+    print("PASS --config network on", "DPDK memif" if PMD else "UDP device lo", "PUB and SET")
+
+
+def review_config(lab):
+    cfg = lab.path / "invalid.conf"
+    for text in ("", "network maybe", "network off\0tail", "network on", "network off\nnetwork on",
+                 "network off\nunknown value", "network off\nclient-topics 0",
+                 "network off\nquiet on\nquiet off", "network off\ndevice lo\ndpdk 0 test",
+                 "network off\nclient-bytes -1", "network off\narena-bytes 99999999999",
+                 "network on\nnode 1 127.0.0.1 1\npeer 2 127.0.0.1 2\ndomain 1 1\ndevice plx-no-port",
+                 "network on\nnode 1 192.0.2.1 1\npeer 2 127.0.0.1 2\ndomain 1 1\ndevice lo"):
+        cfg.write_text(text + "\n")
+        result = sp.run([BIN, "--config", cfg], env=lab.env(1), capture_output=True, timeout=3)
+        assert result.returncode == 1 and b"arena ready" not in result.stdout, (text, result)
+    cfg.write_text("network off\n")
+    for args in (["--net", cfg, "--config", cfg], ["--config", lab.path / "missing.conf"]):
+        result = sp.run([BIN, *args], env=lab.env(1), capture_output=True, timeout=3)
+        assert result.returncode == 1, (args, result)
+    # The disabled network must not access the missing interface or bind a port.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
+        busy.bind(("127.0.0.1", lab.ports[1]))
+        lab.start(1, config="off", extra=["device plx-no-port", "client-topics 1",
+                   "client-bytes 8", "arena-bytes 131072", "quiet on"], client_topics=2)
+        assert "network=off" in lab.log(1)
+        tx, rx = lab.app(1), lab.app(1)
+        assert rx("subscribe", "x") > 0 and tx("publish", "x", 7, 4) == 0
+        assert rx("poll", 500) == [1, [["x", 4, "07" * 4, "07"]]]
+        assert tx("publish", "y", 1, 5) == -7
+        assert tx("publish", "y", 1, 4) == 0 and tx("publish", "z", 1, 4) == -7
+    print("PASS --config network off, no port access, local limits, CLI overrides and invalid files")
+
+
 def memory(lab):
     lab.start(1, client_bytes=2200000, arena_bytes=131072)
     a, b = lab.app(1), lab.app(1)
@@ -1528,13 +1577,15 @@ if __name__ == "__main__":
     if "--client" in sys.argv:
         client_loop()
     else:
-        cases = [(routing, 2), (routing_late_poll, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
+        cases = [(config_network, 2), (routing, 2), (routing_late_poll, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+            cases.extend([(review_config, 2), (routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (review_disconnect, 1), (review_quota, 1), (review_offline, 3),
                           (review_worker, 2), (review_unpolled, 1), (review_overflow, 2), (memory, 1), (admission_only, 2), (growth, 1)])
+        if "--config" in sys.argv:
+            cases = [(case, count) for case, count in cases if case in (config_network, review_config)]
         if "--virtual" in sys.argv:
             cases = [(case, count) for case, count in cases
                      if case.__name__.startswith("routing") or

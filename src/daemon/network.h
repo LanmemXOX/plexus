@@ -7,8 +7,8 @@
 
 typedef struct plxd_net_s plxd_net_t;
 
-/* Parse a static cluster and start its worker. NULL indicates failure. */
-plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets, bool quiet);
+/* Start the worker with a validated startup configuration. */
+plxd_net_t *plxd_net_start(const plxd_config_t *cfg, plxd_sets_t *sets, bool quiet);
 /* Signed topic ID: positive export, negative import, zero local. */
 int plxd_net_plan(const plxd_net_t *net, const char *topic, int *route, unsigned *owner,
                   unsigned index, uint64_t *size, bool automatic);

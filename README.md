@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.22.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.23.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [业务事件循环](doc/api-usage.md#事件循环)用 `plx_sub` 和 `plx_timer` 登记任务，`plx_run` 驱动回调。首次 PUB、SET 自动复用或创建 topic。
 - [大规模收发](doc/scale.md)已在回环网络验证 56 个 daemon、12 万个跨机名称和 180768 条投递关系。本机单通配模式验证两万个名称，使用 `--client-topics` 限制每个业务连接的引用数。
@@ -34,11 +34,13 @@ make -j4 debug
 make check
 ```
 
-单机使用 `build/bin/plexusd`。两台设备使用相同的构建，先将 `examples/a.conf` 和 `examples/b.conf` 的 IPv4 地址换成实验口地址。A 和 B 分别执行对应一列，daemon 保持运行，应用在新终端启动。
+单机可直接运行 `build/bin/plexusd`，或通过 `build/bin/plexusd --config examples/local.conf` 加载本机配额。配置文件用 `network off` 关闭网络，`network on` 启用组网。启动时读取一次，修改后重启 daemon。旧的 `--net` 入口继续可用。参见[启动配置](doc/two-node.md#启动配置)。
+
+两台设备使用相同的构建，先将 [a.conf](examples/a.conf) 和 [b.conf](examples/b.conf) 的 IPv4 地址换成实验口地址，按需取消 `device` 行的注释并填写本机接口名。A 和 B 分别执行对应一列，daemon 保持运行，应用在新终端启动。
 
 | 顺序 | A | B |
 | --- | --- | --- |
-| 1 | `build/bin/plexusd --net examples/a.conf` | `build/bin/plexusd --net examples/b.conf` |
+| 1 | `build/bin/plexusd --config examples/a.conf` | `build/bin/plexusd --config examples/b.conf` |
 | 2 | 等两端出现 `members=3` | `build/bin/plxsync b` |
 | 3 | `build/bin/plxsync a` | 等待最终序号 10000 |
 
@@ -48,6 +50,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.23.0 | 统一启动配置、入网开关、网口校验以及本机配额。 |
 | v0.22.0 | 首次写入固定长度，微型状态内联和页内分配，跨机登记校验。 |
 | v0.21.0 | 单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。 |
 | v0.20.0 | 多级多跳组网验收，56 个 daemon、12 万个跨机源名称和 180768 条投递关系。 |
@@ -139,7 +142,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.22.0   # 版本化库文件
+build/lib/libplexus.so.0.23.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -189,7 +192,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.22.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.23.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

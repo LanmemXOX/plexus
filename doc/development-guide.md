@@ -1,8 +1,10 @@
-# Plexus v0.22.0 开发指南
+# Plexus v0.23.0 开发指南
 
 ## 1. 当前目标
 
 普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v23](shared-memory-design.md)。
+
+`plexusd --config 文件路径` 通过 `link.c` 读取[启动配置](two-node.md#启动配置)，`main.c` 在创建资源前合并命令行参数。仅在启用网络时把验证后的配置交给 `plxd_net_start`。网络线程不再重复读文件。
 
 ## 2. 分层
 

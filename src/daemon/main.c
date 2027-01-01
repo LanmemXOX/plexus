@@ -1559,6 +1559,8 @@ int main(int argc, char **argv)
 {
     static plxd_state_t state;
     const char *file = NULL;
+    static plxd_config_t cfg;
+    bool legacy = false;
     char *end = NULL;
     int arg;
     uint64_t value;
@@ -1576,9 +1578,6 @@ int main(int argc, char **argv)
     state.lock_fd = -1;
     state.arena_fd = -1;
     state.meta_fd = -1;
-    state.arena_limit = PLXD_MAX_ARENA_BYTES;
-    state.client_limit = UINT64_MAX;
-    state.client_topics = PLXD_META_COUNT;
     state.listen_fd = -1;
     for (arg = 1; arg < argc; arg += 2) {
         if (!strcmp(argv[arg], "--quiet")) {
@@ -1587,10 +1586,15 @@ int main(int argc, char **argv)
             continue;
         }
         if (arg + 1 >= argc) {
-            fprintf(stderr, "usage: plexusd [--quiet] [--net file] [--client-bytes n] [--client-topics n] [--arena-bytes n]\n");
+            fprintf(stderr, "usage: plexusd [--quiet] [--config file | --net file] [--client-bytes n] [--client-topics n] [--arena-bytes n]\n");
             goto out;
         }
-        if (!strcmp(argv[arg], "--net") && !file) {
+        if (!strcmp(argv[arg], "--config") || !strcmp(argv[arg], "--net")) {
+            if (file) {
+                fprintf(stderr, "plexusd: specify only one --config or --net file\n");
+                goto out;
+            }
+            legacy = !strcmp(argv[arg], "--net");
             file = argv[arg + 1];
             continue;
         }
@@ -1608,6 +1612,24 @@ int main(int argc, char **argv)
         } else {
             goto out;
         }
+    }
+    /* Read once before creating any resources. CLI limits override file defaults. */
+    if (file && !plxd_parse_config(&cfg, file, legacy)) {
+        goto out;
+    }
+    if (cfg.arena_bytes > PLXD_VIEW_LIMIT) {
+        fprintf(stderr, "plexusd: arena-bytes exceeds the platform limit\n");
+        goto out;
+    }
+    state.quiet |= cfg.quiet;
+    if (!state.arena_limit) {
+        state.arena_limit = cfg.arena_bytes ? cfg.arena_bytes : PLXD_MAX_ARENA_BYTES;
+    }
+    if (!state.client_limit) {
+        state.client_limit = cfg.client_bytes ? cfg.client_bytes : UINT64_MAX;
+    }
+    if (!state.client_topics) {
+        state.client_topics = cfg.client_topics ? cfg.client_topics : PLXD_META_COUNT;
     }
     for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
         state.clients[index].fd = -1;
@@ -1730,13 +1752,13 @@ int main(int argc, char **argv)
     if (!state.sets) {
         goto out;
     }
-    if (file != NULL) {
-        state.net = plxd_net_start(file, state.sets, state.quiet);
+    if (cfg.enabled) {
+        state.net = plxd_net_start(&cfg, state.sets, state.quiet);
         if (state.net == NULL) {
             goto out;
         }
     } else {
-        printf("plexusd: arena ready, page_size=%zu\n", state.page_size);
+        printf("plexusd: arena ready, page_size=%zu network=off\n", state.page_size);
     }
     rv = plxd_serve(&state);
     result = (rv == PLX_OK) ? 0 : 1;

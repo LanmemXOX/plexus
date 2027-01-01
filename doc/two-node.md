@@ -1,6 +1,6 @@
 # 两台 Linux 设备的共享状态实验
 
-v0.22.0 实验版。每台设备有一个独立实验口，管理网口不参与实验。示例采用静态节点地址、导出规则和唯一应答者。只能在受控链路上使用，配置匹配、源地址检查、租约和版本号都不提供身份认证或加密。
+v0.23.0 实验版。每台设备有一个独立实验口，管理网口不参与实验。示例采用静态节点地址、导出规则和唯一应答者。只能在受控链路上使用，配置匹配、源地址检查、租约和版本号都不提供身份认证或加密。
 
 ## 先在一台机器验证
 
@@ -17,12 +17,43 @@ make check
 
 `offers` 统计源端发送路由声明的尝试次数。`reads` 是网络线程采样读取共享区域的次数。`reused` 是同一采样周期复用已读取结果的次数，包括未取得样本的情况。单个名称对应多个目标时，同一周期共享读取结果，发送游标、限频和确认仍按目标分别维护。下一周期重新取最新值。
 
+## 启动配置
+
+`plexusd --config 文件路径` 在初始化共享内存和网络线程之前读取文件。每行一条指令，`#` 后面是注释，修改文件后重启生效。没有配置参数时只提供本机共享内存服务。`--net 文件路径` 兼容旧配置，未声明 `network` 时默认开启网络。两个参数不可同时使用。
+
+| 指令 | 含义 |
+| --- | --- |
+| `network off` | 仅启动本机服务。允许保留既有网络参数，不打开 UDP 或 DPDK 端口，不要求网口存在 |
+| `network on` | 加入实验网络。`--config` 模式必须明确指定一次 on 或 off |
+| `device enp3s0` | 单个 Linux UDP 实验网口。启动时要求 `node` 所填 IPv4 地址属于此接口，再绑定接口和地址。未指定设备时按源 IPv4 绑定 UDP，由操作系统选路 |
+| `dpdk 2 0000:03:00.0` | 在支持 DPDK 的构建中使用一个指定端口。与 `device` 互斥。邻居还需配置 MAC |
+| `arena-bytes 1073741824` | 本机数据文件的容量上限，默认 1 GiB |
+| `client-topics 65536` | 每个业务连接可持有的具体名称数量，范围为 1 到 65536 |
+| `client-bytes 268435456` | 每个业务连接按申请规格计费的字节上限，默认不另限制 |
+| `quiet on` | 关闭周期性统计输出，仍报告启动结果 |
+
+命令行的同名配额和 `--quiet` 优先。配置文件缺失、未知指令、重复开关、相互冲突的设备配置会让启动失败。网络关闭时仍校验指令语法。当前每个 daemon 使用一个网络接口，多个邻居仍可通过这个接口接入。尚未实现网络身份认证。
+
+本机模式可直接复制 [local.conf](../examples/local.conf)。以下为两台设备中 A 的最小例子。B 使用相同的域、topic 归属和同步周期，对换 `node` 与 `peer` 并填写 B 的实验网口名。
+
+```text
+network on
+device enp3s0
+node 1 192.168.77.1 47600
+peer 2 192.168.77.2 47600
+domain 1 0x1
+export 1 node-info/*
+sync 1000 200
+```
+
+`python3 -Bu tests/cluster.py --config` 使用本机回环口验证开关、网口校验、配置错误、配额和跨节点 PUB、SET。DPDK 虚拟端口可用 `PLX_BUILD=build-dpdk python3 -Bu tests/cluster.py --config --memif` 单独验证。
+
 ## 两机首次运行
 
 1. 两台机器用同一份源码执行 `make -j4 debug`。将 [a.conf](../examples/a.conf) 和 [b.conf](../examples/b.conf) 中的 IP 改成实验口实际 IPv4 地址。默认端口为 47600。使用内核 UDP 时应在各自配置里另加一行 `device 实际接口名`，明确绑定实验口。程序不会修改接口或路由。
-2. A 运行 `build/bin/plexusd --net examples/a.conf`，B 运行 `build/bin/plexusd --net examples/b.conf`，保留这两个终端。看到 `network=ready` 仅表示本地就绪。等两端日志都出现 `members=3`、对应 peer 的 `allowed=1` 后开始实验。
+2. A 运行 `build/bin/plexusd --config examples/a.conf`，B 运行 `build/bin/plexusd --config examples/b.conf`，保留这两个终端。看到 `network=ready` 仅表示本地就绪。等两端日志都出现 `members=3`、对应 peer 的 `allowed=1` 后开始实验。
 3. 在 B 的另一个终端先启动 `build/bin/plxsync b`，再在 A 运行 `build/bin/plxsync a`。B 最多等待 60 秒。A 每轮发布两个 256 B topic，共 10,000 轮。B 订阅两者并把收到的姿态原样放入 `controller.status`。A 使用自己的单调时钟计算已收到回显的 RTT。两端应出现 `final=10000`。统计只包含观察到的更新，echo 数可以显著小于 10,000。
-4. 单机业务仍可直接运行 `build/bin/plexusd`。不指定 `--net` 时不创建网络线程。指定网络配置但删掉两端的 `sync` 行时，停止 EXT 采样，仍可使用订阅传播和显式 `plx_set`，此时不要运行等待状态回显的示例。
+4. 单机业务仍可直接运行 `build/bin/plexusd`。无配置参数或 `network off` 时不创建网络线程。指定网络配置但删掉两端的 `sync` 行时，停止 EXT 采样，仍可使用订阅传播和显式 `plx_set`，此时不要运行等待状态回显的示例。
 
 ```text
 A 进程 → A 的 data ring → A 的网络线程 → 实验链路 → B 的网络线程 → B 的镜像 ring

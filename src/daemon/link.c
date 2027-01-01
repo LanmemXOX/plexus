@@ -5,6 +5,7 @@
 #include "lib/internal.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -194,23 +195,65 @@ static int plxd_compare_rules(const void *a, const void *b)
            x->owner < y->owner ? -1 : 1;
 }
 
+static bool plxd_switch(const char *text, bool *value)
+{
+    if (!strcmp(text, "on")) {
+        *value = true;
+    } else if (!strcmp(text, "off")) {
+        *value = false;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* Linux can bind an address assigned to another interface. Reject this
+ * combination so a typo cannot silently select an unusable experiment port. */
+static bool plxd_device_address(const plxd_config_t *cfg)
+{
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) {
+        perror("plexusd: getifaddrs");
+        return false;
+    }
+    bool found = false;
+    for (struct ifaddrs *p = list; p; p = p->ifa_next) {
+        if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET &&
+            !strcmp(p->ifa_name, cfg->device) &&
+            ((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr ==
+            cfg->addr[cfg->local].udp.sin_addr.s_addr) {
+            found = true;
+            break;
+        }
+    }
+    freeifaddrs(list);
+    if (!found) {
+        fprintf(stderr, "plexusd: device %s does not have the configured node IPv4 address\n",
+                cfg->device);
+    }
+    return found;
+}
+
 /* Static topic IDs occupy fixed slots on every node. A mismatch in
  * ownership or catalog fails the handshake instead of reinterpreting IDs. */
-bool plxd_parse_config(plxd_config_t *cfg, const char *file)
+bool plxd_parse_config(plxd_config_t *cfg, const char *file, bool legacy)
 {
     FILE *f = fopen(file, "r");
-    char line[512], *v[6], *save, *tok;
+    char *line = NULL, *v[6], *save, *tok;
+    size_t capacity = 0u;
+    ssize_t length;
     unsigned n, i, j, via, lineno = 0u;
-    bool ok = false;
+    bool ok = false, network_seen = false, quiet_seen = false;
 
     if (f == NULL) {
         perror(file);
         goto out;
     }
     memset(cfg, 0, sizeof(*cfg));
-    while (fgets(line, sizeof(line), f)) {
+    cfg->enabled = legacy;
+    while ((length = getline(&line, &capacity, f)) >= 0) {
         lineno++;
-        if (strlen(line) == sizeof(line) - 1u) {
+        if (length >= 511 || memchr(line, 0, (size_t)length)) {
             goto out;
         }
         line[strcspn(line, "#")] = 0;
@@ -221,9 +264,49 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
             }
             v[n++] = tok;
         }
-        if (n && !plxd_line(cfg, v, n)) {
+        if (!n) {
+            continue;
+        }
+        if (n == 2u && !strcmp(v[0], "network")) {
+            if (network_seen || !plxd_switch(v[1], &cfg->enabled)) {
+                goto out;
+            }
+            network_seen = true;
+        } else if (n == 2u && !strcmp(v[0], "quiet")) {
+            if (quiet_seen || !plxd_switch(v[1], &cfg->quiet)) {
+                goto out;
+            }
+            quiet_seen = true;
+        } else if (n == 2u && !strcmp(v[0], "client-topics")) {
+            if (cfg->client_topics || !(cfg->client_topics = plxd_number(v[1], PLXD_META_COUNT))) {
+                goto out;
+            }
+        } else if (n == 2u && !strcmp(v[0], "client-bytes")) {
+            if (cfg->client_bytes || !(cfg->client_bytes = plxd_number(v[1], UINT64_MAX))) {
+                goto out;
+            }
+        } else if (n == 2u && !strcmp(v[0], "arena-bytes")) {
+            if (cfg->arena_bytes || !(cfg->arena_bytes = plxd_number(v[1], UINT64_MAX))) {
+                goto out;
+            }
+        } else if (!plxd_line(cfg, v, n)) {
             goto out;
         }
+    }
+    if (!feof(f) || ferror(f)) {
+        goto out;
+    }
+    if (!legacy && !network_seen) {
+        fprintf(stderr, "plexusd: --config requires network on or network off\n");
+        goto out;
+    }
+    if (!cfg->enabled) {
+        /* Keep the same interface and topology lines on an offline host. */
+        ok = true;
+        goto out;
+    }
+    if (!cfg->local || (cfg->device[0] && !plxd_device_address(cfg))) {
+        goto out;
     }
     if (!cfg->leader) {
         /* Peer admission compares one domain and the same ownership rules.
@@ -236,7 +319,7 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     } else if (!(cfg->nodes & PLXD_BIT(cfg->leader)) || !cfg->candidates) {
         goto out;
     }
-    if (ferror(f) || !cfg->local || (cfg->window_us && !cfg->sync_us) || (cfg->sync_us && !plxd_any(&cfg->topics) && !cfg->rule_count) ||
+    if ((cfg->window_us && !cfg->sync_us) || (cfg->sync_us && !plxd_any(&cfg->topics) && !cfg->rule_count) ||
         (cfg->mesh != PLXD_MESH_AUTO && cfg->nodes != (cfg->candidates | PLXD_BIT(cfg->local))) ||
         (cfg->local == cfg->leader && (cfg->domains & (cfg->domains - 1u)))) {
         goto out;
@@ -311,10 +394,11 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file)
     }
     ok = true;
 out:
+    free(line);
     if (f != NULL) {
         (void)fclose(f);
         if (!ok) {
-            fprintf(stderr, "plexusd: invalid network config %s near line %u\n", file, lineno);
+            fprintf(stderr, "plexusd: invalid startup config %s near line %u\n", file, lineno);
         }
     }
     return ok;

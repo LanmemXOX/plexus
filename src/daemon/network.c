@@ -1584,11 +1584,12 @@ static bool plxd_start_worker(plxd_net_t *n)
     return pthread_create(&n->thread, NULL, plxd_worker, n) == 0;
 }
 
-plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets, bool quiet)
+plxd_net_t *plxd_net_start(const plxd_config_t *cfg, plxd_sets_t *sets, bool quiet)
 {
     plxd_net_t *n = calloc(1u, sizeof(*n));
 
     if (n != NULL) {
+        n->cfg = *cfg;
         n->sets = sets;
         n->quiet = quiet;
         atomic_init(&n->stop, false);
@@ -1601,8 +1602,7 @@ plxd_net_t *plxd_net_start(const char *file, plxd_sets_t *sets, bool quiet)
         }
         atomic_init(&n->failed, false);
         n->event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (n->event < 0 || !plxd_parse_config(&n->cfg, file) ||
-            !plxd_start_worker(n)) {
+        if (n->event < 0 || !plxd_start_worker(n)) {
             if (n->event >= 0) {
                 (void)close(n->event);
             }
