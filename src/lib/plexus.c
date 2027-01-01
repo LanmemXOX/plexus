@@ -155,7 +155,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
     int result = PLX_OK;
 
     valid = plx_internal_valid_topic(topic, NULL);
-    if (plx == NULL || !valid || max_size == 0u) {
+    if (plx == NULL || !valid || max_size < PLX_SHM_MIN_REGION_SIZE) {
         result = PLX_ERR_INVAL;
         goto out;
     }
@@ -163,6 +163,14 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size)
 
 out:
     return result;
+}
+
+int plx_topic_init_small(plx_ctx_t *plx, const char *topic, size_t payload_limit)
+{
+    if (!plx || !plx_small(payload_limit) || !plx_internal_valid_topic(topic, NULL)) {
+        return PLX_ERR_INVAL;
+    }
+    return plx_backend_topic_init(plx, topic, payload_limit);
 }
 
 /*

@@ -54,9 +54,9 @@ extern "C" {
 
 /* 当前库版本；字符串形式与 Makefile 的 PLEXUS_VERSION 保持一致。 */
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 16u
+#define PLX_VERSION_MINOR 17u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.16.0"
+#define PLX_VERSION_STRING "0.17.0"
 
 /* 本版本提供最小可用收发路径，ABI 尚未冻结。 */
 #define PLX_MAX_TOPIC 64u
@@ -143,6 +143,9 @@ void plx_close(plx_ctx_t *plx);
  *       网络源启动时，首次发现等待最多一个租约。
  */
 int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
+
+/* Specify the maximum payload directly. Classes are 64, 256, 512, 1152 and 2048 bytes. */
+int plx_topic_init_small(plx_ctx_t *plx, const char *topic, size_t payload_limit);
 
 /*
  * 功能：一步发布原始字节。

@@ -477,6 +477,7 @@ static int plxd_enqueue(plxd_sets_t *s, unsigned index, unsigned route, bool inb
                 (void)atomic_fetch_or(&meta->set_pending[client / 64u], CLIENT_BIT(client));
             }
         }
+        plx_mark_dirty(s->meta, index);
         (void)atomic_fetch_add(&meta->doorbell, 1u);
         if (plx_shm_has_waiters(meta)) {
             (void)syscall(SYS_futex, &meta->doorbell, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
@@ -790,6 +791,7 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
     }
     (void)pthread_mutex_unlock(&s->lock);
     plxd_confirm(meta, revision, boot, floor);
+    plx_mark_dirty(s->meta, index);
 }
 
 /* A zero revision revokes an entire peer. A normal filter change must not

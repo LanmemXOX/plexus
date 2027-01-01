@@ -40,6 +40,10 @@ typedef struct plx_shm_state_s {
     plx_shm_topic_t *last_topic; /* 1-entry topic 查找缓存 */
     plx_shm_topic_t *topics, **buckets;
     size_t topic_count, bucket_count;
+    struct plx_subscription_s **groups;
+    uint64_t indexed_revision, rescan_at;
+    unsigned next_group;
+    bool indexed;
 } plx_shm_state_t;
 
 struct plx_subscription_s {
@@ -55,7 +59,7 @@ struct plx_subscription_s {
     plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
     uint64_t filter_revision, filter_boot, filter_floor;
     uint64_t cursor;              /* 已消费的样本版本。 */
-    plx_subscription_t *next;
+    plx_subscription_t *next, *in_group;
 };
 
 struct plx_ctx_s {

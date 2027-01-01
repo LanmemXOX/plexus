@@ -26,6 +26,8 @@
 #include "network.h"
 
 #include <errno.h>
+
+#define PLXD_VIEW_LIMIT (sizeof(size_t) >= 8u ? (UINT64_C(8) << 30) : PLXD_MAX_ARENA_BYTES)
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/futex.h>
@@ -100,7 +102,7 @@ typedef struct plxd_state_s {
     int listen_fd;
     size_t page_size;
     uint64_t arena_used;
-    uint64_t mapped_size;
+    uint64_t mapped_size, view_size;
     plxd_arena_header_t *mapping;
     plxd_topic_record_t *topics;
     size_t topic_count;
@@ -159,12 +161,12 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
     size_t rounded = 0u;
     int result = PLX_OK;
 
-    if (max_size < PLX_SHM_MIN_REGION_SIZE || max_size > PLXD_MAX_ARENA_BYTES) {
+    if ((!plx_small(max_size) && max_size < PLX_SHM_MIN_REGION_SIZE) || max_size > PLXD_MAX_ARENA_BYTES) {
         result = max_size < PLX_SHM_MIN_REGION_SIZE ? PLX_ERR_INVAL : PLX_ERR_NOMEM;
         goto out;
     }
-    if (max_size < PLX_SHM_REGION_BYTES) {
-        max_size = PLX_SHM_REGION_BYTES;
+    if (max_size < plx_ring_bytes(max_size)) {
+        max_size = plx_ring_bytes(max_size);
     }
     remainder = max_size % page_size;
     rounded = max_size;
@@ -547,7 +549,7 @@ out:
 /* Connection IDs cannot be reused until this single-threaded cleanup ends. */
 static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
 {
-    plx_shm_slot_t *slots = (plx_shm_slot_t *)(ring + 1);
+
     uint32_t index;
     uint64_t seq, version;
 
@@ -556,9 +558,9 @@ static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
                 != connection_id + 1u) {
             continue;
         }
-        seq = atomic_load_explicit(&slots[index].seq, memory_order_acquire);
+        seq = atomic_load_explicit(&plx_slot(ring, index)->seq, memory_order_acquire);
         if ((seq & 1u) == 0u) {
-            version = atomic_load_explicit(&slots[index].version, memory_order_acquire);
+            version = atomic_load_explicit(&plx_slot(ring, index)->version, memory_order_acquire);
             plx_shm_advance(ring, index, version);
         }
         atomic_store_explicit(&ring->owner[index], 0u, memory_order_release);
@@ -600,6 +602,7 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         }
         ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
         plxd_reclaim_slots(ring, connection_id);
+        plx_mark_dirty(state->meta, (unsigned)record_index);
         meta = &state->meta[record_index];
         /* Recover a writer killed between reservation and send. The daemon
          * owns accepted messages, including those from departed writers. */
@@ -661,7 +664,7 @@ static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
     if (new_size <= state->mapped_size) {
         goto out;
     }
-    if (new_size > PLXD_MAX_ARENA_BYTES || new_size > (uint64_t)INT64_MAX) {
+    if (new_size > PLXD_VIEW_LIMIT || new_size > (uint64_t)INT64_MAX) {
         result = PLX_ERR_NOMEM;
         goto out;
     }
@@ -677,15 +680,22 @@ static int plxd_extend_arena(plxd_state_t *state, uint64_t new_size)
         result = PLX_ERR_IO;
         goto out;
     }
-    mapping = mmap(NULL, (size_t)new_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-                   state->arena_fd, 0);
-    if (mapping == MAP_FAILED) {
-        result = PLX_ERR_IO;
-        goto out;
+    /* Grow the view in 16 MiB segments, keeping the file length and
+     * per-client mappings exact. Never access beyond the committed tail. */
+    if (new_size > state->view_size) {
+        const uint64_t unit = UINT64_C(16) << 20;
+        uint64_t extent = (new_size + unit - 1u) / unit * unit;
+        mapping = mmap(NULL, (size_t)extent, PROT_READ | PROT_WRITE, MAP_SHARED,
+                       state->arena_fd, 0);
+        if (mapping == MAP_FAILED) {
+            result = PLX_ERR_IO;
+            goto out;
+        }
+        old_mapping = state->mapping;
+        old_size = state->view_size;
+        state->mapping = mapping;
+        state->view_size = extent;
     }
-    old_mapping = state->mapping;
-    old_size = state->mapped_size;
-    state->mapping = mapping;
     state->mapped_size = new_size;
     state->mapping->mapped_size = new_size;
     if (old_mapping != NULL) {
@@ -752,7 +762,6 @@ static void plxd_initialize_ring(plxd_state_t *state,
                                  const plxd_topic_record_t *record)
 {
     plx_shm_ring_t *ring = NULL;
-    plx_shm_slot_t *slots = NULL;
     size_t index = 0u;
     size_t word = 0u;
     plx_meta_t *meta = &state->meta[record - state->topics];
@@ -769,7 +778,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     ring->header_size = sizeof(*ring);
     ring->capacity = PLX_SHM_SLOT_COUNT;
     ring->mirror = route < 0;
-    ring->payload_capacity = PLX_SHM_PAYLOAD_CAPACITY;
+    ring->payload_capacity = plx_payload_limit(record->requested_size);
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
     memcpy(ring->topic, record->topic, strlen(record->topic) + 1u);
@@ -800,18 +809,17 @@ static void plxd_initialize_ring(plxd_state_t *state,
     }
     atomic_init(&meta->generation, s_plxd_generation);
     atomic_init(&ring->generation, s_plxd_generation);
-    slots = (plx_shm_slot_t *)(ring + 1);
     for (index = 0u; index < PLX_SHM_SLOT_COUNT; index++) {
         atomic_init(&ring->owner[index], 0u);
-        atomic_init(&slots[index].seq, 0u);
-        atomic_init(&slots[index].version, 0u);
-        atomic_init(&slots[index].payload_len, 0u);
-        atomic_init(&slots[index].age_ns, 0u);
-        atomic_init(&slots[index].stamp_ns, 0u);
-        atomic_init(&slots[index].source_version, 0u);
-        atomic_init(&slots[index].source_boot, 0u);
-        for (word = 0u; word < PLX_SHM_PAYLOAD_WORDS; word++) {
-            atomic_init(&slots[index].payload[word], 0u);
+        atomic_init(&plx_slot(ring, index)->seq, 0u);
+        atomic_init(&plx_slot(ring, index)->version, 0u);
+        atomic_init(&plx_slot(ring, index)->payload_len, 0u);
+        atomic_init(&plx_slot(ring, index)->age_ns, 0u);
+        atomic_init(&plx_slot(ring, index)->stamp_ns, 0u);
+        atomic_init(&plx_slot(ring, index)->source_version, 0u);
+        atomic_init(&plx_slot(ring, index)->source_boot, 0u);
+        for (word = 0u; word < ring->payload_capacity / sizeof(uint64_t); word++) {
+            atomic_init(&plx_slot(ring, index)->payload[word], 0u);
         }
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
@@ -981,6 +989,9 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                 break;
             }
         }
+        if (record_index >= PLXD_META_COUNT) {
+            return PLX_ERR_LIMIT;
+        }
         if (record_index == state->topic_count) {
             result = plxd_topics_reserve(state);
             if (result != PLX_OK) {
@@ -996,7 +1007,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
-        if (posix_fallocate(state->arena_fd, (off_t)offset, PLX_SHM_REGION_BYTES) != 0 ||
+        if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(request->max_size)) != 0 ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
             (void)plxd_free_region(state, offset, region_size);
             result = PLX_ERR_NOMEM;
@@ -1195,6 +1206,9 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
             i = client->position[r->index] - 1u;
             plxd_topic_record_t *record = &state->topics[r->index];
             plx_shm_ring_t *ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
+            if (r->len > ring->payload_capacity) {
+                goto out;
+            }
             route = record->route;
             if (r->op == PLXD_ROUTE_RELEASE && client->pid == getpid()) {
                 /* The worker paused use of this mapping while requesting
@@ -1536,7 +1550,7 @@ int main(int argc, char **argv)
             state.client_limit = value;
         } else if (!strcmp(argv[arg], "--client-topics") && value <= PLXD_META_COUNT) {
             state.client_topics = value;
-        } else if (!strcmp(argv[arg], "--arena-bytes") && value <= PLXD_MAX_ARENA_BYTES) {
+        } else if (!strcmp(argv[arg], "--arena-bytes") && value <= PLXD_VIEW_LIMIT) {
             state.arena_limit = value;
         } else {
             goto out;
@@ -1613,7 +1627,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "plexusd: failed to map arena header\n");
         goto out;
     }
-    state.mapped_size = state.page_size;
+    state.view_size = state.mapped_size = state.page_size;
     memset(state.mapping, 0, sizeof(*state.mapping));
     state.mapping->magic = PLX_SHM_PROTOCOL_MAGIC;
     state.mapping->version = PLX_SHM_PROTOCOL_VERSION;
@@ -1692,7 +1706,7 @@ out:
         (void)close(state.meta_fd);
     }
     if (state.mapping != NULL) {
-        rv = munmap(state.mapping, (size_t)state.mapped_size);
+        rv = munmap(state.mapping, (size_t)state.view_size);
         (void)rv; /* 继续关闭 arena。 */
         state.mapping = NULL;
     }

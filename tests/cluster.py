@@ -68,6 +68,7 @@ def client_loop():
 
     ctx = bind("open", P)(None)
     init = bind("topic_init", I, S, Z)
+    small = bind("topic_init_small", I, S, Z)
     sub = bind("subscribe", I, S, callback, P)
     unsub = bind("unsubscribe", I, I)
     pub = bind("pub", I, S, P, Z)
@@ -80,6 +81,8 @@ def client_loop():
         name = str(topic).encode()
         if op == "init":
             result = init(ctx, name, args[0] if args else 65536)
+        elif op == "small":
+            result = small(ctx, name, args[0])
         elif op == "subscribe":
             result = sub(ctx, name, record, None)
         elif op == "unsubscribe":
@@ -386,8 +389,11 @@ def faults(lab):
         for name in "xy":
             assert a("init", name) == b("init", name) == 0
             assert a("publish", name, 41, 32) == 0
-        blocked.add(17)
+        # Deliver both filter bits together. Otherwise two independent
+        # refresh clocks can stay offset and never form a two-item frame.
+        blocked.update((5, 17))
         assert b("subscribe", "x") > 0 and b("subscribe", "y") > 0
+        blocked.remove(5)
         wait(lambda: any(len(p) == 164 for _, p in frames()))
         frame = next(p for _, p in frames() if len(p) == 164)
         assert frame[60] == 1 and frame[112] == 2
@@ -1122,7 +1128,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v21-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v22-{lab.tag}1")
         with arena.open("rb") as f:
             f.seek(os.sysconf("SC_PAGE_SIZE") + 256 + 4 * 4160)
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096

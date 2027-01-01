@@ -1,4 +1,8 @@
 """One publisher context, one subscriber context, one wildcard."""
+import os
+import time
+from pathlib import Path
+
 from flow import run
 
 
@@ -31,6 +35,42 @@ def local(lab):
     print("PASS single context, 10000 topics, one wildcard, late expansion, SET, unsubscribe and remap")
 
 
+def compact(lab):
+    lab.start(1, client_topics=30000)
+    tx, rx = lab.app(1), lab.app(1)
+    for i in range(20000):
+        assert tx("small", f"tiny/{i}", 64) == 0
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v22-{lab.tag}1").stat()
+    assert arena.st_size == 20001 * os.sysconf("SC_PAGE_SIZE")
+    assert rx("subscribe", "tiny/*") > 0
+    assert rx("poll", 0) == [0, []]
+    start = time.monotonic()
+    for i in range(100):
+        name = f"tiny/{i * 199}"
+        assert tx("publish", name, i, 64) == 0
+        assert rx("poll", 0)[1][0][0] == name
+    elapsed = time.monotonic() - start
+    for i in range(80):
+        assert tx("publish", f"tiny/{i}", 44, 64) == 0
+    assert tx("set", "tiny/0", 11, 64, 0) == 0
+    rows = []
+    while len(rows) < 81:
+        rc, batch = rx("poll", 200)
+        assert rc == 1 and batch
+        rows.extend(batch)
+    assert len({(row[0], row[2]) for row in rows}) == 81
+    assert tx("wait", "tiny/0", 500) == 0
+    for limit in (64, 256, 512, 1152, 2048):
+        name = f"edge/{limit}"
+        assert tx("small", name, limit) == 0
+        assert tx("publish", name, 111, limit) == 0
+        assert tx("snapshot", name)[-1] == limit
+        assert tx("publish", name, 0, limit + 1) == -1
+        assert tx("set", name, 0, limit + 1, 0) == -1
+    assert tx("init", "invalid", 64) == tx("small", "invalid", 65) == -1
+    print(f"PASS 20000 compact topics, arena {arena.st_size} B, 100 sparse PUB/poll RPCs {elapsed:.3f}s")
+
+
 def quota(lab):
     lab.start(1, client_topics=2)
     tx, extra, rx = (lab.app(1) for _ in range(3))
@@ -44,3 +84,4 @@ def quota(lab):
 if __name__ == "__main__":
     run(local, 1)
     run(quota, 1)
+    run(compact, 1)

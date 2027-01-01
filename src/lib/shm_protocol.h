@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 21u
+#define PLX_SHM_PROTOCOL_VERSION 22u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -51,9 +51,9 @@
 #define PLXD_OP_MAP 3u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v21"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v21.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v21.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v22"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v22.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v22.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -129,7 +129,7 @@ typedef struct plxd_set_reply_s {
 #define PLXD_SET_REQUEST_SIZE sizeof(plxd_set_request_t)
 #define PLXD_SET_REPLY_SIZE offsetof(plxd_set_reply_t, data)
 
-/* 每个槽严格 64B 对齐，头 64B + payload 4096B = 4160B (65 * 64B)，消除跨槽假共享。 */
+/* 每个槽头 64 B，载荷由 ring 指定，按缓存行对齐。 */
 typedef struct plx_shm_slot_s {
     _Alignas(64) _Atomic uint64_t seq;     /* bit0=1 写入中(奇数)，bit0=0 可读(偶数) */
     _Atomic uint64_t version;              /* 本槽写入的 pub_seq */
@@ -140,7 +140,7 @@ typedef struct plx_shm_slot_s {
     _Atomic uint64_t source_version;
     _Atomic uint64_t source_boot;
     uint8_t pad[8];
-    _Atomic uint64_t payload[PLX_SHM_PAYLOAD_WORDS];
+    _Atomic uint64_t payload[];
 } plx_shm_slot_t;
 
 /* 严格按 cache line 隔离每一类热点，避免读写/通知/统计之间的假共享。 */
@@ -203,7 +203,29 @@ typedef struct plx_meta_s {
  * when its pattern did not match any concrete topic at registration. */
 #define PLXD_WATCH_INDEX(id) (PLXD_META_COUNT + (id))
 #define PLXD_META_BYTES ((PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS) * sizeof(plx_meta_t))
-_Static_assert(PLXD_META_COUNT * UINT64_C(17088) > PLXD_MAX_ARENA_BYTES, "meta covers all topics");
+/* Notification-only entries never pin payloads. One bit covers 64 indices. */
+#define PLX_GROUPS (PLXD_META_COUNT / 64u)
+#define PLX_DIRTY_WORDS (PLX_GROUPS / 64u)
+static inline _Atomic uint64_t *plx_dirty_word(plx_meta_t *bell, unsigned word)
+{
+    return &bell->readers[word / PLX_SHM_WAITER_WORDS][word % PLX_SHM_WAITER_WORDS];
+}
+
+static inline void plx_mark_dirty(plx_meta_t *meta, unsigned index)
+{
+    const unsigned group = index / 64u;
+    for (unsigned w = 0; w < PLX_SHM_WAITER_WORDS; ++w) {
+        uint64_t clients = atomic_load(&meta[index].subscribers[w]);
+        while (clients) {
+            unsigned id = w * 64u + __builtin_ctzll(clients);
+            plx_meta_t *bell = &meta[PLXD_WATCH_INDEX(id)];
+            if (atomic_load(&bell->busy)) {
+                atomic_fetch_or(plx_dirty_word(bell, group / 64u), UINT64_C(1) << (group % 64u));
+            }
+            clients &= clients - 1u;
+        }
+    }
+}
 
 /* Caller owns idx and has already committed the slot contents. */
 static inline void plx_shm_advance(plx_shm_ring_t *ring, uint32_t idx, uint64_t my_version)
@@ -221,22 +243,40 @@ static inline void plx_shm_advance(plx_shm_ring_t *ring, uint32_t idx, uint64_t 
 
 #define PLX_SHM_MIN_REGION_SIZE \
     ((size_t)17088u) /* 保留 v14 调用方的最小申请大小。 */
-_Static_assert(sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) <=
-               PLX_SHM_MIN_REGION_SIZE, "ring fits");
-
-/* The SET writer owns this slot until the daemon drains the request.
- * No consumer can read it directly through the PUB snapshot interface. */
 typedef struct plx_set_slot_s {
     _Atomic uint32_t len;
-    uint8_t data[PLX_MAX_PAYLOAD];
+    uint8_t data[];
 } plx_set_slot_t;
 
-#define PLX_SHM_SET_OFFSET (sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t))
-#define PLX_SHM_REGION_BYTES (PLX_SHM_SET_OFFSET + sizeof(plx_set_slot_t))
+#define PLX_SHM_SET_OFFSET (sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * (sizeof(plx_shm_slot_t) + PLX_MAX_PAYLOAD))
+#define PLX_SHM_REGION_BYTES (PLX_SHM_SET_OFFSET + sizeof(plx_set_slot_t) + PLX_MAX_PAYLOAD)
+_Static_assert(offsetof(plx_shm_slot_t, payload) == 64u && sizeof(plx_shm_slot_t) == 64u, "slot header");
+
+static inline bool plx_small(uint64_t size)
+{
+    return size == 64u || size == 256u || size == 512u || size == 1152u || size == 2048u;
+}
+
+static inline uint32_t plx_payload_limit(uint64_t size)
+{
+    return plx_small(size) ? (uint32_t)size : PLX_MAX_PAYLOAD;
+}
+
+static inline size_t plx_ring_bytes(uint64_t size)
+{
+    return sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) +
+           sizeof(plx_set_slot_t) + (PLX_SHM_SLOT_COUNT + 1u) * plx_payload_limit(size);
+}
+
+static inline plx_shm_slot_t *plx_slot(plx_shm_ring_t *ring, size_t index)
+{
+    return (plx_shm_slot_t *)((uint8_t *)(ring + 1) + index *
+                             (sizeof(plx_shm_slot_t) + ring->payload_capacity));
+}
 
 static inline plx_set_slot_t *plx_shm_set_slot(plx_shm_ring_t *ring)
 {
-    return (plx_set_slot_t *)((uint8_t *)ring + PLX_SHM_SET_OFFSET);
+    return (plx_set_slot_t *)plx_slot(ring, PLX_SHM_SLOT_COUNT);
 }
 
 /* 调用方先以 seq_cst 递增门铃，再检查是否存在已登记的等待者。 */

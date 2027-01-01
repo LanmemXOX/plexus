@@ -1,4 +1,4 @@
-# v0.16.0 运行流程
+# v0.17.0 运行流程
 
 ```text
 plexusd
@@ -26,7 +26,7 @@ plexusd
     └─ plx_close → 解除映射 → 断连
 ```
 
-本机与网络分别见 [v21 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
+本机与网络分别见 [v22 设计](shared-memory-design.md) 和 [网络协议](two-node.md)。
 
 ---
 

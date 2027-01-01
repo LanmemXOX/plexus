@@ -1,14 +1,14 @@
-# Plexus v0.16.0 共享内存设计 · v21
+# Plexus v0.17.0 共享内存设计 · v22
 
 ## 对象和生命周期
 
-`src/lib/shm_protocol.h` 定义本机 v21 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v21`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v21.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
+`src/lib/shm_protocol.h` 定义本机 v22 布局与控制报文。`plexusd` 是唯一分配者。默认 POSIX shm 为 `/plx-<uid>-arena-v22`，Unix 控制 socket 和单例锁为 `/tmp/plx-<uid>-daemon-v22.{sock,lock}`。可选 `PLX_INSTANCE` 给这三个名称追加相同的 `-实例名`。
 
 `plx_topic_init` 通过上下文持有的 `SOCK_SEQPACKET` 连接登记。daemon 校验 UID、名称、原始大小和配额，用 `SCM_RIGHTS` 返回 data、meta 和可选 large 的描述符。客户端独立映射固定区域，以目录索引和 generation 绑定数据与通知表。arena 按页增长，客户端已有映射不随 daemon 重映射而失效。每个连接对同一 topic 只计一次引用，引用表按需增长，最多 256 条连接。开启网络且配置 topic 时，网络线程占用一条连接并持有全部配置 topic。
 
 | 对象 | 结构与用途 |
 | --- | --- |
-| data arena | 首个页为头，其余为固定区域。每区含 256 B 的 ring 头及 4 个 4160 B 的槽。兼容旧调用方，下限 17088 B，加上独立 SET 槽后，4 KiB 页上最小占 24576 B。默认上限 1 GiB |
+| data arena | 首个页为头，其余为固定区域。普通区含 256 B 的 ring 头及 4 个 4160 B 的槽。小载荷见[分档布局](scale.md)。兼容旧调用方，下限 17088 B，加上独立 SET 槽后，4 KiB 页上最小占 24576 B。默认上限 1 GiB |
 | meta memfd | 65536 个 512 B 的目录项，另有 256 个同尺寸的连接通知项，按需分配物理页。索引覆盖整个 arena 能容纳的 topic。每项含名称、代际、门铃、统计、等待位图、兴趣位图、SET 待处理位图和大对象读者位图 |
 | 大对象 memfd | `max_size` 达到 1 MiB 时独立分配，四段各 `max_size` 字节，每个写者在每个槽记录已成功预留的长度。仅当长度增长时用 `posix_fallocate` 分配增量。小于等于 4096 B 仍写入槽内。超过 4096 B 时数据直接复制一次到所选段内 |
 
@@ -20,7 +20,7 @@ v19 起在通知表末尾给每条控制连接保留一个目录门铃，共增�
 
 新 topic 的第一份可写映射返回之前，daemon 先固定全部匹配关系和读取起点，再更新目录版本并唤醒等待者。客户端经 `PLXD_SUB_LIST` 分页读取新增成员，直接使用已登记的版本建立各自的游标。即使第一次 `plx_poll` 晚于写入，也能读到新值。连接断开或按 ID 退订时，daemon 移除整个模式下的兴趣位和待确认项，同时保留其他匹配同一 topic 的订阅。
 
-## v21 自动映射与主动初始化
+## v22 自动映射与主动初始化
 
 `PLXD_OP_MAP` 只映射已经绑定的具体名称。最后一个绑定退出后，双方释放自动映射和连接配额。应用调用 `plx_topic_init` 会把同名自动映射转成显式引用，保留至上下文关闭。已导出的路由编号仍按 daemon 生命周期保留。映射失败发生在成功登记之后时，客户端使该连接失效，由 daemon 统一撤销引用。
 
@@ -121,7 +121,7 @@ demo 中 TX 和 RX 都使用 `64 * 1024` 字节初始化 `demo.basic` 和 `demo.
 
 - `magic / version / header_size / page_size`：识别布局；
 - `mapped_size`：当前按页扩展后的文件大小；
-- `max_size`：全局上限 1 GiB；
+- `max_size`：默认上限 1 GiB；
 - `topic_count`：已经分配的固定 topic 数。
 
 第一个 topic 从第 1 页开始，后续区域连续、页对齐、不重叠。
@@ -163,7 +163,7 @@ daemon 顺序执行：
    区域加入空闲链表，后续分配优先复用。
 
 lib 在首次 topic_init 时建立控制连接并在上下文生命周期内复用；收到响应后打开全局 arena，
-按返回偏移 mmap 一次并加入上下文 topic 缓存。后续发布只遍历该缓存，不再 `shm_open` 或 `mmap`。
+按返回偏移 mmap 一次并加入上下文 topic 缓存。后续发布按名称哈希查找，不再 `shm_open` 或 `mmap`。
 
 ## 6. 并发与事件
 
@@ -219,7 +219,7 @@ subscription = { ID, 回调及参数, topic 区域指针, cursor（本地读游�
 
 ## 8. 当前限制
 
-- 全局 arena 上限 1 GiB；topic 数由 arena 和系统内存约束，不设固定数量上限；
+- arena 默认 1 GiB，64 位平台可调整到 8 GiB，最多 65536 个活动记录；
 - 单 topic 订阅数不再有固定槽位上限；单进程单上下文最多 64 个订阅；
 - 空闲区域只复用，不主动缩容、不整理碎片；
 - 不支持 daemon 崩溃恢复；客户端异常退出由 daemon 在断连时清等待位并回收 claim，但不做租约或死亡检测；
