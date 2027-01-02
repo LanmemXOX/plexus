@@ -66,6 +66,7 @@ run_case loop "$BIN/regress_loop"
 run_case segments "$BIN/regress_segments"
 run_case review "$BIN/regress_review"
 run_case shutdown python3 -B "$TESTS_DIR/shutdown.py" "$BIN/plexusd"
+run_case writers_tiny_recovery "$BIN/regress_writers" "rg.w.tiny" tiny_recovery
 run_case writers_reserved_pause "$BIN/regress_writers" "rg.w.reserved" reserved_pause
 run_case writers_out_of_order "$BIN/regress_writers" "rg.w.order" out_of_order
 run_case writers_kill "$BIN/regress_writers" "rg.w.kill" kill_writer

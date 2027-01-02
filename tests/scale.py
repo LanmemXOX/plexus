@@ -40,7 +40,7 @@ def compact(lab):
     tx, rx = lab.app(1), lab.app(1)
     for i in range(20000):
         assert tx("small", f"tiny/{i}", 64) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v28-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v29-{lab.tag}1").stat()
     page = os.sysconf("SC_PAGE_SIZE")
     assert arena.st_size == page * (1 + (20000 * 1024 + page - 1) // page)
     assert rx("subscribe", "tiny/*") > 0
@@ -75,14 +75,15 @@ def compact(lab):
 def flags(lab):
     page = os.sysconf("SC_PAGE_SIZE")
     count = 20000
-    expected = page * (1 + (count * 256 + page - 1) // page)
+    per_page = page // 192
+    expected = page * (1 + (count + per_page - 1) // per_page)
     lab.start(1, client_topics=count, arena_bytes=expected)
     tx, rx = lab.app(1), lab.app(1)
     sub = rx("subscribe", "flags/*")
     assert sub > 0
     for i in range(count):
         assert tx("publish", f"flags/{i}", i % 256, 4) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v28-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v29-{lab.tag}1").stat()
     assert arena.st_size == expected
     seen = set()
     while len(seen) < count:
@@ -101,13 +102,48 @@ def flags(lab):
     print(f"PASS {count} automatic 4 B topics, arena {arena.st_size} B, allocated {arena.st_blocks * 512} B")
 
 
+def page_tail(lab):
+    # After freeing tiny slots, the page tail must be available to a
+    # larger region. Keep the second page mapped throughout.
+    page = os.sysconf("SC_PAGE_SIZE")
+    lab.start(1, arena_bytes=3 * page)
+    per_page = page // 192
+    first, second = lab.app(1), lab.app(1)
+    for i in range(per_page):
+        assert first("small", f"row/{i}", 8) == 0
+    tail = f"row/{per_page - 1}"
+    assert second("publish", "next", 17, 4) == 0
+    other = lab.app(1)
+    sub = other("subscribe", tail)
+    assert sub > 0
+    for length in (0, 1, 4, 8, 3):
+        for op, value in (("publish", 42), ("set", 43)):
+            args = (0,) if op == "set" else ()
+            assert first(op, tail, value, length, *args) == 0
+            byte = f"{value:02x}"
+            assert other("poll", 500) == [1, [[tail, length, byte * length, byte if length else ""]]]
+        assert first("wait", tail, 500) == 0
+        assert first("snapshot", tail)[1] == "2a" * length
+    assert other("unsubscribe", sub) == 0
+    first.process.stdin.close()
+    assert first.process.wait(timeout=3) == 0
+    from cluster import wait
+    wait(lambda: second("small", "half-a", 256) == 0)
+    # Clear all remaining 2 KiB regions. A lost tail would cost one.
+    for i in range(1, page // 2048 + (page - 192) // 2048):
+        assert second("small", f"half-{i}", 256) == 0
+    assert second("small", "one-too-many", 256) == -2
+    assert second("snapshot", "next")[1] == "11" * 4
+    print("PASS tiny page tail, variable PUB/SET lengths and reuse by larger slots")
+
+
 def reuse(lab):
     page = os.sysconf("SC_PAGE_SIZE")
     lab.start(1, arena_bytes=2 * page)
     a, b, rx = [lab.app(1) for _ in range(3)]
     assert a("publish", "keep", 65, 4) == 0
     assert b("publish", "replace", 66, 4) == 0
-    for i in range(2, page // 256):
+    for i in range(2, page // 192):
         assert a("publish", f"pad/{i}", i % 256, 4) == 0
     keep = rx("subscribe", "keep")
     other = rx("subscribe", "replace")
@@ -165,3 +201,4 @@ if __name__ == "__main__":
     run(compact, 1)
     run(flags, 1)
     run(reuse, 1)
+    run(page_tail, 1)

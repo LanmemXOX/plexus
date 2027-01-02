@@ -27,6 +27,7 @@
  *   v26 按需增长连接表、分段订阅位图和 SET 确认集合。
  *   v27 保留默认直接唤醒，高扇出 PUB 可按连接数合并通知。
  *   v28 本机目录项缩至 64 B，网络登记起点按需分配。
+ *   v29 1 至 8 B 状态采用 192 B 四槽布局，槽顺序锁同时记录提交版本。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -39,7 +40,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 28u
+#define PLX_SHM_PROTOCOL_VERSION 29u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -60,9 +61,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v28"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v28.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v28.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v29"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v29.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v29.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -144,32 +145,35 @@ typedef struct plxd_set_reply_s {
 /* Small slots inline one word. Regular slots keep a cache-aligned
  * payload at byte 64. Shared slot state is validated by seq and ctrl. */
 typedef struct plx_shm_slot_s {
-    _Atomic uint64_t seq, version, stamp_ns, inline_data;
+    /* Odd while incomplete. An even value is the committed version << 1.
+     * Versions are never reused, even after a preempted or failed write. */
+    _Atomic uint64_t seq, stamp_ns, inline_data;
     _Atomic uint64_t words[];
 } plx_shm_slot_t;
 #define PLX_FULL_HEADER 64u
 #define PLX_PAYLOAD_WORD ((PLX_FULL_HEADER - sizeof(plx_shm_slot_t)) / sizeof(uint64_t))
 
 typedef struct plx_shm_ring_s {
-    /* 规格、代际及发布统计。控制字从下一条缓存行开始。 */
-    uint32_t magic;
-    uint32_t version;
-    uint32_t header_size;
+    uint32_t magic, version;
     _Atomic uint32_t state;
-    uint32_t capacity;
-    uint32_t payload_capacity;
-    uint32_t mirror;
     uint32_t mapping_size;
+    uint16_t header_size, payload_capacity;
+    uint8_t capacity, mirror;
+    uint16_t reserved;
     uint64_t topic_hash;
     _Atomic uint64_t generation;
-    _Atomic uint64_t publish_count, busy;
+    _Atomic uint64_t publish_count, busy, pub_seq;
 
-    /* 高 62 位为已发布版本，低 2 位为当前槽号。 */
-    _Alignas(64) _Atomic uint64_t ctrl;
-    _Atomic uint32_t owner[PLX_SHM_SLOT_COUNT];
-    _Atomic uint64_t pub_seq;
-    _Atomic uint32_t lengths[PLX_SHM_SLOT_COUNT];
-    _Alignas(8) uint8_t reserved_seq[16]; /* Independent tiny SET slot. */
+    /* 每个区域以 64 B 对齐，ctrl 位于第二条缓存行。 */
+    _Atomic uint64_t ctrl;
+    _Atomic uint16_t owner[PLX_SHM_SLOT_COUNT];
+    union {
+        _Atomic uint32_t lengths[PLX_SHM_SLOT_COUNT];
+        struct {
+            _Atomic uint8_t lengths[PLX_SHM_SLOT_COUNT];
+            _Alignas(4) uint8_t set[12];
+        } tiny;
+    };
 } plx_shm_ring_t;
 
 /* memfd 中的独立通知表。索引与 daemon 目录一致。 */
@@ -312,9 +316,11 @@ typedef struct plx_set_slot_s {
     uint8_t data[];
 } plx_set_slot_t;
 
-#define PLX_SHM_SET_OFFSET (sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * (PLX_FULL_HEADER + PLX_MAX_PAYLOAD))
+#define PLX_TINY_BYTES 192u
+#define PLX_REGULAR_HEADER 128u
+#define PLX_SHM_SET_OFFSET (PLX_REGULAR_HEADER + PLX_SHM_SLOT_COUNT * (PLX_FULL_HEADER + PLX_MAX_PAYLOAD))
 #define PLX_SHM_REGION_BYTES (PLX_SHM_SET_OFFSET + sizeof(plx_set_slot_t) + PLX_MAX_PAYLOAD)
-_Static_assert(sizeof(plx_shm_slot_t) == 32u, "slot header");
+_Static_assert(sizeof(plx_shm_slot_t) == 24u, "slot header");
 
 /* 区域规格只决定内存布局，实际写入长度另行校验。 */
 static inline uint64_t plx_write_size(uint64_t len)
@@ -354,30 +360,44 @@ static inline size_t plx_ring_bytes(uint64_t size)
     if (size && size <= 8u) {
         return sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t);
     }
-    return sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * PLX_FULL_HEADER +
+    return PLX_REGULAR_HEADER + PLX_SHM_SLOT_COUNT * PLX_FULL_HEADER +
            sizeof(plx_set_slot_t) + (PLX_SHM_SLOT_COUNT + 1u) * plx_payload_limit(size);
 }
 
-/* 页内分配要求区域为 2 的整次幂，一个区域不跨页。 */
+/* 同页内按区域大小排列，最后一项吸收不足一个区域的页尾。 */
 static inline size_t plx_subpage_bytes(uint64_t size)
 {
     if (!plx_small(size) || size > 256u) {
         return 0u;
     }
-    return size <= 8u ? 256u : size <= 64u ? 1024u : 2048u;
+    return size <= 8u ? PLX_TINY_BYTES : size <= 64u ? 1024u : 2048u;
+}
+
+static inline size_t plx_subpage_span(size_t unit, size_t within, size_t page)
+{
+    size_t left = page - within;
+    return left < 2u * unit ? left : unit;
+}
+
+static inline uint32_t plx_slot_length(const plx_shm_ring_t *ring, unsigned index)
+{
+    if (ring->payload_capacity <= 8u) {
+        return atomic_load_explicit(&ring->tiny.lengths[index], memory_order_relaxed);
+    }
+    return atomic_load_explicit(&ring->lengths[index], memory_order_relaxed);
 }
 
 static inline plx_shm_slot_t *plx_slot(plx_shm_ring_t *ring, size_t index)
 {
     size_t stride = ring->payload_capacity <= 8u ? sizeof(plx_shm_slot_t) : PLX_FULL_HEADER + ring->payload_capacity;
-    return (plx_shm_slot_t *)((uint8_t *)(ring + 1) + index * stride);
+    return (plx_shm_slot_t *)((uint8_t *)ring + ring->header_size + index * stride);
 }
 
 static inline plx_set_slot_t *plx_shm_set_slot(plx_shm_ring_t *ring)
 {
     /* 微型状态仍保留独立 SET 槽，不覆盖 PUB 快照。 */
     if (ring->payload_capacity <= 8u) {
-        return (plx_set_slot_t *)(void *)ring->reserved_seq;
+        return (plx_set_slot_t *)(void *)ring->tiny.set;
     }
     return (plx_set_slot_t *)plx_slot(ring, PLX_SHM_SLOT_COUNT);
 }
@@ -398,15 +418,18 @@ static inline bool plx_shm_has_waiters(const plx_meta_t *ring)
     return found;
 }
 
-_Static_assert((sizeof(plx_shm_ring_t) % 64u) == 0u,
-               "first slot cache-line alignment");
-_Static_assert(sizeof(plx_shm_ring_t) + 4u * sizeof(plx_shm_slot_t) == 256u, "tiny region");
+_Static_assert(sizeof(plx_shm_ring_t) == 96u, "ring prefix");
+_Static_assert(sizeof(plx_shm_ring_t) + PLX_SHM_SLOT_COUNT * sizeof(plx_shm_slot_t) == PLX_TINY_BYTES,
+               "tiny region");
+_Static_assert(sizeof(((plx_shm_ring_t *)0)->tiny.set) >= sizeof(plx_set_slot_t) + 8u, "tiny SET slot");
+_Static_assert(PLX_MAX_PAYLOAD <= UINT16_MAX && PLX_SHM_SLOT_COUNT <= UINT8_MAX, "header field widths");
+_Static_assert(PLX_TB_VERSION_MAX <= (UINT64_MAX >> 1u), "sequence encodes every version");
 _Static_assert(offsetof(plx_shm_ring_t, ctrl) == 64u, "control line");
 _Static_assert((offsetof(plx_meta_t, doorbell) % 64u) == 0u,
                "doorbell cache-line alignment");
 _Static_assert(sizeof(plx_meta_t) == 64u, "compact directory entry");
 _Static_assert(PLX_SHM_MAX_CONNECTIONS <= UINT16_MAX, "notification count width");
 _Static_assert(PLXD_MAX_ARENA_BYTES <= UINT32_MAX, "single region size width");
-_Static_assert(offsetof(plx_shm_ring_t, pub_seq) > offsetof(plx_shm_ring_t, ctrl),
+_Static_assert(offsetof(plx_shm_ring_t, pub_seq) / 64u != offsetof(plx_shm_ring_t, ctrl) / 64u,
                "ctrl and pub_seq separated");
 #endif /* PLEXUS_SHM_PROTOCOL_H_ */

@@ -1,4 +1,4 @@
-# v0.31.0 运行流程
+# v0.32.0 运行流程
 
 ```text
 plexusd
@@ -122,8 +122,8 @@ plx_pub(topic, data, len)
   ├── 查找 topic 映射
   ├── 读取 ctrl，CAS 抢占非 active 且 owner==0 的槽（写 slot_owner = connection_id + 1）
   ├── 设置新的奇数 seq；崩溃遗留的奇数槽保持为奇数直到写完
-  ├── fetch_add(ring.pub_seq, 1) 分配版本，写 version/payload_len/payload（默认 memcpy；严格模式原子字）
-  ├── 递增 seq 为偶数提交槽位，CAS 清 owner 并仅在 version > active_ver 时切换 active_idx
+  ├── CAS 递增 ring.pub_seq 分配版本，写入长度和载荷
+  ├── 写入 seq = version << 1，仅在 version > active_ver 时更新 ctrl，随后释放 owner
   ├── fetch_add(ring.publish_count, 1) 统计发布
   ├── seq_cst fetch_add(doorbell) -> 等待位图非空则 FUTEX_WAKE(INT_MAX)
   └── 返回 PLX_OK / PLX_ERR_BUSY（候选槽全忙或抢槽重试耗尽）
@@ -145,7 +145,7 @@ plx_poll(timeout_ms)
   └── 循环：
         ├── 从上一轮终点开始轮转遍历所有订阅：
         │     ├── plx_shm_receive(subscription)
-        │     ├── 读取 ctrl、active 槽的 seq1 与 version（偶数且 version > cursor）
+        │     ├── 读取 ctrl 和 active 槽的偶数 seq，检查 version = seq >> 1 是否大于 cursor
         │     ├── 复制 payload（默认 memcpy；严格模式原子字）；acquire fence 后复查 seq 与 ctrl
         │     ├── 回调该订阅的 callback(user_data)
         │     └── 本地 cursor = version

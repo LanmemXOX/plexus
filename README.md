@@ -1,9 +1,9 @@
 # Plexus
 
-Plexus **v0.31.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.32.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [业务事件循环](doc/api-usage.md#事件循环)用 `plx_sub` 和 `plx_timer` 登记任务，`plx_run` 驱动回调。首次 PUB、SET 自动复用或创建 topic。
-- [内存复测](doc/scale.md#v0310-共享目录)用 2 万个 4 B 自动定长状态，测得 daemon 和一收一发两个进程的 PSS 增量合计 13.66 MiB。
+- [内存复测](doc/scale.md#v0320-小状态四槽布局)用 2 万个 4 B 自动定长状态，测得 daemon 和一收一发两个进程的 PSS 增量合计 12.47 MiB。
 - [大规模收发](doc/scale.md)已在回环网络验证 56 个 daemon、12 万个跨机名称和 180768 条投递关系。本机单通配模式验证 65536 个名称，使用 `--client-topics` 限制每个业务连接的引用数。
 - [按需网络路由](doc/scale.md)支持各节点独立配置源和镜像配额。一个通配模式可同时消费本机和多个远端的具体名称，纯中继可以零映射运行。
 - [路由容量与回收](doc/two-node.md#路由容量与回收)允许通过 `capacity 255` 扩展网络目录，按需开启 `reclaim 5000` 回收空闲动态路由。
@@ -16,7 +16,7 @@ Plexus **v0.31.0 实验版**在 Linux 上同步 topic 的最新完整值。应�
 - [`plx_set` 写前等待](doc/set.md)在提交本条后立即返回。上一条的本机回调和远端接管尚未完成时，下一条才等待。可用 `plx_set_wait` 单独确认末条。
 - **通配订阅**　直接调用 `plx_sub(ctx, "node-info*", cb, NULL)`，回调从 `msg->topic` 取得实际名称。详见[匹配规则](doc/api-usage.md#通配订阅)。
 - **上线与重启**　任一方可以先启动。应用重启时仅重建自己的上下文。新订阅跳过历史值，离线期间的命令不补发。跨机首次发现和订阅登记的时间边界见[双机指南](doc/two-node.md#上线与重启)。
-- **升级提示**　本机布局升级为 v28，更新本机库和 daemon 后重启。网络仍为 v3，按需路由的登记规格已改变，需整组升级。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup`、`capacity` 配置和 `reclaim` 开关必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
+- **升级提示**　本机布局升级为 v29，更新本机库和 daemon 后重启。网络仍为 v3，按需路由的登记规格已改变，需整组升级。启用新功能请更新各节点 daemon，所有节点的 `aggregate compact`、`mesh`、`backup`、`capacity` 配置和 `reclaim` 开关必须一致，`mesh` 和 `backup` 互斥。详见[修复记录](doc/verification.md#v091-评审核查)。依赖 v0.7.1 同步返回语义的调用方需在提交后显式调用 `plx_set_wait`。源码统一为 UTF-8 无 BOM，LF 换行。
 
 ## 虚拟双机验证
 
@@ -51,6 +51,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.32.0 | 1 至 8 B 状态采用 192 B 四槽布局，槽顺序锁同时记录提交版本。 |
 | v0.31.0 | 本机目录项缩至 64 B，网络登记起点按需分配。 |
 | v0.30.0 | 压缩进程内映射和绑定，通配匹配共享登记，按需分配远端起点及大对象记录。 |
 | v0.29.0 | 复测多源重叠订阅、重启和 12 万个跨机名称，提供原生进程内存测量。 |
@@ -151,7 +152,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.31.0   # 版本化库文件
+build/lib/libplexus.so.0.32.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -194,14 +195,14 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 
 | 文档 | 说明 |
 | --- | --- |
-| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v28 全局 arena、4 槽 SeqLock 与通知设计 |
+| [shared-memory-design.md](doc/shared-memory-design.md) | 协议 v29 全局 arena、4 槽 SeqLock 与通知设计 |
 | [runtime-flow.md](doc/runtime-flow.md) | 控制面、订阅/发布/轮询与唤醒的运行时流程 |
 | [api-usage.md](doc/api-usage.md) | 公共 API、错误码、容量参数与完整示例 |
 | [development-guide.md](doc/development-guide.md) | 模块分层、约束、构建验证与调试边界 |
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.31.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.32.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

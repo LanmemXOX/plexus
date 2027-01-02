@@ -217,6 +217,72 @@ static void child_publish_small(const char *topic, uint32_t tag, size_t size)
     _exit(publish(plx, topic, tag, size) == PLX_OK ? 0 : 4);
 }
 
+/* Stop a tiny writer before and after the release store of the version.
+ * The third writer finishes out of order after a newer commit. */
+static int case_tiny_recovery(const char *topic)
+{
+    plx_ctx_t *ctx = plx_open(NULL);
+    uint32_t value = 11u;
+    plx_snapshot_t snap;
+    s_shared = make_shared();
+    if (!s_shared || !ctx || plx_pub(ctx, topic, &value, sizeof(value))) {
+        return fail("tiny setup");
+    }
+    for (unsigned round = 0u; round < 3u; ++round) {
+        s_shared->stage = round ? PLX_TEST_STAGE_SLOT_COMMITTED : PLX_TEST_STAGE_CLAIMED;
+        s_shared->armed = 1;
+        s_shared->armed_once = s_shared->released = s_shared->paused = 0;
+        pid_t child = fork();
+        if (child < 0) {
+            return fail("tiny fork");
+        }
+        if (!child) {
+            plx_ctx_t *writer = plx_open(NULL);
+            plx_test_hook = test_hook;
+            value = 22u + 11u * round;
+            _exit(writer && !plx_pub(writer, topic, &value, sizeof(value)) ? 0 : 1);
+        }
+        bool paused = wait_flag(&s_shared->paused, 5000);
+        bool complete = false;
+        int status = 0;
+        if (paused && round == 2u) {
+            value = 55u;
+            complete = !plx_pub(ctx, topic, &value, sizeof(value));
+            __atomic_store_n(&s_shared->released, 1, __ATOMIC_SEQ_CST);
+        } else {
+            (void)kill(child, SIGKILL);
+        }
+        if (waitpid(child, &status, 0) != child || !paused ||
+            (round == 2u ? (!complete || !WIFEXITED(status) || WEXITSTATUS(status)) :
+                           (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL))) {
+            return fail("tiny writer stop");
+        }
+        const uint64_t versions[] = {1u, 2u, 4u};
+        const uint32_t values[] = {11u, 33u, 55u};
+        for (unsigned retry = 0; ; ++retry) {
+            if (!plx_snapshot(ctx, topic, &value, sizeof(value), &snap) &&
+                snap.version == versions[round] && snap.len == sizeof(value) && value == values[round]) {
+                break;
+            }
+            if (retry >= 300u) {
+                return fail("tiny slot recovery or stale commit");
+            }
+            sleep_ms(5);
+        }
+    }
+    for (uint32_t i = 1u; i <= 256u; i++) {
+        if (plx_pub(ctx, topic, &i, sizeof(i)) ||
+            plx_snapshot(ctx, topic, &value, sizeof(value), &snap) ||
+            value != i || snap.version != i + 4u) {
+            return fail("tiny slot reuse");
+        }
+    }
+    plx_close(ctx);
+    (void)munmap(s_shared, sizeof(*s_shared));
+    puts("tiny recovery ok: abandoned claim, committed crash, late writer and slot reuse");
+    return 0;
+}
+
 static int case_reserved_pause(const char *topic)
 {
     plx_ctx_t *plx = NULL;
@@ -956,6 +1022,9 @@ int main(int argc, char **argv)
     if (argc < 3) {
         fprintf(stderr, "usage: %s <topic> <case>\n", argv[0]);
         return 2;
+    }
+    if (strcmp(argv[2], "tiny_recovery") == 0) {
+        return case_tiny_recovery(argv[1]);
     }
     if (strcmp(argv[2], "reserved_pause") == 0) {
         return case_reserved_pause(argv[1]);

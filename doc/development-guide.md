@@ -1,8 +1,8 @@
-# Plexus v0.31.0 开发指南
+# Plexus v0.32.0 开发指南
 
 ## 1. 当前目标
 
-普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v28](shared-memory-design.md)。
+普通发布通过本机共享内存收发，确认消息经 daemon 排队。可选网络线程通过独立上下文读源 topic、写镜像。参见[双机实验指南](two-node.md)和[本机 v29](shared-memory-design.md)。
 
 `plexusd --config 文件路径` 通过 `link.c` 读取[启动配置](two-node.md#启动配置)，`main.c` 在创建资源前合并命令行参数。仅在启用网络时把验证后的配置交给 `plxd_net_start`。网络线程不再重复读文件。
 
@@ -111,14 +111,14 @@ perf/script/run_topology.sh --no-build --cpus 0 --writers 1 \
 
 控制面问题检查：
 
-- `/tmp/plx-<uid>-daemon-v28.sock` 是否存在且 daemon 正常运行；
+- `/tmp/plx-<uid>-daemon-v29.sock` 是否存在且 daemon 正常运行；
 - 控制请求/响应 magic、版本和结构大小；
 - arena 文件大小是否覆盖响应区域。
 
 数据面问题检查：
 
 - topic 映射偏移和容量；
-- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq`/`version`（协议 v28 固定 4 槽 SeqLock）；
+- `ctrl` 中的提交版本和槽号、独立的 `owner[0..3]` 与槽位 `seq` 和其中的 `version = seq >> 1`（协议 v29 固定 4 槽 SeqLock）；
 - 本地订阅游标与 `pub_seq` / 槽位 `version` 的关系（共享内存不保存订阅游标）；
 - 等待位图、`doorbell` 与 futex 返回值，等待中的订阅者不应产生忙循环。
 

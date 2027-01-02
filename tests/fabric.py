@@ -51,9 +51,10 @@ def latest(lab, node, key):
     return {}
 
 
-def run(lab, sources, width, hot, full, clients):
+def run(lab, sources, width, hot, full, clients, tiny):
     program = lab.path / "fabric_client"
-    sp.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-std=c11",
+    flags = ["-DPLX_FABRIC_TINY"] if tiny else []
+    sp.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-std=c11", *flags,
             "-I", ROOT / "inc", ROOT / "tests/fabric_client.c", "-L", BUILD / "lib",
             f"-Wl,-rpath,{BUILD / 'lib'}", "-lplexus", "-o", program], check=True)
 
@@ -90,6 +91,7 @@ def run(lab, sources, width, hot, full, clients):
             rx.append(app(node, False, first, count, size))
     assert all(r == "ready" for r in call(clients, None, 120))
     emit(stage="initialized", nodes=lab.count, topics=width * sources, edges=total,
+         payload_bytes=4 if tiny else 32,
          elapsed_s=round(time.monotonic() - started, 3))
     deadline = time.monotonic() + (150 if full else 25)
     status = -1
@@ -103,14 +105,14 @@ def run(lab, sources, width, hot, full, clients):
         assert time.monotonic() < deadline, [latest(lab, i, "demand ") for i in lab.nodes]
         time.sleep(0.25)
     assert all(r == [1] for r in call(rx, "0 0 0 0 0 0", 120))
-    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v28-{lab.tag}{i}").stat().st_size
+    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v29-{lab.tag}{i}").stat().st_size
               for i in range(1, lab.count + 1)]
     page = os.sysconf("SC_PAGE_SIZE")
     assert arenas[-2:] == [page, page], arenas
-    # 64-byte variable topics use 1024-byte regions. Each daemon rounds
-    # only its own tail to a full page, plus one arena header page.
+    # Each daemon has a header page. No ring can straddle two pages.
+    per_page = page // (192 if tiny else 1024)
     counts = [width] * sources + [count * size for _, count, size in ends.values()] + [0, 0]
-    assert arenas == [(1 + (n * 1024 + page - 1) // page) * page for n in counts], arenas
+    assert arenas == [(1 + (n + per_page - 1) // per_page) * page for n in counts], arenas
     emit(stage="bound", ready=ready, elapsed_s=round(time.monotonic() - started, 3),
          arena_bytes=sum(arenas), relay_data_bytes=sum(arenas[-2:]) - 2 * page)
     trials = [(1, 3 if full else 1, width), (0, 1, 1)]
@@ -131,7 +133,7 @@ def run(lab, sources, width, hot, full, clients):
              expected=expected * rounds, callbacks=received if hz else commands, latest=final,
              skipped=skipped, errors=errors, elapsed_s=round(elapsed, 4),
              worst_source_round_ms=round(max(r[1] for r in publishers) / 1e6, 3),
-             age_us_upper=[quantile(hist, q) for q in (0.50, 0.95, 0.99)])
+             age_us_upper=None if tiny else [quantile(hist, q) for q in (0.50, 0.95, 0.99)])
         assert not errors
         if hz:
             assert final == expected and received + skipped == expected * rounds
@@ -162,13 +164,14 @@ def run(lab, sources, width, hot, full, clients):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--tiny", action="store_true", help="pack each value into four bytes without a timestamp")
     args = parser.parse_args()
     sources, width, hot = (24, 5000, 64) if args.full else (4, 320, 8)
     clients = []
     with tempfile.TemporaryDirectory() as tmp:
         lab = Lab(Path(tmp), sources * 9 // 4 + 2)
         try:
-            run(lab, sources, width, hot, args.full, clients)
+            run(lab, sources, width, hot, args.full, clients, args.tiny)
         finally:
             for p in clients:
                 p.stdin.close()

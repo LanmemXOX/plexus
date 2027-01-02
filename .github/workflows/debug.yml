@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.31.0
+          test -f build/lib/libplexus.so.0.32.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -104,6 +104,7 @@ jobs:
           PLX_BUILD=release-build timeout 90 python3 tests/memory.py
           timeout 120 python3 tests/demand.py
           timeout 90 python3 tests/fabric.py
+          PLX_BUILD=release-build timeout 90 python3 tests/fabric.py --tiny
 
       - name: Check daemon with strict atomic copy and ASan/UBSan
         if: steps.trigger.outputs.enabled == 'true'

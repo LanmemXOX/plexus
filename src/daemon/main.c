@@ -175,7 +175,7 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
         goto out;
     }
     size_t unit = plx_subpage_bytes(max_size);
-    if (unit && unit <= page_size && page_size % unit == 0u) {
+    if (unit && unit <= page_size) {
         if (unit < plx_ring_bytes(max_size)) {
             return PLX_ERR_PROTO;
         }
@@ -634,7 +634,7 @@ static void plxd_reclaim_slots(plx_shm_ring_t *ring, uint32_t connection_id)
         }
         seq = atomic_load_explicit(&plx_slot(ring, index)->seq, memory_order_acquire);
         if ((seq & 1u) == 0u) {
-            version = atomic_load_explicit(&plx_slot(ring, index)->version, memory_order_acquire);
+            version = seq >> 1u;
             plx_shm_advance(ring, index, version);
         }
         atomic_store_explicit(&ring->owner[index], 0u, memory_order_release);
@@ -786,19 +786,29 @@ out:
 }
 
 /* 小区域按自身大小对齐并共享页，普通区域仍按页对齐。回收时统一合并。 */
-static int plxd_alloc_region(plxd_state_t *state, uint64_t size, uint64_t *offset)
+static int plxd_alloc_region(plxd_state_t *state, uint64_t *region_size, uint64_t *offset)
 {
-    uint64_t align = size < state->page_size ? size : state->page_size;
+    uint64_t size = *region_size;
+    uint64_t page = state->page_size;
+    uint64_t align = size < page ? size : page;
     plxd_free_block_t **best = NULL;
     uint64_t prefix = 0u;
 
     for (plxd_free_block_t **link = &state->free_blocks; *link; link = &(*link)->next) {
         plxd_free_block_t *block = *link;
-        uint64_t pad = (align - block->offset % align) % align;
-        if (block->size >= pad + size && (!best || block->size < (*best)->size)) {
+        /* Alignment restarts at each page. The last tiny allocation owns
+         * the tail, so freeing the entire page never leaves a stranded gap. */
+        uint64_t within = block->offset % page;
+        uint64_t pad = (align - within % align) % align;
+        if (within + pad + align > page) {
+            pad = page - within;
+        }
+        uint64_t span = size < page ? plx_subpage_span(size, (within + pad) % page, page) : size;
+        if (block->size >= pad + span && (!best || block->size < (*best)->size)) {
             best = link;
             prefix = pad;
-            if (block->size == size) {
+            *region_size = span;
+            if (block->size == span) {
                 break;
             }
         }
@@ -806,6 +816,7 @@ static int plxd_alloc_region(plxd_state_t *state, uint64_t size, uint64_t *offse
     if (best) {
         plxd_free_block_t *block = *best;
         *offset = block->offset + prefix;
+        size = *region_size;
         uint64_t suffix = block->size - prefix - size;
         if (prefix) {
             if (suffix) {
@@ -828,7 +839,10 @@ static int plxd_alloc_region(plxd_state_t *state, uint64_t size, uint64_t *offse
     }
 
     /* 文件尾始终是完整的页，当前分配未用到的部分立即回到空闲链表。 */
-    uint64_t grow = size < state->page_size ? state->page_size : size;
+    uint64_t grow = size < page ? page : size;
+    if (size < page) {
+        size = *region_size = plx_subpage_span(size, 0u, page);
+    }
     if (grow > state->arena_limit - state->arena_used) {
         return PLX_ERR_NOMEM;
     }
@@ -861,7 +875,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     memset(ring, 0, sizeof(*ring));
     ring->magic = PLX_SHM_PROTOCOL_MAGIC;
     ring->version = PLX_SHM_PROTOCOL_VERSION;
-    ring->header_size = sizeof(*ring);
+    ring->header_size = record->requested_size <= 8u ? sizeof(*ring) : PLX_REGULAR_HEADER;
     ring->capacity = PLX_SHM_SLOT_COUNT;
     ring->mirror = route < 0;
     ring->payload_capacity = plx_payload_limit(record->requested_size);
@@ -905,8 +919,11 @@ static void plxd_initialize_ring(plxd_state_t *state,
     for (index = 0u; index < PLX_SHM_SLOT_COUNT; index++) {
         atomic_init(&ring->owner[index], 0u);
         atomic_init(&plx_slot(ring, index)->seq, 0u);
-        atomic_init(&plx_slot(ring, index)->version, 0u);
-        atomic_init(&ring->lengths[index], 0u);
+        if (ring->payload_capacity <= 8u) {
+            atomic_init(&ring->tiny.lengths[index], 0u);
+        } else {
+            atomic_init(&ring->lengths[index], 0u);
+        }
         atomic_init(&plx_slot(ring, index)->stamp_ns, 0u);
         if (ring->mirror) {
             plx_origin_t *src = &plx_extension(meta)->origin[index];
@@ -1119,7 +1136,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         if (result != PLX_OK) {
             goto out;
         }
-        result = plxd_alloc_region(state, region_size, &offset);
+        result = plxd_alloc_region(state, &region_size, &offset);
         if (result != PLX_OK) {
             goto out;
         }

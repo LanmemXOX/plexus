@@ -1170,13 +1170,14 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v28-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v29-{lab.tag}1")
         with arena.open("rb") as f:
             start = os.sysconf("SC_PAGE_SIZE")
-            f.seek(start + 8)
-            header, = struct.unpack("=I", f.read(4))
-            assert header == 128
-            f.seek(start + header + 4 * 4160)
+            # v29 stores header_size and payload_capacity as adjacent uint16_t.
+            f.seek(start + 16)
+            header, capacity = struct.unpack("=HH", f.read(4))
+            assert (header, capacity) == (128, 4096)
+            f.seek(start + header + 4 * (64 + capacity))
             assert f.read(4100) == struct.pack("=I", 4096) + bytes([171]) * 4096
     finally:
         daemon.send_signal(signal.SIGCONT)

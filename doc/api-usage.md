@@ -1,6 +1,6 @@
 # Plexus API 使用说明
 
-本文描述 Plexus v0.31.0（协议 v28）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
+本文描述 Plexus v0.32.0（协议 v29）已经实现的公共 API。`plx_pub` 直接读写共享 ring。`plx_set` 由 daemon 跟踪每次投递。
 示例按 [编码规范](coding-standards.md) 编写；实际编译与运行记录见 [验证记录](verification.md)。
 
 ## 1. 当前接口
@@ -44,9 +44,9 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 
 ```c
 #define PLX_VERSION_MAJOR 0u
-#define PLX_VERSION_MINOR 31u
+#define PLX_VERSION_MINOR 32u
 #define PLX_VERSION_PATCH 0u
-#define PLX_VERSION_STRING "0.31.0"
+#define PLX_VERSION_STRING "0.32.0"
 ```
 
 ### 1.1 上限
@@ -183,11 +183,11 @@ plx_set(ctx, "node/flags", &flags, sizeof(flags), 0);
 
 变长字符串、可变长度编码和大对象可在首条消息前显式创建。`plx_topic_init_small(ctx, name, 64)` 允许 0 到 64 B，`plx_topic_init(ctx, name, 65536)` 允许 0 到 4096 B。显式重复初始化必须与已有区域规格一致，不能把已经定长的名称切换为变长。超过 4096 B 的 PUB 必须预先准备本机大对象。
 
-本机和按需路由使用下表。预留空间与业务长度分开，自动初始化的 topic 即使有剩余空间也只能写入首条的字节数。表中按 4 KiB 页计算，不包含每个 topic 独立的 128 B 元数据、连接位图、名称池和进程开销。
+本机和按需路由使用下表。预留空间与业务长度分开，自动初始化的 topic 即使有剩余空间也只能写入首条的字节数。表中按 4 KiB 页计算，不包含每个 topic 独立的 64 B 目录项、连接位图、名称池和进程开销。
 
 | 首条实际长度 | 每个 topic 的数据区空间 | 每页可容纳数量 |
 | --- | ---: | ---: |
-| 0–8 B | 256 B | 16 |
+| 0–8 B | 192 B，页末一项含余量共 256 B | 21 |
 | 9–64 B | 1024 B | 4 |
 | 65–256 B | 2048 B | 2 |
 | 257–512 B | 4096 B | 1 |
@@ -227,7 +227,7 @@ int plx_topic_init(plx_ctx_t *plx, const char *topic, size_t max_size);
 
 | `max_size` | 行为 |
 | --- | --- |
-| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v28 数据区头 128 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
+| 17088 至 1048575 | 按页分配固定 4 槽，单次发布上限 4096 B。v29 数据区头 128 B，每槽 4160 B，沿用 v14 的申请下限。另有独立 SET 槽，4 KiB 页上最小区域为 24576 B |
 | 1048576 至 2147483648 | 本机大对象模式，ring 按最小区域分配，独立 memfd 提供四段各 `max_size` 字节的稀疏映射。超过 4096 B 的样本放入对应段，在回调期间固定该段。受进程地址空间和可用内存限制 |
 | 传统位图网络路由 | 两端一律申请 65536 B。镜像拒绝业务调用 `plx_pub`，仅网络线程导入。网络只同步不超过 1092 B 的完整样本 |
 
@@ -315,9 +315,9 @@ int plx_pub(plx_ctx_t *plx, const char *topic, const void *data, size_t len);
 shared memory 路径：
 
 1. 查找当前上下文的映射，首次写入按需向 daemon 申请。
-2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v28 固定 4 槽）。
-3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）、`version` 和 `payload_len`。
-4. 递增 `seq` 为偶数提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
+2. 读取 `ctrl`，CAS 抢占一个非 active 且 `owner == 0` 的空闲槽（协议 v29 固定 4 槽）。
+3. 设置新的奇数 `seq`（崩溃遗留的奇数槽不经过偶数），从 `pub_seq` 分配版本，再写入 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）和 `payload_len`。
+4. 写入 `seq = version << 1` 提交槽位，仅当新版本更高时 CAS 更新版本与槽号，再单独释放 `owner` 并更新发布计数。
 5. 以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时发布者直接调用 `FUTEX_WAKE(INT_MAX)`。
 
 没有订阅者也返回 `PLX_OK` 并写入 ring；三个非 active 槽均被占用或 CAS 重试耗尽时返回 `PLX_ERR_BUSY`。订阅者只取最新值，不保证逐条收到。
@@ -541,7 +541,7 @@ int plx_poll(plx_ctx_t *plx, int timeout_ms);
 - `timeout_ms == 0`：立即检查。
 - `timeout_ms == -1`：持续等待；其他负数返回 `PLX_ERR_INVAL`。
 
-每次扫描先检查当前订阅的 SET，回调返回后发送确认。没有待投递 SET 时，PUB 接收路径从 `ctrl.active_idx` 取得槽，读取偶数 `seq` 和 `version`。若 `version > cursor`，复制有效 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。小样本回调拿到本地副本，大对象回调拿到临时固定的共享段。二者只在回调内有效，topic 来自当前订阅上下文。
+每次扫描先检查当前订阅的 SET，回调返回后发送确认。没有待投递 SET 时，PUB 接收路径从 `ctrl.active_idx` 取得槽，从偶数 `seq` 取出 `version = seq >> 1`。若 `version > cursor`，复制有效 payload（默认 `memcpy`；定义 `PLX_STRICT_ATOMIC_COPY` 时按 64 位原子字）；acquire fence 后复查槽序号和完整 `ctrl`，两者均未变化才可交付。小样本回调拿到本地副本，大对象回调拿到临时固定的共享段。二者只在回调内有效，topic 来自当前订阅上下文。
 空 ring 时订阅者先在每个去重 topic 的等待位图上以 `seq_cst` 置本连接的 bit，记录 `doorbell` 并复查全部订阅；快照竞争时重扫，否则等待 topic 级 `doorbell`；多 topic 使用 `futex_waitv`。通配订阅额外占用一个目录通知位。等待项超出内核向量上限时，前 128 项保持直接唤醒，其余项最多每 10 ms 重扫一次。发布者在等待位图非空时直接执行 `FUTEX_WAKE(INT_MAX)`；daemon 在 SET 入队和断连回收时也会唤醒等待者。
 单次调用最多处理内部批量常量 `PLX_POLL_BATCH`（32）条，回调在调用线程逐条执行。
 

@@ -28,7 +28,7 @@ def snapshot(lab, late, stage, baseline=None):
         memory.append([values[key] for key in ("Pss", "Pss_Anon", "Pss_Shmem", "Pss_File")])
     fds = Path(f"/proc/{daemon.pid}/fd")
     meta = next(f.stat() for f in fds.iterdir() if "memfd:plx-meta" in os.readlink(f))
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v28-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v29-{lab.tag}1").stat()
     total = [sum(col) for col in zip(*memory)]
     print(json.dumps(dict(stage=stage, late=late, pss_kib=total, per_process=memory,
                           delta_kib=total[0] - (baseline[0] if baseline else total[0]),

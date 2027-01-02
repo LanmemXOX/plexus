@@ -199,7 +199,7 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
     /* 头部字段必须与本进程编译期的协议版本一致。 */
     if (ring->magic != PLX_SHM_PROTOCOL_MAGIC ||
         ring->version != PLX_SHM_PROTOCOL_VERSION ||
-        ring->header_size != sizeof(*ring) ||
+        ring->header_size != (size <= 8u ? sizeof(*ring) : PLX_REGULAR_HEADER) ||
         ring->payload_capacity != plx_payload_limit(size) ||
         ring->mapping_size != region_size ||
         ring->capacity != PLX_SHM_SLOT_COUNT ||
@@ -556,11 +556,14 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         goto out;
     }
     size_t unit = plx_subpage_bytes(max_size);
-    bool packed = unit && unit < page_size && page_size % unit == 0u;
+    bool packed = unit && unit < page_size;
+    size_t within = response.offset % page_size;
     if ((max_size < PLX_LARGE_THRESHOLD && response.region_size < max_size) ||
         response.region_size < plx_ring_bytes(max_size) ||
-        (packed ? response.region_size != unit : response.region_size % page_size != 0u) ||
-        response.offset < page_size || response.offset % (packed ? unit : page_size) != 0u ||
+        (packed ? (within % unit || within + unit > page_size ||
+                   response.region_size != plx_subpage_span(unit, within, page_size)) :
+                  (within || response.region_size % page_size)) ||
+        response.offset < page_size ||
         response.offset > (uint64_t)INT64_MAX ||
         response.capacity != PLX_SHM_SLOT_COUNT) {
         result = PLX_ERR_PROTO;
@@ -767,7 +770,8 @@ static bool plx_slot_pinned(const plx_shm_topic_t *entry, uint32_t idx)
 static bool plx_shm_acquire_slot(plx_shm_topic_t *entry, uint32_t owner_token,
                                  uint32_t *slot_idx_out)
 {
-    uint32_t active, retry, step, idx, expected, start;
+    uint32_t active, retry, step, idx, start;
+    uint16_t expected;
     bool raced;
     bool acquired = false;
     plx_shm_ring_t *ring = entry->ring;
@@ -884,8 +888,8 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
             PLX_CPU_PAUSE();
             continue;
         }
-        info->version = atomic_load_explicit(&slot->version, memory_order_relaxed);
-        info->len = atomic_load_explicit(&ring->lengths[idx], memory_order_relaxed);
+        info->version = seq >> 1u;
+        info->len = plx_slot_length(ring, idx);
         info->remote = ring->mirror;
         stamp = atomic_load_explicit(&slot->stamp_ns, memory_order_relaxed);
         info->source_version = info->version;
@@ -1672,7 +1676,6 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
     plx_shm_slot_t *slot = NULL;
     uint32_t owner_token = 0u;
     uint32_t slot_idx = 0u;
-    uint64_t seq = 0u;
     uint64_t my_version = 0u;
     bool ready = false;
     bool state_ok = false;
@@ -1707,11 +1710,9 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
     PLX_TEST_HOOK(PLX_TEST_STAGE_RESERVED, (uint64_t)slot_idx);
     slot = plx_slot(ring, slot_idx);
 
-    /* Step 2: 递增 seq 为奇数，写 payload/version/len，再递增 seq 为偶数。 */
-    seq = atomic_load_explicit(&slot->seq, memory_order_relaxed);
-    /* 崩溃遗留的槽保持奇数，直到新内容写完才变偶。 */
-    seq += (seq & 1u) != 0u ? 2u : 1u;
-    atomic_store_explicit(&slot->seq, seq, memory_order_release);
+    /* A reader only accepts an even sequence. A failed or killed writer
+     * leaves the slot odd until a later writer finishes a new version. */
+    atomic_store_explicit(&slot->seq, 1u, memory_order_release);
     PLX_TEST_HOOK(PLX_TEST_STAGE_CLAIMED, (uint64_t)slot_idx);
     atomic_thread_fence(memory_order_release);
     /* Stop at the representable limit, even if a publisher is suspended. */
@@ -1755,9 +1756,12 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
         atomic_store_explicit(&src->boot, state->source_boot, memory_order_relaxed);
         atomic_store_explicit(&src->version, state->source_version, memory_order_relaxed);
     }
-    atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
-    atomic_store_explicit(&ring->lengths[slot_idx], (uint32_t)len, memory_order_relaxed);
-    atomic_store_explicit(&slot->seq, seq + 1u, memory_order_release);
+    if (ring->payload_capacity <= 8u) {
+        atomic_store_explicit(&ring->tiny.lengths[slot_idx], (uint8_t)len, memory_order_relaxed);
+    } else {
+        atomic_store_explicit(&ring->lengths[slot_idx], (uint32_t)len, memory_order_relaxed);
+    }
+    atomic_store_explicit(&slot->seq, my_version << 1u, memory_order_release);
     PLX_TEST_HOOK(PLX_TEST_STAGE_SLOT_COMMITTED, my_version);
 
     /* Publish the version/index pair before releasing ownership. */
@@ -1844,7 +1848,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription, cons
         slot = plx_slot(ring, PLX_TB_ACTIVE(ctrl));
         seq = atomic_load_explicit(&slot->seq, memory_order_acquire);
         if ((seq & 1u) == 0u) {
-            version = atomic_load_explicit(&slot->version, memory_order_relaxed);
+            version = seq >> 1u;
             if (plx_shm_active_unchanged(ring, slot, ctrl, seq)) {
                 subscription->topic_entry = topic_entry;
                 subscription->cursor = version;

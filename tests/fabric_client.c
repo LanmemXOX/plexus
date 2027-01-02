@@ -1,5 +1,5 @@
-/* One process per endpoint in the loopback fabric. A shared Linux monotonic
- * clock lets the receiver measure publication-to-callback time including UDP. */
+/* One process per endpoint in the loopback fabric. The default profile
+ * includes a monotonic timestamp. Four-byte states omit the latency probe. */
 #define _POSIX_C_SOURCE 200809L
 #include "plexus/plexus.h"
 
@@ -35,24 +35,61 @@ static void until(uint64_t deadline)
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
 }
 
+#ifdef PLX_FABRIC_TINY
+#define TOPIC_CAPACITY 4u
+typedef uint32_t payload_t;
+
+/* 8 bits for source, 13 for topic, 3 for phase and 8 for sequence. */
+static payload_t encode(unsigned source, unsigned index, unsigned phase, unsigned seq)
+{
+    if (source > 255u || index > 8191u || phase > 7u || seq > 255u) {
+        abort();
+    }
+    return (source << 24) | (index << 11) | (phase << 8) | seq;
+}
+
+static int decode(value_t *v, const void *data)
+{
+    payload_t bits;
+    memcpy(&bits, data, sizeof(bits));
+    *v = (value_t){bits >> 24, (bits >> 11) & 8191u, (bits >> 8) & 7u, bits & 255u, 0, 0};
+    return 1;
+}
+#else
+#define TOPIC_CAPACITY 64u
+typedef value_t payload_t;
+
 static uint64_t check(const value_t *v)
 {
     return v->stamp ^ ((uint64_t)v->source << 48) ^ ((uint64_t)v->index << 32) ^
            ((uint64_t)v->phase << 16) ^ v->seq;
 }
 
+static payload_t encode(unsigned source, unsigned index, unsigned phase, unsigned seq)
+{
+    value_t v = {source, index, phase, seq, now_ns(), 0};
+    v.check = check(&v);
+    return v;
+}
+
+static int decode(value_t *v, const void *data)
+{
+    memcpy(v, data, sizeof(*v));
+    return v->check == check(v);
+}
+#endif
+
 static void receive(plx_msg_t *msg, void *arg)
 {
     bench_t *b = arg;
     value_t v;
-    if (!msg->remote || msg->len != sizeof(v)) {
+    if (!msg->remote || msg->len != sizeof(payload_t) || !decode(&v, msg->data)) {
         b->errors++;
         return;
     }
-    memcpy(&v, msg->data, sizeof(v));
     unsigned pos = (v.source - b->first) * b->width + v.index;
     if (v.source < b->first || v.source >= b->first + b->count || v.index >= b->width ||
-        v.check != check(&v) || strcmp(b->names[pos], msg->topic)) {
+        strcmp(b->names[pos], msg->topic)) {
         b->errors++;
         return;
     }
@@ -75,6 +112,9 @@ static void receive(plx_msg_t *msg, void *arg)
     b->last[pos] = v.seq;
     b->received++;
     b->final += v.seq == b->rounds;
+    if (!v.stamp) {
+        return;
+    }
     uint64_t age_us = (now_ns() - v.stamp) / 1000u;
     unsigned bucket = 0u;
     /* Four logarithmic bins per doubling, shared across all receivers. */
@@ -103,7 +143,7 @@ static int setup(plx_ctx_t *ctx, bench_t *b, int source)
             char *name = b->names[i * b->width + j];
             const char *part = j < b->hot ? "fast/hot" : j < b->total / 2u ? "fast/rest" : "slow";
             snprintf(name, 65, "f%02u/%s/%u", b->first + i, part, j);
-            if (source && plx_topic_init_small(ctx, name, 64u)) {
+            if (source && plx_topic_init_small(ctx, name, TOPIC_CAPACITY)) {
                 return -3;
             }
         }
@@ -156,8 +196,7 @@ int main(int argc, char **argv)
                 uint64_t due = start + (r - 1u) * UINT64_C(1000000000) / (hz ? hz : 1u);
                 until(due);
                 for (unsigned j = 0; j < b.live; ++j) {
-                    value_t v = {b.first, j, b.phase, r, now_ns(), 0};
-                    v.check = check(&v);
+                    payload_t v = encode(b.first, j, b.phase, r);
                     if (hz) {
                         rc = plx_pub(ctx, b.names[j], &v, sizeof(v));
                     } else {
