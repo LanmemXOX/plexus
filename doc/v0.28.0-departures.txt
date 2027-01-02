@@ -1,0 +1,12 @@
+configured data limit (kbit/s) 10000
+PUB datagrams 10 items [46, 46, 46, 46, 46, 46, 46, 46, 46, 46] UDP payload lengths {1164: 10}
+observed PUB interval, ms 250.642 batch span, ms 11.608
+observed gaps in ms [1.52, 1.25, 1.12, 1.48, 1.01, 1.49, 1.05, 1.06, 1.61]
+SET frames 1 UDP payload bytes 76 test RPCs incl takeover wait, ms 0.583 SET accepted before PUB batch True
+received 461 PUB latest and separate SET, no intermediate values
+configured data limit (kbit/s) 128
+PUB datagrams 10 items [46, 46, 46, 46, 46, 46, 46, 46, 46, 46] UDP payload lengths {1164: 10}
+observed PUB interval, ms 250.17 batch span, ms 674.304
+observed gaps in ms [74.9, 74.78, 74.88, 75.16, 74.7, 75.27, 74.63, 75.29, 74.7]
+SET frames 1 UDP payload bytes 76 test RPCs incl takeover wait, ms 0.703 SET accepted before PUB batch True
+received 461 PUB latest and separate SET, no intermediate values

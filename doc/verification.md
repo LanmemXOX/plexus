@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22，v0.22.0 至 v0.23.0 使用本机 v23 和网络 v3。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22，v0.22.0 至 v0.23.0 使用本机 v23，v0.24.0 至 v0.26.0 分别使用本机 v24、v25 和 v26，v0.27.0 至 v0.29.0 使用本机 v27。这些版本均使用网络 v3，仍需按登记格式整组升级。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -36,6 +36,13 @@
 | v0.21.0 | [bb122a2](https://github.com/LanmemXOX/plexus/commit/bb122a2492fe3993f523ed38b015ba2cbea01fbf) | [单线程消息与定时器调度，首次 PUB 和 SET 按载荷自动初始化。](api-usage.md#事件循环) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53111960784) |
 | v0.22.0 | [21539ef](https://github.com/LanmemXOX/plexus/commit/21539ef03bb03304a4b7ad88be4c336a2704d519) | [首次写入固定长度，微型状态内联和页内分配，跨机登记校验。](scale.md) | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53158654747) |
 | v0.23.0 | [8e292d4](https://github.com/LanmemXOX/plexus/commit/8e292d489cdc824618103aa52e826c61394096e3) | [统一启动配置、入网开关、网口校验以及本机配额。](two-node.md#启动配置) | [重跑通过](https://github.com/LanmemXOX/plexus/actions/runs/53159339288/attempts/2) |
+| v0.24.0 | [6a3d2ea](https://github.com/LanmemXOX/plexus/commit/6a3d2ea7c447c250702b5bc48bd11b2611213aac) | 共享名称池、目录代际校验和客户端引用 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53258748472) |
+| v0.25.0 | [40282d9](https://github.com/LanmemXOX/plexus/commit/40282d939e638dbb2fb1da77696e0970909a15ac) | 256 B 微型状态与按需扩展 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53259156563) |
+| v0.26.0 | [57342c6](https://github.com/LanmemXOX/plexus/commit/57342c6352714e51c73addece0a1c64da2602bf9) | 分段位图、连接表增长、稀疏退出和独立 SET 回执 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53259783176) |
+| v0.27.0 | [6a3a7a9](https://github.com/LanmemXOX/plexus/commit/6a3a7a9a470643efcab23f0d34391dee574fab4c) | 本机直接唤醒与可选合并通知 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53260160698) |
+| v0.28.0 | [d07ab5b](https://github.com/LanmemXOX/plexus/commit/d07ab5ba6293a4782cf673b8a7b45fa3d6872a56) | 同一节点 32 份登记合并，慢链路装包、独立 SET 与登记代次 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53260767135) |
+
+v0.29.0 将多源重叠订阅和接管后重启加入 `tests/demand.py`，并通过 `tests/memory.py` 测量原生收发进程。见[内存、回环链路和大规模复测数据](scale.md#v0290-混合订阅和内存复测)。本轮 v0.26.0 另测了单进程 1024 个订阅上下文和一个发布上下文，覆盖 64 位分段边界、多个订阅 ID 和退出后的稀疏确认。日常回归使用 320 个订阅上下文，另保留 150 进程的并发测试。
 
 v0.23.0 首轮在六节点拓扑测试中遇到 UDP 端口占用。原测试在分配端口后立即释放，模拟链路可能抢占节点的端口。测试现保留每个节点的套接字直到对应 daemon 启动前，独立模拟对端和网络关闭测试直接使用预留套接字。实际程序仍独立绑定端口，其他进程仍可能在交接时竞争。
 

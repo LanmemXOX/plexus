@@ -329,6 +329,133 @@ def pacing(lab):
         wire.close()
 
 
+def overlap(lab):
+    # Three clients on node 1. Topic origin and delivery kind vary independently.
+    cases = [(1, "flags/1", "A"), (2, "flags_tags/1", "ABC"),
+             (3, "flags/with-tags", "AC"), (2, "misc/tags", "C"),
+             (1, "flags_tags/2", "ABC"), (3, "noise", "")]
+    exports = [(node, name) for node, name, _ in cases]
+    for node in range(1, 4):
+        start(lab, node, exports, (16, 16))
+    tx = {i: lab.app(i) for i in range(1, 4)}
+    apps = {name: lab.app(1) for name in "ABC"}
+    for key, pattern in zip("ABC", ("flags*", "flags_tags*", "*tags*")):
+        assert apps[key]("subscribe", pattern) > 0
+
+    def drain(app, count, op="poll"):
+        rows = []
+        while len(rows) < count:
+            rc, batch = app(op, 1500)
+            assert rc == 1, (rows, count)
+            rows.extend(batch)
+        assert len(rows) == count, (rows, count)
+        return rows
+
+    def command(node, name, value):
+        assert tx[node]("set", name, value, 4, 0) == 0
+        if node != 1:
+            assert tx[node]("wait", name, 1500) == 0
+
+    def verify(app, name, value, count=1):
+        byte = f"{value:02x}"
+        assert drain(app, count) == [[name, 4, byte * 4, byte]] * count
+
+    for node, name, _ in cases:
+        assert tx[node]("publish", name, 1, 4) == 0
+    for node, name, group in cases:
+        if node != 1:
+            wait(lambda: tx[node]("targets", name) == int(bool(group)))
+    for key, app in apps.items():
+        for _, name, group in cases:
+            if key in group:
+                wait(lambda: app("snapshot", name)[1] == "01" * 4)
+        while app("poll", 40)[0] == 1:
+            pass
+
+    # Exchange the role of PUB and SET on each topic, with both in flight.
+    for turn in (0, 1):
+        expected = {key: [] for key in apps}
+        for i, (node, name, group) in enumerate(cases):
+            value = 10 + turn * 10 + i
+            if (turn + i) % 2:
+                command(node, name, value)
+            else:
+                assert tx[node]("publish", name, value, 4) == 0
+            for key in group:
+                expected[key].append((name, value))
+        for key, app in apps.items():
+            batch = drain(app, len(expected[key]))
+            actual = [(name, int(last, 16)) for name, _, _, last in batch]
+            assert sorted(actual) == sorted(expected[key])
+            assert app("poll", 30) == [0, []]
+        for i, (node, name, _) in enumerate(cases):
+            if (turn + i) % 2:
+                assert tx[node]("wait", name, 1500) == 0
+
+    # SET must not overwrite the PUB snapshot. Verify the callback metadata.
+    for node, name, group in cases:
+        for kind in (1, 2):
+            if kind == 1:
+                assert tx[node]("publish", name, 42, 4) == 0
+            else:
+                command(node, name, 43)
+            for key, app in apps.items():
+                if key in group:
+                    meta = drain(app, 1, "meta")[0]
+                    assert meta[:2] == [kind, int(node != 1)]
+                    assert (meta[-1] > 0) == (kind == 2)
+                    assert app("snapshot", name)[1] == "2a" * 4
+                else:
+                    assert app("poll", 20) == [0, []]
+            if kind == 2:
+                assert tx[node]("wait", name, 1500) == 0
+
+    a, b, c = apps.values()
+    full, pair, alone = "flags_tags/1", "flags/with-tags", "misc/tags"
+    # Two independent IDs on A. Slow C blocks only the next local SET on this topic.
+    extra = a("subscribe", "*tags*")
+    assert extra > 0
+    local = "flags_tags/2"
+    command(1, local, 76)
+    verify(a, local, 76, 2)
+    verify(b, local, 76)
+    assert tx[1]("set", local, 77, 4, 20) == -13
+    assert tx[1]("publish", local, 78, 4) == 0
+    command(1, "flags/1", 79)
+    assert sorted(row[3] for row in drain(a, 3)) == ["4e", "4e", "4f"]
+    assert tx[1]("wait", "flags/1", 500) == 0
+    verify(b, local, 78)
+    assert sorted(row[3] for row in drain(c, 2)) == ["4c", "4e"]
+    assert tx[1]("wait", local, 1000) == 0
+    assert a("unsubscribe", extra) == 0
+
+    # Kill C after remote takeover and before its callback. The other subscriptions survive.
+    command(2, full, 82)
+    verify(a, full, 82)
+    verify(b, full, 82)
+    c.process.kill()
+    c.process.wait(timeout=2)
+    wait(lambda: tx[2]("targets", alone) == 0)
+    assert tx[2]("targets", full) == tx[3]("targets", pair) == 1
+    command(2, full, 83)
+    verify(a, full, 83)
+    verify(b, full, 83)
+    command(3, pair, 84)
+    verify(a, pair, 84)
+    command(2, alone, 85)
+    c = lab.app(1)
+    assert c("subscribe", "*tags*") > 0
+    wait(lambda: tx[2]("targets", alone) == 1)
+    assert c("poll", 100) == [0, []]
+    command(2, full, 86)
+    for app in (a, b, c):
+        verify(app, full, 86)
+    command(2, alone, 87)
+    verify(c, alone, 87)
+    assert all(app("poll", 40) == [0, []] for app in (a, b, c))
+    print("PASS flags*, flags_tags*, *tags*, mixed local/remote PUB and SET, restart after takeover")
+
+
 if __name__ == "__main__":
     run(first_write, 3)
     run(bidirectional, 3)
@@ -336,3 +463,4 @@ if __name__ == "__main__":
     run(batch, 2)
     run(shared_interest, 2)
     run(pacing, 2)
+    run(overlap, 3)
