@@ -1,6 +1,6 @@
 # 回归测试
 
-`python3 -Bu tests/demand.py` 覆盖按需模式的多源投递、同名订阅去重、带宽调度和重叠订阅者重启。运行 `make -j4 release BUILD_DIR=release-build` 后用 `PLX_BUILD=release-build python3 -Bu tests/memory.py` 复验 2 万个 4 B 自动定长状态。读取 Linux 的 `smaps_rollup`，输出的 `per_process` 依次对应 daemon、发布端、订阅端，每行各项依次为 PSS、匿名页、共享内存页和文件页的 KiB 数。`arena` 和 `meta` 为文件实占字节数。测量方法与多跳试验见[大规模收发](../doc/scale.md)。
+`python3 -Bu tests/demand.py` 覆盖按需模式的多源投递、同名订阅去重、带宽调度和重叠订阅者重启。运行 `make -j4 release BUILD_DIR=release-build` 后用 `PLX_BUILD=release-build python3 -Bu tests/memory.py` 复验 2 万个 4 B 自动定长状态。加 `--full` 可检查 65536 个名称、下标边界、超限处理和最后一项 SET。读取 Linux 的 `smaps_rollup`，输出的 `per_process` 依次对应 daemon、发布端、订阅端，每行各项依次为 PSS、匿名页、共享内存页和文件页的 KiB 数。`arena` 和 `meta` 为文件实占字节数。测量方法与多跳试验见[大规模收发](../doc/scale.md)。
 
 `make check` 运行 UTF-8 检查、demo、下列本机测试与 `tests/cluster.py` 的网络和内存用例。网络脚本分别启动独立 daemon 和应用进程，同机模拟静态双节点和三节点。保留各版的帧头校验、断链重连和域准入测试，详见[逐版验证](../doc/verification.md#逐版验证)。传入 `--memif` 并指定 `PLX_BUILD=build-dpdk` 可以使用 DPDK 虚拟端口运行双向测试和 `plxsync`。详见[双机指南](../doc/two-node.md)。
 

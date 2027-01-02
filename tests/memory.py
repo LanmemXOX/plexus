@@ -1,4 +1,5 @@
 """Linux PSS deltas for a daemon, one native publisher and one wildcard receiver."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from cluster import BUILD, ROOT, Lab
 def step(proc, command=None):
     if command:
         print(command, file=proc.stdin, flush=True)
-    assert select.select([proc.stdout], [], [], 30)[0], (proc.pid, command)
+    assert select.select([proc.stdout], [], [], 90)[0], (proc.pid, command)
     assert proc.stdout.readline().strip() == "ok", (proc.pid, command, proc.poll())
 
 
@@ -61,9 +62,12 @@ def run(directory, program, late):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--full", action="store_true", help="fill all 65536 slots, then check overflow and last SET")
+    flags = ["-DPLX_TEST_FULL_DIRECTORY"] if parser.parse_args().full else []
     with tempfile.TemporaryDirectory() as tmp:
         program = Path(tmp) / "memory_client"
-        sp.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-std=c11",
+        sp.run(["cc", "-Wall", "-Wextra", "-Werror", "-O2", "-std=c11", *flags,
                 "-I", ROOT / "inc", ROOT / "tests/memory_client.c", "-L", BUILD / "lib",
                 f"-Wl,-rpath,{BUILD / 'lib'}", "-lplexus", "-o", program], check=True)
         for late in (False, True):

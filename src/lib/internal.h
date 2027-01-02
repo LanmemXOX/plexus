@@ -36,7 +36,7 @@ typedef struct plx_shm_state_s {
     uint64_t age_ns;
     uint64_t source_version, source_boot;
     int control_fd;
-    uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..255) */
+    uint32_t connection_id;      /* daemon 分配的控制连接 ID (0..4095) */
     bool connection_known;       /* 是否已从控制响应取得连接 ID */
     bool invalid;                /* 控制面失败后上下文失效，必须重新 plx_open */
     bool waitv_supported;        /* futex_waitv 可用性持久缓存 */
@@ -50,19 +50,27 @@ typedef struct plx_shm_state_s {
     bool indexed;
 } plx_shm_state_t;
 
-struct plx_subscription_s {
+/* One logical subscription owns all its contiguous concrete matches. */
+typedef struct plx_registration_s {
     plx_sub_id_t id;
-    bool watch; /* Pattern owner followed by its concrete bindings. */
-    bool origin_pending; /* A newer filter receipt overtook this binding. */
-    uint32_t matches;
-    uint64_t watch_revision;
-    uint32_t set_slot; /* daemon 的连接内订阅槽，支持同名多订阅。 */
+    uint32_t set_slot;
     plx_cb_t callback;
     void *user_data;
-    plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
-    uint64_t filter_revision, filter_boot, filter_floor;
-    uint64_t cursor;              /* 已消费的样本版本。 */
+    uint32_t matches;
+    uint64_t watch_revision;
+} plx_registration_t;
+
+typedef struct plx_filter_s {
+    uint64_t revision, boot, floor;
+    bool origin_pending;
+} plx_filter_t;
+
+struct plx_subscription_s {
+    plx_registration_t *registration;
+    plx_shm_topic_t *topic_entry; /* NULL identifies the watch list head. */
+    uint64_t cursor;
     plx_subscription_t *next, *in_group;
+    plx_filter_t filter[]; /* Only direct registrations and remote matches. */
 };
 
 struct plx_ctx_s {

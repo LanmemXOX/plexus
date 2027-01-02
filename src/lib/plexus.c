@@ -115,6 +115,19 @@ out:
     return plx;
 }
 
+/* A watch and all its matches are adjacent, even after late discovery.
+ * Allocation failure before insertion uses the same teardown path. */
+static void plx_free_registration(plx_subscription_t **link)
+{
+    plx_registration_t *registration = (*link)->registration;
+    do {
+        plx_subscription_t *sub = *link;
+        *link = sub->next;
+        free(sub);
+    } while (*link && (*link)->registration == registration);
+    free(registration);
+}
+
 /*
  * 功能：关闭上下文并释放后端及公共订阅状态。
  * 入参 plx：plx_open 返回的上下文，允许 NULL。
@@ -123,17 +136,12 @@ out:
  */
 void plx_close(plx_ctx_t *plx)
 {
-    plx_subscription_t *subscription = NULL;
-
     if (plx == NULL || atomic_load(&plx->poll_guard)) {
         goto out;
     }
     plx_clear_timers(plx);
     while (plx->subscriptions != NULL) {
-        subscription = plx->subscriptions;
-        plx->subscriptions = subscription->next;
-        free(subscription);
-        subscription = NULL;
+        plx_free_registration(&plx->subscriptions);
     }
     plx_backend_destroy(plx);
     free(plx);
@@ -289,15 +297,19 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
         result = PLX_ERR_LIMIT;
         goto out;
     }
-    subscription = calloc(1u, sizeof(*subscription));
+    subscription = calloc(1u, sizeof(*subscription) + sizeof(plx_filter_t));
     if (subscription == NULL) {
         result = PLX_ERR_NOMEM;
         goto out;
     }
-    subscription->id = plx->next_sub_id;
-    subscription->watch = strchr(pattern, '*') != NULL;
-    subscription->callback = cb;
-    subscription->user_data = ud;
+    subscription->registration = calloc(1u, sizeof(*subscription->registration));
+    if (!subscription->registration) {
+        result = PLX_ERR_NOMEM;
+        goto out;
+    }
+    subscription->registration->id = plx->next_sub_id;
+    subscription->registration->callback = cb;
+    subscription->registration->user_data = ud;
     result = plx_backend_subscribe(plx, subscription, pattern);
     if (result != PLX_OK) {
         plx_backend_prune(plx);
@@ -311,14 +323,12 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     plx->subscriptions = subscription;
     plx->subscription_count++;
     plx->next_sub_id++;
-    result = subscription->id;
+    result = subscription->registration->id;
     subscription = NULL;
 
 out:
-    while (subscription) {
-        plx_subscription_t *next = subscription->next;
-        free(subscription);
-        subscription = next;
+    if (subscription) {
+        plx_free_registration(&subscription);
     }
     return result;
 }
@@ -349,7 +359,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
         return PLX_ERR_BUSY;
     }
     link = &plx->subscriptions;
-    while (*link != NULL && (*link)->id != id) {
+    while (*link != NULL && (*link)->registration->id != id) {
         link = &(*link)->next;
     }
     subscription = *link;
@@ -361,11 +371,7 @@ int plx_unsubscribe(plx_ctx_t *plx, plx_sub_id_t id)
     if (result != PLX_OK) {
         goto out;
     }
-    while (*link && (*link)->id == id) {
-        subscription = *link;
-        *link = subscription->next;
-        free(subscription);
-    }
+    plx_free_registration(link);
     plx->subscription_count--;
     plx_backend_prune(plx);
 

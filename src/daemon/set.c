@@ -56,11 +56,16 @@ static bool plxd_waiting(plxd_delivery_t *d, unsigned client, uint64_t bits)
 
 /* Index each binding by both subscription (enumeration/removal) and
  * concrete topic (fanout). No string matching on the publish path. */
+typedef struct plxd_origin_s {
+    uint64_t boot, floor;
+} plxd_origin_t;
+
 typedef struct plxd_binding_s {
     struct plxd_binding_s *next, *peer;
     plxd_match_t match;
-    uint64_t joined, boot, floor;
+    uint64_t joined;
     unsigned client, slot;
+    plxd_origin_t origin[]; /* Only mirrors (nonzero match.revision). */
 } plxd_binding_t;
 
 typedef struct plxd_subscription_s {
@@ -291,7 +296,7 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
 static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_t *match,
                      plxd_attach_fn attach, void *state)
 {
-    plxd_binding_t *b = calloc(1u, sizeof(*b));
+    plxd_binding_t *b = calloc(1u, sizeof(*b) + (match->revision ? sizeof(*b->origin) : 0u));
     plx_meta_t *meta = &s->meta[match->index];
 
     if (!b) {
@@ -605,9 +610,9 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
     }
     if (r->op == PLXD_SUB_ORIGIN) {
         for (b = s->bindings[r->index]; b; b = b->peer) {
-            if (b->client == client && b->slot == slot && b->boot) {
-                reply->id = b->boot;
-                reply->revision = b->floor;
+            if (b->client == client && b->slot == slot && b->match.revision && b->origin->boot) {
+                reply->id = b->origin->boot;
+                reply->revision = b->origin->floor;
                 return PLX_OK;
             }
         }
@@ -799,7 +804,7 @@ plxd_map_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *join
         if (s->requested[route] > atomic_load(&s->meta[index].filter_revision)) {
             for (pending = head; pending && pending->joined > s->requested[route]; pending = pending->peer) {
             }
-            if (pending && pending->boot) {
+            if (pending && pending->match.revision && pending->origin->boot) {
                 pending = NULL;
             }
         }
@@ -875,9 +880,9 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
      * earlier reader ever polls. Preserve the first confirmed cutoff for
      * that binding, including when its mapping has not yet been fetched. */
     for (b = s->bindings[index]; b; b = b->peer) {
-        if (!b->boot && b->match.revision && b->match.revision <= revision) {
-            b->boot = boot;
-            b->floor = floor;
+        if (b->match.revision && b->match.revision <= revision && !b->origin->boot) {
+            b->origin->boot = boot;
+            b->origin->floor = floor;
         }
     }
     if (s->bindings[index] && s->bindings[index]->joined > revision) {

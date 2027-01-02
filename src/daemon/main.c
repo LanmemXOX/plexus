@@ -49,7 +49,11 @@
 #define PLXD_PATH_SIZE 128u
 #define PLXD_LISTEN_BACKLOG 16
 #define PLXD_MAX_CLIENTS PLX_SHM_MAX_CONNECTIONS
-#define PLXD_INDEX_TOMBSTONE SIZE_MAX
+#define PLXD_INDEX_TOMBSTONE UINT32_MAX
+
+_Static_assert(PLXD_META_COUNT <= UINT16_MAX + 1u, "client topic index width");
+_Static_assert(PLX_SHM_MAX_CONNECTIONS < UINT16_MAX, "reference count width");
+_Static_assert(PLX_LARGE_MAX <= UINT32_MAX && PLXD_MAX_ARENA_BYTES <= UINT32_MAX, "region size width");
 #define PLXD_STATS_INTERVAL_MS 5000
 #define PLXD_STATS_INTERVAL_NS (UINT64_C(1000000) * PLXD_STATS_INTERVAL_MS)
 
@@ -65,13 +69,12 @@ typedef struct plxd_free_block_s {
 
 typedef struct plxd_topic_record_s {
     const char *topic;
-    uint64_t requested_size;
-    uint64_t offset;
-    uint64_t region_size;
-    uint64_t capacity;
+    uint64_t offset; /* The complete arena may span multiple GiB. */
+    uint32_t requested_size;
+    uint32_t region_size;
     int large_fd;
     int route;
-    size_t refcount;
+    uint16_t refcount;
     bool active;
     bool writer_declared; /* 网络线程预映射不决定业务消息长度。 */
 } plxd_topic_record_t;
@@ -80,7 +83,7 @@ typedef struct plxd_client_s {
     int fd;
     uint32_t connection_id; /* 客户端槽下标，即共享内存等待位图与槽 owner 使用的连接 ID */
     size_t topic_count;
-    struct plxd_ref_s { uint32_t index; bool pinned; } *refs;
+    struct plxd_ref_s { uint16_t index; bool pinned; } *refs;
     size_t ref_capacity, position_capacity;
     uint32_t *position; /* metadata index -> reference number + 1 */
     void *pending_reply;
@@ -113,7 +116,7 @@ typedef struct plxd_state_s {
     size_t topic_count;
     size_t active_topic_count;
     size_t topic_capacity;
-    size_t *topic_index;
+    uint32_t *topic_index;
     size_t topic_index_capacity;
     size_t topic_index_tombstones;
     plxd_free_block_t *free_blocks;
@@ -161,7 +164,7 @@ out:
 
 /* 计算固定 4 槽 topic 区域的页对齐大小。 */
 static int plxd_region_layout(size_t max_size, size_t page_size,
-                              uint64_t *region_size, uint64_t *capacity)
+                              uint64_t *region_size)
 {
     size_t remainder = 0u;
     size_t rounded = 0u;
@@ -177,7 +180,6 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
             return PLX_ERR_PROTO;
         }
         *region_size = unit;
-        *capacity = PLX_SHM_SLOT_COUNT;
         return PLX_OK;
     }
     if (max_size < plx_ring_bytes(max_size)) {
@@ -197,7 +199,6 @@ static int plxd_region_layout(size_t max_size, size_t page_size,
         goto out;
     }
     *region_size = rounded;
-    *capacity = PLX_SHM_SLOT_COUNT;
 
 out:
     return result;
@@ -258,7 +259,7 @@ static void plxd_topic_index_insert(plxd_state_t *state, size_t record_index,
             state->topic_index_tombstones--;
         }
     }
-    state->topic_index[bucket] = record_index + 1u;
+    state->topic_index[bucket] = (uint32_t)record_index + 1u;
 }
 
 /* 从索引中删除 topic，留下墓碑供后续插入复用。 */
@@ -294,8 +295,8 @@ out:
 /* 重建 topic 索引，旧索引在全部记录迁移后释放。 */
 static int plxd_topic_index_rebuild(plxd_state_t *state, size_t capacity)
 {
-    size_t *index = NULL;
-    size_t *old_index = NULL;
+    uint32_t *index = NULL;
+    uint32_t *old_index = NULL;
     size_t position = 0u;
     int result = PLX_OK;
 
@@ -476,7 +477,7 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
         return PLX_ERR_NOMEM;
     }
     client->bytes += record->requested_size;
-    client->refs[client->topic_count++] = (struct plxd_ref_s){(uint32_t)record_index, pin};
+    client->refs[client->topic_count++] = (struct plxd_ref_s){(uint16_t)record_index, pin};
     client->position[record_index] = (uint32_t)client->topic_count;
     record->refcount++;
     plxd_net_refs(state->net, record->route, record->refcount);
@@ -990,7 +991,6 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     plxd_topic_record_t *record = NULL;
     const void *nul = NULL;
     uint64_t region_size = 0u;
-    uint64_t capacity = 0u;
     uint64_t offset = 0u;
     uint64_t size = request->max_size;
     bool automatic = request->operation == PLXD_OP_ENSURE_TOPIC;
@@ -1102,7 +1102,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         result = plxd_region_layout(size >= PLX_LARGE_THRESHOLD ?
                                     PLX_SHM_MIN_REGION_SIZE : (size_t)size,
-                                    state->page_size, &region_size, &capacity);
+                                    state->page_size, &region_size);
         if (result != PLX_OK) {
             goto out;
         }
@@ -1156,10 +1156,9 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
             goto out;
         }
         record->route = route;
-        record->requested_size = size;
+        record->requested_size = (uint32_t)size;
         record->offset = offset;
-        record->region_size = region_size;
-        record->capacity = capacity;
+        record->region_size = (uint32_t)region_size;
         plxd_initialize_ring(state, record);
         record->active = true;
         plxd_topic_index_insert(state, record_index, hash);
@@ -1205,7 +1204,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
     response->meta_index = record_index;
     response->offset = record->offset;
     response->region_size = record->region_size;
-    response->capacity = record->capacity;
+    response->capacity = PLX_SHM_SLOT_COUNT;
 
 out:
     return result;
@@ -1520,7 +1519,7 @@ static void plxd_log_stats(plxd_state_t *state)
         if (s_plxd_detail) {
             fprintf(stderr, "plexusd: local_topic=%s bytes=%llu ring=%llu refs=%zu pubs=%llu busy=%llu wakes=%llu\n",
                     state->topics[i].topic, (unsigned long long)state->topics[i].requested_size,
-                    (unsigned long long)state->topics[i].region_size, state->topics[i].refcount,
+                    (unsigned long long)state->topics[i].region_size, (size_t)state->topics[i].refcount,
                     (unsigned long long)atomic_load(&state->meta[i].publish_count),
                     (unsigned long long)atomic_load(&state->meta[i].busy),
                     (unsigned long long)atomic_load(&state->meta[i].wake_calls));

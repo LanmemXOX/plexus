@@ -7,7 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PLX_TEST_FULL_DIRECTORY
+#define TOPICS 65536u
+#define COMMAND_TOPIC "flags/65535"
+#define COMMAND_INDEX (TOPICS - 1u)
+#else
 #define TOPICS 20000u
+#define COMMAND_TOPIC "flags/12"
+#define COMMAND_INDEX 12u
+#endif
 
 static unsigned received, commands;
 static unsigned char seen[TOPICS];
@@ -20,7 +28,7 @@ static void receive(plx_msg_t *msg, void *unused)
     memcpy(&value, msg->data, sizeof(value));
     assert(i < TOPICS);
     if (msg->kind == PLX_MSG_SET) {
-        assert(i == 12 && value == 707);
+        assert(i == COMMAND_INDEX && value == 707);
         commands++;
         return;
     }
@@ -50,6 +58,10 @@ int main(void)
                 snprintf(name, sizeof(name), "flags/%u", i);
                 assert(plx_pub(ctx, name, &value, sizeof(value)) == 0);
             }
+#ifdef PLX_TEST_FULL_DIRECTORY
+            uint32_t overflow = TOPICS;
+            assert(plx_pub(ctx, "flags/overflow", &overflow, sizeof(overflow)) == PLX_ERR_LIMIT);
+#endif
             round++;
         } else if (cmd == 'r') {
             while (received < TOPICS) {
@@ -58,11 +70,11 @@ int main(void)
             assert(received == TOPICS && !plx_poll(ctx, 0));
         } else if (cmd == 'c') {
             uint32_t value = 707u;
-            assert(!plx_set(ctx, "flags/12", &value, sizeof(value), 100));
+            assert(!plx_set(ctx, COMMAND_TOPIC, &value, sizeof(value), 100));
         } else if (cmd == 'a') {
             assert(plx_poll(ctx, 1000) > 0 && commands == 1);
         } else if (cmd == 'w') {
-            assert(!plx_set_wait(ctx, "flags/12", 1000));
+            assert(!plx_set_wait(ctx, COMMAND_TOPIC, 1000));
         } else {
             return 1;
         }
