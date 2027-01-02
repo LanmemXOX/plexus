@@ -319,7 +319,10 @@ static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_
     sub->last = b;
     b->peer = s->bindings[match->index];
     s->bindings[match->index] = b;
-    (void)atomic_fetch_or(&plx_segment(meta, b->client / 64u)->subscribers, CLIENT_BIT(b->client));
+    uint64_t bit = CLIENT_BIT(b->client);
+    if (!(atomic_fetch_or(&plx_segment(meta, b->client / 64u)->subscribers, bit) & bit)) {
+        atomic_fetch_add(&meta->notify_clients, 1u);
+    }
     return PLX_OK;
 }
 
@@ -368,7 +371,10 @@ static void plxd_drop_slot(plxd_sets_t *s, unsigned client, unsigned slot)
             other = other->peer;
         }
         if (!other) {
-            (void)atomic_fetch_and(&plx_segment(&s->meta[index], client / 64u)->subscribers, ~CLIENT_BIT(client));
+            plx_meta_t *meta = &s->meta[index];
+            if (atomic_fetch_and(&plx_segment(meta, client / 64u)->subscribers, ~CLIENT_BIT(client)) & CLIENT_BIT(client)) {
+                atomic_fetch_sub(&meta->notify_clients, 1u);
+            }
         }
         free(b);
     }

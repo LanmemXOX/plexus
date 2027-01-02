@@ -25,6 +25,7 @@
  *   v24 共享名称池、按代际绑定目录和轻量客户端引用。
  *   v25 微型状态压缩到 256 B，镜像、大对象和连接通知按需扩展。
  *   v26 按需增长连接表、分段订阅位图和 SET 确认集合。
+ *   v27 保留默认直接唤醒，高扇出 PUB 可按连接数合并通知。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -37,7 +38,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 26u
+#define PLX_SHM_PROTOCOL_VERSION 27u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -58,9 +59,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v26"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v26.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v26.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v27"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v27.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v27.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -112,7 +113,7 @@ typedef struct plxd_init_response_s {
 #define PLXD_SET_MAGIC UINT32_C(0x504C5853)
 enum plxd_set_op {
     PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK,
-    PLXD_SUB_LIST, PLXD_SUB_ORIGIN, PLXD_ROUTE_RELEASE
+    PLXD_SUB_LIST, PLXD_SUB_ORIGIN, PLXD_ROUTE_RELEASE, PLXD_NOTIFY
 };
 
 /* The daemon holds a reference to each binding for this connection. The
@@ -183,6 +184,9 @@ typedef struct plx_meta_s {
     _Atomic uint32_t filter_ack; /* 登记结果的顺序锁和 futex 等待字 */
     uint32_t discovery_ms;
     _Atomic uint64_t filter_revision;
+    uint32_t notify_threshold;
+    _Atomic uint32_t notify_clients;
+    _Atomic uint32_t notify_queued;
 
     /* 统计行：观测计数不污染门铃行。 */
     _Alignas(64) _Atomic uint64_t publish_count;

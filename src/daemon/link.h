@@ -67,7 +67,7 @@ typedef struct plxd_policy_s {
 typedef struct plxd_config_s {
     bool enabled, quiet;
     uint64_t arena_bytes, client_bytes;
-    unsigned client_topics;
+    unsigned client_topics, notify_threshold;
     unsigned local, leader, cpu;
     unsigned capacity, pages;
     bool demand;

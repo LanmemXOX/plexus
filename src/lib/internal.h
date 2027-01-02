@@ -119,6 +119,7 @@ int plx_backend_pub(plx_ctx_t *plx, const char *topic, const void *data,
 int plx_backend_set(plx_ctx_t *plx, const char *topic, const void *data, size_t len,
                     int timeout_ms, bool wait_only);
 uint64_t plx_now_ns(void);
+void plx_notify_local(plx_meta_t *meta, unsigned index);
 int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_set_reply_t *reply);
 int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request,
                    plx_set_slot_t *slot, const void *data, int timeout_ms);

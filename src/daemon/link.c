@@ -277,6 +277,10 @@ bool plxd_parse_config(plxd_config_t *cfg, const char *file, bool legacy)
                 goto out;
             }
             quiet_seen = true;
+        } else if (n == 2u && !strcmp(v[0], "notify-coalesce")) {
+            if (cfg->notify_threshold || !(cfg->notify_threshold = plxd_number(v[1], PLX_SHM_MAX_CONNECTIONS))) {
+                goto out;
+            }
         } else if (n == 2u && !strcmp(v[0], "client-topics")) {
             if (cfg->client_topics || !(cfg->client_topics = plxd_number(v[1], PLXD_META_COUNT))) {
                 goto out;

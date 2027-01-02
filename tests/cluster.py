@@ -1170,7 +1170,7 @@ def set_local(lab):
         assert os.WIFSTOPPED(os.waitpid(daemon.pid, os.WUNTRACED)[1])
         assert a("set", "cmd", 171, 4096, 0) == a("wait", "cmd", 0) == 0
         assert a("snapshot", "cmd")[0] == -5
-        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v26-{lab.tag}1")
+        arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v27-{lab.tag}1")
         with arena.open("rb") as f:
             start = os.sysconf("SC_PAGE_SIZE")
             f.seek(start + 8)
@@ -1534,9 +1534,49 @@ def config_network(lab):
     print("PASS --config network on", "DPDK memif" if PMD else "UDP device lo", "PUB and SET")
 
 
+def review_coalescing(lab):
+    lab.start(1, config="off", extra=["notify-coalesce 2"])
+    tx, a, b = [lab.app(1) for _ in range(3)]
+    proc = lab.nodes[1]
+    assert tx("publish", "fan", 0, 128) == 0
+    assert a("subscribe", "fan") > 0
+    assert a("subscribe", "f*") > 0
+    # Two IDs on one connection still use direct notification.
+    assert a("poll", 0) == [0, []]
+    proc.send_signal(signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
+        assert tx("publish", "fan", 1, 128) == 0
+        assert [row[-1] for row in a("poll", 300)[1]] == ["01", "01"]
+    finally:
+        proc.send_signal(signal.SIGCONT)
+    sub = b("subscribe", "fan")
+    assert sub > 0 and b("poll", 0) == [0, []]
+    # The daemon cannot drain the first wake until the entire burst has committed.
+    proc.send_signal(signal.SIGSTOP)
+    try:
+        assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
+        assert tx("burst", "fan", 255) == 0
+        assert tx("snapshot", "fan")[1] == "fe" * 32
+    finally:
+        proc.send_signal(signal.SIGCONT)
+    assert tx("init", "barrier") == 0
+    proc.send_signal(signal.SIGUSR1)
+    wait(lambda: "notify_threshold=2 notify_batches=1" in lab.log(1))
+    for app, n in ((a, 2), (b, 1)):
+        assert [r[-1] for r in app("poll", 500)[1]] == ["fe"] * n
+    assert tx("set", "fan", 80, 128, 0) == 0
+    assert len(a("poll", 500)[1]) == 2 and tx("wait", "fan", 0) == -11
+    assert len(b("poll", 500)[1]) == 1 and tx("wait", "fan", 500) == 0
+    assert not b("unsubscribe", sub)
+    assert tx("publish", "fan", 81, 128) == 0
+    assert [r[-1] for r in a("poll", 500)[1]] == ["51", "51"]
+    print("PASS direct below threshold, 255 PUB commits in one notification, independent SET and withdrawal")
+
+
 def review_config(lab):
     cfg = lab.path / "invalid.conf"
-    for text in ("", "network maybe", "network off\0tail", "network on", "network off\nnetwork on",
+    for text in ("", "network maybe", "network off\nnotify-coalesce 0", "network off\nnotify-coalesce 4097", "network off\0tail", "network on", "network off\nnetwork on",
                  "network off\nunknown value", "network off\nclient-topics 0",
                  "network off\nquiet on\nquiet off", "network off\ndevice lo\ndpdk 0 test",
                  "network off\nclient-bytes -1", "network off\narena-bytes 99999999999",
@@ -1589,13 +1629,13 @@ if __name__ == "__main__":
     else:
         cases = [(config_network, 2), (routing, 2), (routing_late_poll, 2), (wildcard, 2), (lifecycle, 2), (basic, 2), (pair, 2), (set_bridge, 2)]
         if not PMD:
-            cases.extend([(review_config, 2), (routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
+            cases.extend([(review_config, 2), (review_coalescing, 1), (routing_restart, 2), (routing_full, 2), (routing_mesh, 3), (wildcard, 1), (wildcard_late, 1), (wildcard_many, 1),
                           (wildcard_quota, 1), (wildcard_mesh, 3), (wildcard_rejoin, 2),
                           (exact_discovery, 1), (lifecycle, 1), (set_local, 1), (set_writers, 1), (handshake, 2), (reconnect, 2), (domain_view, 3),
                           (mesh, 3), (faults, 2), (review_disconnect, 1), (review_quota, 1), (review_offline, 3),
                           (review_worker, 2), (review_unpolled, 1), (review_overflow, 2), (memory, 1), (admission_only, 2), (growth, 1)])
         if "--config" in sys.argv:
-            cases = [(case, count) for case, count in cases if case in (config_network, review_config)]
+            cases = [(case, count) for case, count in cases if case in (config_network, review_config, review_coalescing)]
         if "--virtual" in sys.argv:
             cases = [(case, count) for case, count in cases
                      if case.__name__.startswith("routing") or

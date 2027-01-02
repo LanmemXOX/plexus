@@ -92,6 +92,8 @@ typedef struct plxd_client_s {
 typedef struct plxd_state_s {
     plxd_net_t *net;
     bool quiet;
+    unsigned notify_threshold;
+    uint64_t notify_batches;
     plxd_sets_t *sets;
     int lock_fd;
     int arena_fd;
@@ -673,6 +675,8 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         }
         ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
         plxd_reclaim_slots(ring, connection_id);
+        /* A process may disappear between arming and posting NOTIFY. */
+        (void)atomic_exchange(&state->meta[record_index].notify_queued, 0u);
         plx_mark_dirty(state->meta, (unsigned)record_index);
         meta = &state->meta[record_index];
         /* Recover a writer killed between reservation and send. The daemon
@@ -875,6 +879,9 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&meta->filter_revision, 0u);
     atomic_init(&meta->filter_boot, 0u);
     atomic_init(&meta->filter_floor, 0u);
+    meta->notify_threshold = state->notify_threshold;
+    atomic_init(&meta->notify_clients, 0u);
+    atomic_init(&meta->notify_queued, 0u);
     atomic_init(&meta->publish_count, 0u);
     atomic_init(&meta->wake_calls, 0u);
     atomic_init(&meta->segments, 0u);
@@ -1342,6 +1349,14 @@ static bool plxd_handle_client(plxd_state_t *state, plxd_client_t *client)
                 goto out;
             }
             route = record->route;
+            if (r->op == PLXD_NOTIFY) {
+                plx_meta_t *meta = &state->meta[r->index];
+                if (r->id == atomic_load(&meta->generation) && atomic_exchange(&meta->notify_queued, 0u)) {
+                    plx_notify_local(state->meta, r->index);
+                    state->notify_batches++;
+                }
+                return true; /* One-way, never interfere with a synchronous reply. */
+            }
             if (r->op == PLXD_ROUTE_RELEASE && client->pid == getpid()) {
                 /* The worker paused use of this mapping while requesting
                  * release. No external reference may have joined since. */
@@ -1523,6 +1538,10 @@ static void plxd_log_stats(plxd_state_t *state)
                     state->clients[i].pid, state->clients[i].topic_count,
                     (unsigned long long)state->clients[i].bytes);
         }
+    }
+    if (state->notify_threshold) {
+        fprintf(stderr, "plexusd: notify_threshold=%u notify_batches=%llu\n",
+                state->notify_threshold, (unsigned long long)state->notify_batches);
     }
     s_plxd_detail = 0;
     fprintf(stderr, "plexusd: arena=%llu requested=%llu interests=%llu busy=%llu wakes=%llu\n",
@@ -1721,6 +1740,7 @@ int main(int argc, char **argv)
         goto out;
     }
     state.quiet |= cfg.quiet;
+    state.notify_threshold = cfg.notify_threshold;
     if (!state.arena_limit) {
         state.arena_limit = cfg.arena_bytes ? cfg.arena_bytes : PLXD_MAX_ARENA_BYTES;
     }

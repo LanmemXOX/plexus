@@ -777,9 +777,12 @@ out:
 }
 
 /* 发布者直接唤醒等待者；先递增门铃，再检查位图。 */
-static void plx_shm_notify_after_publish(plx_meta_t *ring)
+void plx_notify_local(plx_meta_t *meta, unsigned index)
 {
+    plx_meta_t *ring = &meta[index];
     long rv = 0;
+
+    plx_mark_dirty(meta, index);
 
     (void)atomic_fetch_add_explicit(&ring->doorbell, 1u, memory_order_seq_cst);
     PLX_TEST_HOOK(PLX_TEST_STAGE_DIRECT_DOORBELL, 0u);
@@ -789,6 +792,29 @@ static void plx_shm_notify_after_publish(plx_meta_t *ring)
                      FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
         (void)rv; /* 等待者尚未入睡时返回 0。 */
     }
+}
+
+/* Only the first pending PUB posts a one-way control message. Every
+ * subsequent exchange publishes its committed slot to the draining thread.
+ * A full socket falls back to direct notification without blocking. */
+static void plx_notify_commit(plx_shm_state_t *state, plx_shm_topic_t *entry)
+{
+    plx_meta_t *meta = entry->meta;
+    if (meta->notify_threshold && atomic_load(&meta->notify_clients) >= meta->notify_threshold) {
+        if (atomic_exchange(&meta->notify_queued, 1u)) {
+            return;
+        }
+        plxd_set_request_t request = {
+            .magic = PLXD_SET_MAGIC, .version = PLX_SHM_PROTOCOL_VERSION,
+            .op = PLXD_NOTIFY, .index = meta->index, .id = entry->generation
+        };
+        if (send(state->control_fd, &request, sizeof(request), MSG_NOSIGNAL | MSG_DONTWAIT) ==
+            (ssize_t)sizeof(request)) {
+            return;
+        }
+        (void)atomic_exchange(&meta->notify_queued, 0u);
+    }
+    plx_notify_local(state->meta, meta->index);
 }
 
 /* 同时验证槽快照与选槽时的控制字，避免把已复用但尚未发布的槽当成 active。 */
@@ -1707,8 +1733,7 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
 
     /* Step 4: 记录发布次数，再触发门铃直唤。 */
     (void)atomic_fetch_add_explicit(&entry->meta->publish_count, 1u, memory_order_release);
-    plx_mark_dirty(state->meta, (unsigned)(entry->meta - state->meta));
-    plx_shm_notify_after_publish(entry->meta);
+    plx_notify_commit(state, entry);
 
 out:
     return result;

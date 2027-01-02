@@ -1,4 +1,4 @@
-# v0.26.0 运行流程
+# v0.27.0 运行流程
 
 ```text
 plexusd
@@ -165,7 +165,9 @@ plx_poll(timeout_ms)
               └── 其他错误 -> 返回 PLX_ERR_IO
 ```
 
-发布者以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时直接 `FUTEX_WAKE(INT_MAX)`。daemon 不做通知扫描；断连时只遍历该连接持有的 topic；对每个 topic 依次回收写槽、清本连接等待位、推进门铃并按需兜底唤醒，最后释放引用。多 topic 订阅者用 `futex_waitv` 同时等待各 topic 的门铃，旧内核退化为首 topic 短超时等待。
+默认所有本机 PUB 均直唤。显式配置 notify-coalesce N 后，某个 topic 匹配的不同连接达到 N 才合并。第一次提交以单向非阻塞控制记录通知 daemon，同一代际的后续提交只更新共享标志。daemon 先清标志再扫描订阅位图并唤醒，记录内没有消息数据。控制缓冲满时发布者立即直唤，连接断开时清标志并兜底。SET 始终独立处理。启用时需衡量控制线程调度带来的延迟。
+
+发布者以 `seq_cst` 递增 `doorbell`，随后检查等待位图，非空时直接 `FUTEX_WAKE(INT_MAX)`。默认路径由发布者执行，daemon 不做通知扫描；断连时只遍历该连接持有的 topic；对每个 topic 依次回收写槽、清本连接等待位、推进门铃并按需兜底唤醒，最后释放引用。多 topic 订阅者用 `futex_waitv` 同时等待各 topic 的门铃，旧内核退化为首 topic 短超时等待。
 
 ## 6. 三套机制的关系
 

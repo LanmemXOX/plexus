@@ -15,9 +15,9 @@ _Static_assert(sizeof(plx_config_t) == 4 && sizeof(plx_topic_stats_t) == 32, "pu
 _Static_assert(PLX_ERR_INVAL == -1 && PLX_ERR_NOMEM == -2 && PLX_ERR_NOTFOUND == -5 &&
                PLX_ERR_LIMIT == -7 && PLX_ERR_PROTO == -9 && PLX_ERR_BUSY == -11 &&
                PLX_ERR_IO == -12 && PLX_ERR_TIMEOUT == -13 && PLX_ERR_DELIVERY == -14, "public errors");
-_Static_assert(sizeof(plx_shm_ring_t) == 128 && sizeof(plx_meta_t) == 128, "v26 layout");
+_Static_assert(sizeof(plx_shm_ring_t) == 128 && sizeof(plx_meta_t) == 128, "v27 layout");
 _Static_assert(PLXD_SET_REQUEST_SIZE == 40 && PLX_SHM_SET_OFFSET == 16768 &&
-               PLX_SHM_REGION_BYTES == 20868, "v26 SET slot");
+               PLX_SHM_REGION_BYTES == 20868, "v27 SET slot");
 
 static uint64_t now_ns(void)
 {
