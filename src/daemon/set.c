@@ -801,7 +801,7 @@ plxd_map_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *join
         /* Retain the first outstanding registration until its ACK arrives.
          * Later subscribers get a separate cutoff, even on the same route. */
         pending = NULL;
-        if (s->requested[route] > atomic_load(&s->meta[index].filter_revision)) {
+        if (s->requested[route] > atomic_load(&plx_receipt(&s->meta[index])->revision)) {
             for (pending = head; pending && pending->joined > s->requested[route]; pending = pending->peer) {
             }
             if (pending && pending->match.revision && pending->origin->boot) {
@@ -822,13 +822,14 @@ plxd_map_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *join
  * daemon loop, so two peers can subscribe to each other simultaneously. */
 static void plxd_confirm(plx_meta_t *meta, uint64_t revision, uint64_t boot, uint64_t floor)
 {
-    if (revision > atomic_load(&meta->filter_revision)) {
-        (void)atomic_fetch_add(&meta->filter_ack, 1u);
-        atomic_store(&meta->filter_boot, boot);
-        atomic_store(&meta->filter_floor, floor);
-        atomic_store(&meta->filter_revision, revision);
-        (void)atomic_fetch_add(&meta->filter_ack, 1u);
-        (void)syscall(SYS_futex, &meta->filter_ack, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+    plx_receipt_t *receipt = plx_receipt(meta);
+    if (revision > atomic_load(&receipt->revision)) {
+        (void)atomic_fetch_add(&receipt->ack, 1u);
+        atomic_store(&receipt->boot, boot);
+        atomic_store(&receipt->floor, floor);
+        atomic_store(&receipt->revision, revision);
+        (void)atomic_fetch_add(&receipt->ack, 1u);
+        (void)syscall(SYS_futex, &receipt->ack, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
         /* A caller may already be polling after offline registration. */
         if (boot) {
             (void)atomic_fetch_add(&meta->doorbell, 1u);
@@ -872,7 +873,7 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
     }
     index = (s->demand ? route : s->imports[route]) - 1u;
     meta = &s->meta[index];
-    if (revision <= atomic_load(&meta->filter_revision)) {
+    if (revision <= atomic_load(&plx_receipt(meta)->revision)) {
         (void)pthread_mutex_unlock(&s->lock);
         return;
     }

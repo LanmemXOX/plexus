@@ -26,6 +26,7 @@
  *   v25 微型状态压缩到 256 B，镜像、大对象和连接通知按需扩展。
  *   v26 按需增长连接表、分段订阅位图和 SET 确认集合。
  *   v27 保留默认直接唤醒，高扇出 PUB 可按连接数合并通知。
+ *   v28 本机目录项缩至 64 B，网络登记起点按需分配。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -38,7 +39,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 27u
+#define PLX_SHM_PROTOCOL_VERSION 28u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -59,9 +60,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v27"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v27.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v27.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v28"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v28.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v28.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -150,7 +151,7 @@ typedef struct plx_shm_slot_s {
 #define PLX_PAYLOAD_WORD ((PLX_FULL_HEADER - sizeof(plx_shm_slot_t)) / sizeof(uint64_t))
 
 typedef struct plx_shm_ring_s {
-    /* 只读元数据区（初始化完成后除 state/generation 外不变）。 */
+    /* 规格、代际及发布统计。控制字从下一条缓存行开始。 */
     uint32_t magic;
     uint32_t version;
     uint32_t header_size;
@@ -158,11 +159,10 @@ typedef struct plx_shm_ring_s {
     uint32_t capacity;
     uint32_t payload_capacity;
     uint32_t mirror;
-    uint32_t reserved_layout;
-    uint64_t mapping_size;
+    uint32_t mapping_size;
     uint64_t topic_hash;
     _Atomic uint64_t generation;
-
+    _Atomic uint64_t publish_count, busy;
 
     /* 高 62 位为已发布版本，低 2 位为当前槽号。 */
     _Alignas(64) _Atomic uint64_t ctrl;
@@ -175,30 +175,26 @@ typedef struct plx_shm_ring_s {
 /* memfd 中的独立通知表。索引与 daemon 目录一致。 */
 typedef struct plx_meta_s {
 
-    /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
+    /* The final PLX_SHM_MAX_CONNECTIONS rows are connection bells.
+     * Their generation and wake fields can hold the watch state instead. */
     _Alignas(64) _Atomic uint32_t doorbell;
     _Atomic int32_t set_state;
-    _Atomic uint64_t segments; /* bit i: segment for connections [64i,64i+63] is initialized */
-    _Atomic uint64_t busy;
+    _Atomic uint64_t segments;
     _Atomic uint64_t set_members;
-    _Atomic uint32_t filter_ack; /* 登记结果的顺序锁和 futex 等待字 */
-    uint32_t discovery_ms;
-    _Atomic uint64_t filter_revision;
-    uint32_t notify_threshold;
-    _Atomic uint32_t notify_clients;
-    _Atomic uint32_t notify_queued;
-
-    /* 统计行：观测计数不污染门铃行。 */
-    _Alignas(64) _Atomic uint64_t publish_count;
-    _Atomic uint64_t wake_calls;
-    _Atomic uint64_t filter_boot;
-    _Atomic uint64_t filter_floor;
-    _Atomic uint64_t watch_revision;
+    union {
+        _Atomic uint64_t generation;
+        _Atomic uint64_t watch_revision;
+    };
+    union {
+        _Atomic uint64_t wake_calls;
+        _Atomic uint64_t indexed;
+    };
+    uint32_t index, name_offset;
     _Atomic uint32_t fixed_length; /* 0 表示变长，否则为首次长度 + 1，含空消息。 */
-    uint32_t name_offset;
-    _Atomic uint64_t generation;
-    uint32_t index;
-
+    uint32_t discovery_ms;
+    uint16_t notify_threshold;
+    _Atomic uint16_t notify_clients;
+    _Atomic uint32_t notify_queued;
 } plx_meta_t;
 
 #define PLXD_META_COUNT 65536u
@@ -218,7 +214,14 @@ typedef union plx_extension_u {
     plx_origin_t origin[PLX_SHM_SLOT_COUNT];
     _Atomic uint64_t dirty[PLXD_META_COUNT / (64u * 64u)];
 } plx_extension_t;
-#define PLXD_EXT_OFFSET(i) (PLXD_TABLE_BYTES + PLXD_NAME_BYTES + (i) * sizeof(plx_extension_t))
+/* Only network topics need a registration receipt. Keep these dense
+ * and separate from both ordinary directory rows and per-slot origins. */
+typedef struct plx_receipt_s {
+    _Atomic uint64_t revision, boot, floor;
+    _Atomic uint32_t ack;
+} plx_receipt_t;
+#define PLXD_RECEIPT_OFFSET(i) (PLXD_TABLE_BYTES + PLXD_NAME_BYTES + (i) * sizeof(plx_receipt_t))
+#define PLXD_EXT_OFFSET(i) (PLXD_RECEIPT_OFFSET(PLXD_META_COUNT) + (i) * sizeof(plx_extension_t))
 /* Store each 64-connection segment as a separate sparse plane. Common
  * low fanout touches only 24 B per topic. Pins exist only for large data. */
 typedef struct plx_segment_s {
@@ -241,6 +244,11 @@ static inline plx_segment_t *plx_segment(const plx_meta_t *meta, unsigned w)
 static inline plx_pins_t *plx_pins(plx_meta_t *meta)
 {
     return (plx_pins_t *)((uint8_t *)(meta - meta->index) + PLXD_PIN_OFFSET(meta->index));
+}
+
+static inline plx_receipt_t *plx_receipt(plx_meta_t *meta)
+{
+    return (plx_receipt_t *)((uint8_t *)(meta - meta->index) + PLXD_RECEIPT_OFFSET(meta->index));
 }
 
 static inline plx_extension_t *plx_extension(plx_meta_t *meta)
@@ -275,7 +283,7 @@ static inline void plx_mark_dirty(plx_meta_t *meta, unsigned index)
         while (clients) {
             unsigned id = w * 64u + __builtin_ctzll(clients);
             plx_meta_t *bell = &meta[PLXD_WATCH_INDEX(id)];
-            if (atomic_load(&bell->busy)) {
+            if (atomic_load(&bell->indexed)) {
                 atomic_fetch_or(plx_dirty_word(bell, group / 64u), UINT64_C(1) << (group % 64u));
             }
             clients &= clients - 1u;
@@ -396,9 +404,9 @@ _Static_assert(sizeof(plx_shm_ring_t) + 4u * sizeof(plx_shm_slot_t) == 256u, "ti
 _Static_assert(offsetof(plx_shm_ring_t, ctrl) == 64u, "control line");
 _Static_assert((offsetof(plx_meta_t, doorbell) % 64u) == 0u,
                "doorbell cache-line alignment");
-_Static_assert((offsetof(plx_meta_t, publish_count) % 64u) == 0u,
-               "stats cache-line alignment");
-_Static_assert(sizeof(plx_meta_t) == 128u, "compact directory entry");
+_Static_assert(sizeof(plx_meta_t) == 64u, "compact directory entry");
+_Static_assert(PLX_SHM_MAX_CONNECTIONS <= UINT16_MAX, "notification count width");
+_Static_assert(PLXD_MAX_ARENA_BYTES <= UINT32_MAX, "single region size width");
 _Static_assert(offsetof(plx_shm_ring_t, pub_seq) > offsetof(plx_shm_ring_t, ctrl),
                "ctrl and pub_seq separated");
 #endif /* PLEXUS_SHM_PROTOCOL_H_ */

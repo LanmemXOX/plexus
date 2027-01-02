@@ -856,7 +856,6 @@ static void plxd_initialize_ring(plxd_state_t *state,
     memset(meta, 0, sizeof(*meta));
     meta->index = (uint32_t)(record - state->topics);
     meta->name_offset = (uint32_t)(record->topic - plx_names(state->meta));
-    atomic_init(&meta->busy, 0u);
 
     ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
     memset(ring, 0, sizeof(*ring));
@@ -876,14 +875,18 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&meta->doorbell, 0u);
     atomic_init(&meta->set_state, 0);
     atomic_init(&meta->set_members, 0u);
-    atomic_init(&meta->filter_ack, 0u);
-    atomic_init(&meta->filter_revision, 0u);
-    atomic_init(&meta->filter_boot, 0u);
-    atomic_init(&meta->filter_floor, 0u);
-    meta->notify_threshold = state->notify_threshold;
+    if (route) {
+        plx_receipt_t *receipt = plx_receipt(meta);
+        atomic_init(&receipt->ack, 0u);
+        atomic_init(&receipt->revision, 0u);
+        atomic_init(&receipt->boot, 0u);
+        atomic_init(&receipt->floor, 0u);
+    }
+    meta->notify_threshold = (uint16_t)state->notify_threshold;
     atomic_init(&meta->notify_clients, 0u);
     atomic_init(&meta->notify_queued, 0u);
-    atomic_init(&meta->publish_count, 0u);
+    atomic_init(&ring->publish_count, 0u);
+    atomic_init(&ring->busy, 0u);
     atomic_init(&meta->wake_calls, 0u);
     atomic_init(&meta->segments, 0u);
     if (record->large_fd >= 0) {
@@ -1122,6 +1125,7 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
         if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(size)) != 0 ||
+            (route && posix_fallocate(state->meta_fd, PLXD_RECEIPT_OFFSET(record_index), sizeof(plx_receipt_t))) ||
             (route < 0 && posix_fallocate(state->meta_fd, PLXD_EXT_OFFSET(record_index), sizeof(plx_extension_t))) ||
             (size >= PLX_LARGE_THRESHOLD && posix_fallocate(state->meta_fd, PLXD_PIN_OFFSET(record_index), sizeof(plx_pins_t))) ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
@@ -1453,7 +1457,7 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
         result = PLX_ERR_NOMEM;
         goto close_fail;
     }
-    atomic_store(&bell->busy, 0u);
+    atomic_store(&bell->indexed, 0u);
     for (unsigned w = 0; w < PLX_DIRTY_WORDS; ++w) {
         atomic_store(plx_dirty_word(bell, w), 0u);
     }
@@ -1516,15 +1520,17 @@ static void plxd_log_stats(plxd_state_t *state)
             continue;
         }
         requested += state->topics[i].requested_size;
+        const plx_shm_ring_t *ring = (const plx_shm_ring_t *)
+            ((const uint8_t *)state->mapping + state->topics[i].offset);
         if (s_plxd_detail) {
             fprintf(stderr, "plexusd: local_topic=%s bytes=%llu ring=%llu refs=%zu pubs=%llu busy=%llu wakes=%llu\n",
                     state->topics[i].topic, (unsigned long long)state->topics[i].requested_size,
                     (unsigned long long)state->topics[i].region_size, (size_t)state->topics[i].refcount,
-                    (unsigned long long)atomic_load(&state->meta[i].publish_count),
-                    (unsigned long long)atomic_load(&state->meta[i].busy),
+                    (unsigned long long)atomic_load(&ring->publish_count),
+                    (unsigned long long)atomic_load(&ring->busy),
                     (unsigned long long)atomic_load(&state->meta[i].wake_calls));
         }
-        busy += atomic_load(&state->meta[i].busy);
+        busy += atomic_load(&ring->busy);
         wakes += atomic_load(&state->meta[i].wake_calls);
         for (uint64_t used = atomic_load(&state->meta[i].segments); used; used &= used - 1u) {
             j = __builtin_ctzll(used);

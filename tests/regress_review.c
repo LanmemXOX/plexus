@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static unsigned callbacks;
 
@@ -54,18 +55,25 @@ static void contexts(void)
 
 static void receipts(void)
 {
-    static plx_meta_t meta[3];
+    size_t bytes = PLXD_RECEIPT_OFFSET(16u);
+    plx_meta_t *meta = aligned_alloc(_Alignof(plx_meta_t), bytes);
+    assert(meta);
+    memset(meta, 0, 3u * sizeof(*meta));
+    for (unsigned i = 0u; i < 3u; i++) {
+        meta[i].index = i;
+        memset(plx_receipt(&meta[i]), 0, sizeof(plx_receipt_t));
+    }
     plxd_sets_t *sets = plxd_sets_open(meta);
 
     assert(sets);
     plxd_sets_confirm(sets, 0u, 1u, 1u, 0u);
     plxd_sets_confirm(sets, PLXD_ROUTES + 1u, 1u, 1u, 0u);
     plxd_sets_confirm(sets, 1u, 1u, 1u, 0u);
-    assert(!atomic_load(&meta[0].filter_revision));
+    assert(!atomic_load(&plx_receipt(meta)->revision));
     plxd_sets_bind(sets, -1, 0u);
     plxd_sets_confirm(sets, 1u, 2u, 4u, 17u);
     plxd_sets_confirm(sets, 1u, 1u, 4u, 19u);
-    assert(atomic_load(&meta[0].filter_floor) == 17u);
+    assert(atomic_load(&plx_receipt(meta)->floor) == 17u);
     plxd_sets_bind(sets, 2, 1u);
     assert(plxd_sets_filter(sets, 1u, 0u, SLOT(2), 1u));
     plxd_sets_bind(sets, 66, 2u);
@@ -80,6 +88,7 @@ static void receipts(void)
     assert(PLXD_SET_REMOTE(atomic_load(&meta[1].set_members)) == 0u);
     assert(PLXD_SET_REMOTE(atomic_load(&meta[2].set_members)) == 1u);
     plxd_sets_close(sets);
+    free(meta);
 }
 
 int main(void)

@@ -2,7 +2,7 @@
 
 ## 逐版验证
 
-每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22，v0.22.0 至 v0.23.0 使用本机 v23，v0.24.0 至 v0.26.0 分别使用本机 v24、v25 和 v26，v0.27.0 至 v0.30.0 使用本机 v27。这些版本均使用网络 v3，仍需按登记格式整组升级。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
+每个版本可单独检出构建。请使用干净的工作目录，跨版本切换时重启 daemon 和客户端。v0.3.1 的编码迁移保留 v14 布局，v0.4.0 至 v0.7.0 使用 v15，v0.7.1 使用 v16，v0.7.2 使用 v17，v0.7.3 使用 v18 和网络协议 v2，v0.7.4 至 v0.8.3 使用 v19，v0.9.0 使用 v20，v0.9.1 至 v0.16.0 使用本机 v21，v0.17.0 至 v0.21.0 使用本机 v22，v0.22.0 至 v0.23.0 使用本机 v23，v0.24.0 至 v0.26.0 分别使用本机 v24、v25 和 v26，v0.27.0 至 v0.30.0 使用本机 v27，v0.31.0 使用本机 v28。这些版本均使用网络 v3，仍需按登记格式整组升级。网络协议 v2 在导出规则模式增加登记帧和已安装位图。各版按当时的接口语义验证。
 
 | 版本 | 提交 | 本版新增验证 | GitHub Actions |
 | --- | --- | --- | --- |
@@ -42,6 +42,9 @@
 | v0.27.0 | [6a3a7a9](https://github.com/LanmemXOX/plexus/commit/6a3a7a9a470643efcab23f0d34391dee574fab4c) | 本机直接唤醒与可选合并通知 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53260160698) |
 | v0.28.0 | [d07ab5b](https://github.com/LanmemXOX/plexus/commit/d07ab5ba6293a4782cf673b8a7b45fa3d6872a56) | 同一节点 32 份登记合并，慢链路装包、独立 SET 与登记代次 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53260767135) |
 | v0.29.0 | [1eeb4aa](https://github.com/LanmemXOX/plexus/commit/1eeb4aa1502b91d536e63475c4b437c1fd58fcb1) | 多源重叠订阅与进程内存测量 | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53261393632) |
+| v0.30.0 | [2fbd563](https://github.com/LanmemXOX/plexus/commit/2fbd5637491e103b407f0102e42041660b361909) | 共享订阅登记、进程内紧凑映射和末项 SET | [通过](https://github.com/LanmemXOX/plexus/actions/runs/53265139243) |
+
+v0.31.0 [将共享目录缩至每项 64 B](scale.md#v0310-共享目录)，在 4 KiB 页的本机收发实验中增加共享元数据实占检查。
 
 v0.30.0 [分步测量进程内开销](scale.md#v0300-进程内开销)，另在 65536 个定长状态上检查完整目录和最后一项的 SET 回执。
 

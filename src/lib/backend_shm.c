@@ -1102,18 +1102,18 @@ static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscript
 
 /* Capture one acknowledged registration, including both parts of the
  * source watermark. After this point later registrations are independent. */
-static bool plx_filter_ready(plx_meta_t *meta, uint32_t ack, plx_subscription_t *subscription)
+static bool plx_filter_ready(const plx_receipt_t *receipt, uint32_t ack, plx_subscription_t *subscription)
 {
     uint64_t goal = subscription ? subscription->filter->revision : 1u;
     uint64_t boot, floor;
 
-    uint64_t revision = atomic_load(&meta->filter_revision);
+    uint64_t revision = atomic_load(&receipt->revision);
     if ((ack & 1u) || revision < goal) {
         return false;
     }
-    boot = atomic_load(&meta->filter_boot);
-    floor = atomic_load(&meta->filter_floor);
-    if (ack != atomic_load(&meta->filter_ack)) {
+    boot = atomic_load(&receipt->boot);
+    floor = atomic_load(&receipt->floor);
+    if (ack != atomic_load(&receipt->ack)) {
         return false;
     }
     if (subscription) {
@@ -1145,8 +1145,8 @@ static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscript
         /* Registration can finish locally while the source is offline.
          * Do not turn a delayed snapshot into a new PUB in the meantime. */
         if (subscription->topic_entry->mirror && subscription->filter->revision) {
-            plx_meta_t *meta = subscription->topic_entry->meta;
-            if (!plx_filter_ready(meta, atomic_load(&meta->filter_ack), subscription)) {
+            plx_receipt_t *receipt = plx_receipt(subscription->topic_entry->meta);
+            if (!plx_filter_ready(receipt, atomic_load(&receipt->ack), subscription)) {
                 result = PLX_OK;
                 goto out;
             }
@@ -1354,7 +1354,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
         }
         if (state->groups) {
             memset(state->groups, 0, PLX_GROUPS * sizeof(*state->groups));
-            atomic_store(&notify->busy, 1u);
+            atomic_store(&notify->indexed, 1u);
             for (sub = plx->subscriptions; sub; sub = sub->next) {
                 if (sub->topic_entry) {
                     unsigned g = (unsigned)(sub->topic_entry->meta - state->meta) / 64u;
@@ -1373,7 +1373,7 @@ static int plx_shm_scan(plx_ctx_t *plx, uint32_t *handled, bool *contended)
             return plx_scan_groups(state, notify, handled, contended);
         }
     }
-    atomic_store(&notify->busy, 0u);
+    atomic_store(&notify->indexed, 0u);
     start = plx->poll_start % count;
     sub = plx->subscriptions;
     for (i = 0u; i < start; i++) {
@@ -1523,17 +1523,18 @@ void plx_backend_destroy(plx_ctx_t *plx)
  * Read the owner boot and PUB watermark from a single acknowledged view. */
 static void plx_wait_filter(plx_meta_t *meta, plx_subscription_t *subscription, uint64_t start)
 {
+    plx_receipt_t *receipt = plx_receipt(meta);
     uint64_t until = start + (uint64_t)meta->discovery_ms * 1000000u;
     struct timespec deadline = {(time_t)(until / 1000000000u), (long)(until % 1000000000u)};
     uint32_t ack;
     long rv;
 
     for (;;) {
-        ack = atomic_load(&meta->filter_ack);
-        if (plx_filter_ready(meta, ack, subscription)) {
+        ack = atomic_load(&receipt->ack);
+        if (plx_filter_ready(receipt, ack, subscription)) {
             break;
         }
-        rv = syscall(SYS_futex, &meta->filter_ack, FUTEX_WAIT_BITSET, ack,
+        rv = syscall(SYS_futex, &receipt->ack, FUTEX_WAIT_BITSET, ack,
                      &deadline, NULL, FUTEX_BITSET_MATCH_ANY);
         if (rv < 0 && errno != EAGAIN && errno != EINTR) {
             break;
@@ -1699,7 +1700,7 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
     /* Step 1: 独占一个非 active 的空闲槽（最多 3 个候选）。 */
     acquired = plx_shm_acquire_slot(entry, owner_token, &slot_idx);
     if (!acquired) {
-        (void)atomic_fetch_add_explicit(&entry->meta->busy, 1u, memory_order_relaxed);
+        (void)atomic_fetch_add_explicit(&entry->ring->busy, 1u, memory_order_relaxed);
         result = PLX_ERR_BUSY;
         goto out;
     }
@@ -1765,7 +1766,7 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
     PLX_TEST_HOOK(PLX_TEST_STAGE_COMMITTED, my_version);
 
     /* Step 4: 记录发布次数，再触发门铃直唤。 */
-    (void)atomic_fetch_add_explicit(&entry->meta->publish_count, 1u, memory_order_release);
+    (void)atomic_fetch_add_explicit(&entry->ring->publish_count, 1u, memory_order_release);
     plx_notify_commit(state, entry);
 
 out:
@@ -1965,7 +1966,7 @@ int plx_backend_topic_stats(plx_ctx_t *plx, const char *topic,
     }
     ring = entry->meta;
     stats->waiters = plx_shm_waiter_total(ring);
-    stats->publishes = atomic_load_explicit(&ring->publish_count,
+    stats->publishes = atomic_load_explicit(&entry->ring->publish_count,
                                             memory_order_acquire);
     stats->wakes = atomic_load_explicit(&ring->wake_calls,
                                         memory_order_acquire);
