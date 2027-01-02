@@ -50,6 +50,7 @@ typedef struct session_s {
     unsigned offset, listed;
     edge_t **edges;
     unsigned used, capacity, cursor, offer;
+    bool pending;
     mirror_t **pages[256];
 } session_t;
 
@@ -551,8 +552,9 @@ static bool accept_binding(plxd_net_t *n, unsigned peer, unsigned route, uint64_
     return true;
 }
 
-static void send_commands(plxd_net_t *n)
+static uint64_t send_commands(plxd_net_t *n)
 {
+    uint64_t next = UINT64_MAX;
     plxd_set_tx_t tx;
     unsigned active[64];
     uint8_t frame[PLXD_MTU], *b = frame + HEADER + 8u;
@@ -590,8 +592,21 @@ static void send_commands(plxd_net_t *n)
                 send_frame(n, peer, COMMAND, tx.id, frame, 12u + tx.len);
                 e->resend = n->now + RETRY_US;
             }
+            if (n->flow.hop[peer]) {
+                uint64_t due = plxd_flow_due(&n->flow, peer, false);
+                if (due < e->resend) {
+                    due = e->resend;
+                }
+                if (e->deadline && e->deadline < due) {
+                    due = e->deadline;
+                }
+                if (due > n->now && due < next) {
+                    next = due;
+                }
+            }
         }
     }
+    return next;
 }
 
 static bool receive_command(plxd_net_t *n, unsigned id, unsigned type, uint64_t seq,
@@ -641,30 +656,38 @@ static bool receive_command(plxd_net_t *n, unsigned id, unsigned type, uint64_t 
 
 /* Refresh and change notifications share one rotating scan. Debit the
  * actual frame length on the selected path. Commit cursors only on send. */
-static void send_samples(plxd_net_t *n, unsigned id)
+static bool send_samples(plxd_net_t *n, unsigned id)
 {
     session_t *p = &n->demand->peers[id];
     uint8_t frame[PLXD_MTU], *b = frame + HEADER + 8u;
-    unsigned left = p->used, budget = SAMPLE_BURST;
+    size_t limit = plxd_flow_frame_limit(&n->flow, id);
+    size_t body = limit > HEADER + 8u ? limit - HEADER - 8u : 0u;
+    unsigned left = p->used, budget = limit ? 1u : SAMPLE_BURST;
+    bool sent = false;
+    if (!limit) {
+        body = BODY;
+    }
     struct {
         edge_t *edge;
         uint64_t version;
     } packed[BODY / SAMPLE_HEADER];
 
+    p->pending = limit && left;
     if (plxd_flow_due(&n->flow, id, true) > n->now) {
-        return;
+        return false;
     }
     while (left && budget-- && plxd_flow_due(&n->flow, id, false) <= n->now) {
         size_t used = 0u;
         unsigned count = 0u;
-        while (left && used + SAMPLE_HEADER <= BODY) {
+        unsigned start = p->cursor;
+        while (left && (!count || used + SAMPLE_HEADER <= body)) {
             p->cursor %= p->used;
             edge_t *e = p->edges[p->cursor];
             uint64_t v = e->target.revision ? plx_backend_committed(e->source->mapped) : 0u;
             if (v && (v != e->sent || n->now - e->refreshed >= n->cfg.refresh_us)) {
                 plx_snapshot_t snap;
                 uint8_t *item = b + used;
-                size_t room = BODY - used - SAMPLE_HEADER;
+                size_t room = (count ? body : BODY) - used - SAMPLE_HEADER;
                 int rc = plx_backend_snapshot_entry(n->ctx, e->source->mapped, item + SAMPLE_HEADER,
                                                      room, &snap);
                 if (rc && count) {
@@ -687,8 +710,11 @@ static void send_samples(plxd_net_t *n, unsigned id)
         }
         if (count) {
             if (!send_frame(n, id, SAMPLE, ++n->seq, frame, used)) {
-                break;
+                p->cursor = start;
+                p->pending = false;
+                return sent;
             }
+            sent = true;
             for (unsigned j = 0; j < count; ++j) {
                 packed[j].edge->sent = packed[j].version;
                 packed[j].edge->refreshed = n->now;
@@ -698,6 +724,8 @@ static void send_samples(plxd_net_t *n, unsigned id)
             n->bytes += HEADER + 8u + used;
         }
     }
+    p->pending = limit && left;
+    return sent;
 }
 
 /* Verify the complete datagram before changing any shared memory. */
@@ -811,7 +839,7 @@ static void finish_discovery(plxd_net_t *n, unsigned scanned)
     }
 }
 
-void plxd_demand_tick(plxd_net_t *n, bool sync)
+uint64_t plxd_demand_tick(plxd_net_t *n, bool sync)
 {
     demand_t *d = n->demand;
     unsigned id;
@@ -821,7 +849,7 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
         unsigned count = 0u;
         if (plxd_sets_patterns(n->sets, &list, &count, &rev)) {
             d->revision = 0;
-            return;
+            return UINT64_MAX;
         }
         if (rev != d->revision) {
             unsigned common = count < d->count ? count : d->count;
@@ -848,10 +876,24 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
         }
     }
     unsigned scanned = atomic_load(&d->published);
-    bool give_pub_turn = sync && n->flow.pub_turn;
-    if (!give_pub_turn) {
-        send_commands(n);
+    uint64_t served = 0u;
+    unsigned rotate = 0u;
+    if (n->flow.pub_turn) {
+        /* Reserve a turn only on the saturated egress. Other links
+         * continue to serve their own commands first. */
+        for (unsigned i = 0u; i < PLXD_IDS; ++i) {
+            id = 1u + (i + d->next_peer) % PLXD_IDS;
+            unsigned hop = n->flow.hop[id];
+            if (hop && (n->flow.pub_turn & PLXD_BIT(hop)) && plxd_allowed(n, id) &&
+                (sync || d->peers[id].pending)) {
+                served |= PLXD_BIT(id);
+                if (send_samples(n, id) && !rotate) {
+                    rotate = id;
+                }
+            }
+        }
     }
+    uint64_t next = send_commands(n);
     for (unsigned i = 0u; i < PLXD_IDS; ++i) {
         id = 1u + (i + d->next_peer) % PLXD_IDS;
         if (id == SELF(n) || !n->flow.hop[id] || !plxd_allowed(n, id)) {
@@ -865,16 +907,24 @@ void plxd_demand_tick(plxd_net_t *n, bool sync)
         }
         if (sync) {
             send_bindings(n, id);
-            send_samples(n, id);
+        }
+        if ((sync || p->pending) && !(served & PLXD_BIT(id))) {
+            if (send_samples(n, id) && !rotate) {
+                rotate = id;
+            }
+        }
+        if (p->pending) {
+            uint64_t due = plxd_flow_due(&n->flow, id, true);
+            if (due < next) {
+                next = due;
+            }
         }
     }
     finish_discovery(n, scanned);
-    if (sync) {
-        d->next_peer = (d->next_peer + 1u) % PLXD_IDS;
+    if (rotate) {
+        d->next_peer = rotate % PLXD_IDS;
     }
-    if (give_pub_turn) {
-        send_commands(n);
-    }
+    return next;
 }
 
 void plxd_demand_report(plxd_net_t *n)

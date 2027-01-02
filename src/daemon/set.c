@@ -1078,8 +1078,14 @@ static const char *plxd_pattern(const plxd_sets_t *s, const plxd_subscription_t 
     return sub->pattern[0] ? sub->pattern : plx_name(s->meta, sub->first->match.index);
 }
 
-/* Snapshot logical registrations, never expand a wildcard into a network
- * filter. A serial also distinguishes an unsubscribe followed by a rejoin. */
+static int compare_patterns(const void *a, const void *b)
+{
+    const plxd_pattern_t *x = a, *y = b;
+    return strcmp(x->name, y->name);
+}
+
+/* Keep the newest live join per expression. The receiver still needs its
+ * serial to exclude late subscribers from pre-join commands and samples. */
 int plxd_sets_patterns(plxd_sets_t *s, plxd_pattern_t **patterns, unsigned *count, uint64_t *revision)
 {
     unsigned total = 0u;
@@ -1112,6 +1118,25 @@ int plxd_sets_patterns(plxd_sets_t *s, plxd_pattern_t **patterns, unsigned *coun
         }
     }
     (void)pthread_mutex_unlock(&s->lock);
+    if (total > 1u && result == PLX_OK) {
+        plxd_pattern_t *v = *patterns;
+        unsigned used = 1u;
+        qsort(v, total, sizeof(*v), compare_patterns);
+        for (unsigned i = 1u; i < total; ++i) {
+            if (strcmp(v[used - 1u].name, v[i].name)) {
+                v[used++] = v[i];
+            } else if (v[used - 1u].serial < v[i].serial) {
+                v[used - 1u].serial = v[i].serial;
+            }
+        }
+        if (used < total) {
+            plxd_pattern_t *smaller = realloc(v, used * sizeof(*v));
+            if (smaller) {
+                *patterns = smaller;
+            }
+            *count = used;
+        }
+    }
     return result;
 }
 

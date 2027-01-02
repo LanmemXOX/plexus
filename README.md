@@ -1,6 +1,6 @@
 # Plexus
 
-Plexus **v0.27.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
+Plexus **v0.28.0 实验版**在 Linux 上同步 topic 的最新完整值。应用通过本机共享内存发布与订阅，`plexusd` 可以在固定成员或动态加入的节点间传播订阅并同步小样本。各节点保留独立的 arena，跨机更新异步可见。
 
 - [业务事件循环](doc/api-usage.md#事件循环)用 `plx_sub` 和 `plx_timer` 登记任务，`plx_run` 驱动回调。首次 PUB、SET 自动复用或创建 topic。
 - [大规模收发](doc/scale.md)已在回环网络验证 56 个 daemon、12 万个跨机名称和 180768 条投递关系。本机单通配模式验证两万个名称，使用 `--client-topics` 限制每个业务连接的引用数。
@@ -50,6 +50,7 @@ make check
 
 | 版本 | 核心变化 |
 | --- | --- |
+| v0.28.0 | 按节点合并相同订阅，PUB 按出口和路径限速聚合发送，SET 独立调度。 |
 | v0.27.0 | 保留默认直接唤醒，高扇出 PUB 可按连接数合并通知。 |
 | v0.26.0 | 按需增长连接表、分段订阅位图和 SET 确认集合。 |
 | v0.25.0 | 微型状态压缩到 256 B，镜像、大对象和连接通知按需扩展。 |
@@ -146,7 +147,7 @@ make clean && make debug
 产物：
 
 ```text
-build/lib/libplexus.so.0.27.0   # 版本化库文件
+build/lib/libplexus.so.0.28.0   # 版本化库文件
 build/lib/libplexus.so.0       # SONAME 链接
 build/lib/libplexus.so         # 开发链接
 build/bin/plexusd
@@ -196,7 +197,7 @@ perf/script/run_topology.sh --cpus 0,1 --writers 1 --subscribers 2 --rate 50000
 | [coding-standards.md](doc/coding-standards.md) | C89 风格代码规范与审查清单 |
 | [known-limitations.md](doc/known-limitations.md) | 当前版本已知限制与验证边界 |
 | [ci-checklist.md](doc/ci-checklist.md) | 正式 CI 验收项与通过标准 |
-| [verification.md](doc/verification.md) | v0.27.0 实测结果与历史版本验证摘要 |
+| [verification.md](doc/verification.md) | v0.28.0 实测结果与历史版本验证摘要 |
 | [feature-list.md](doc/feature-list.md) | v0.7 ~ v1.0.0 增量规划 |
 
 ## 验证说明

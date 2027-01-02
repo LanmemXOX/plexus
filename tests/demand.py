@@ -229,8 +229,110 @@ def batch(lab):
         wire.close()
 
 
+def shared_interest(lab):
+    wire = Wire(lab, (1, 2))
+    try:
+        for i in (1, 2):
+            start(lab, i, [(1, "flags*")], (4, 4))
+        tx, name = lab.app(1), "flags_tags/1"
+        clients = [lab.app(2) for _ in range(8)]
+        assert tx("small", name, 4) == 0
+        assert clients[0]("subscribe", "flags*") > 0
+        wait(lambda: tx("targets", name) == 1)
+
+        def deliver(value, counts, check_idle=False):
+            mark = len(wire.seen)
+            assert tx("targets", name) == 1
+            assert tx("set", name, value, 4, 0) == tx("wait", name, 1500) == 0
+            for client, count in zip(clients, counts):
+                rows = []
+                while len(rows) < count:
+                    rc, batch = client("poll", 1000)
+                    assert rc == 1
+                    rows.extend(batch)
+                assert rows == [[name, 4, f"{value:02x}" * 4, f"{value:02x}"]] * count
+                if count or check_idle:
+                    assert client("poll", 0) == [0, []]
+            serials = {int.from_bytes(p[64:72], "little") for _, p in wire.frames(1, 2, 26, mark)}
+            assert len(serials) == 1
+            return serials.pop()
+
+        original = [1] + [0] * 7
+        old = deliver(1, original)
+        wire.blocked.add((2, 1, 24))
+        mark = len(wire.seen)
+        ids = []
+        for i, client in enumerate(clients):
+            for _ in range(4 - original[i]):
+                sub = client("subscribe", "flags*")
+                assert sub > 0
+                ids.append((client, sub))
+
+        def confirmed(start, serial):
+            return any(int.from_bytes(p[64:72], "little") == serial and not p[72]
+                       for _, p in wire.frames(2, 1, 24, start))
+
+        new = old + len(ids)
+        wait(lambda: confirmed(mark, new))
+        assert old == deliver(2, original, check_idle=True)
+        wire.blocked.clear()
+        mark = len(wire.seen)
+        wait(lambda: confirmed(mark, new))
+        time.sleep(0.08)
+        assert new == deliver(3, [4] * 8)
+        mark = len(wire.seen)
+        for client, sub in ids:
+            assert client("unsubscribe", sub) == 0
+        wait(lambda: confirmed(mark, old))
+        time.sleep(0.08)
+        assert old == deliver(4, original)
+        assert {int.from_bytes(p[60:62], "little") for _, p in wire.frames(2, 1, 21)} == {1}
+        print("PASS 8 processes, 32 subscriptions, one expression and one target, late joins and withdrawal")
+    finally:
+        wire.close()
+
+
+def pacing(lab):
+    # 128 kbit/s over 10 ms fits 160 B including IP/UDP and the 60 B envelope.
+    wire = Wire(lab, (1, 2))
+    try:
+        for i in (1, 2):
+            lab.start(i, control=True, authority="peer", routes=[], exports=[(1, "bus/*")],
+                      timer=(60, 1500), extra=["mesh auto", "demand 64 64", "sync 10000 5000",
+                                              f"bandwidth {3-i} 128"])
+        tx, rx = lab.app(1), lab.app(2)
+        assert rx("subscribe", "bus/*") > 0
+        names = [f"bus/{i}" for i in range(36)]
+        for name in names:
+            assert tx("small", name, 4) == 0
+        assert tx("small", "bus/large", 256) == 0
+        wait(lambda: all(tx("targets", n) == 1 for n in names + ["bus/large"]))
+        mark = len(wire.seen)
+        for name in names:
+            assert tx("publish", name, 5, 4) == 0
+        assert tx("publish", "bus/large", 6, 200) == 0
+        assert tx("set", names[0], 7, 4, 0) == tx("wait", names[0], 1500) == 0
+        rows = []
+        while len(rows) < 38:
+            rc, batch = rx("poll", 2000)
+            assert rc == 1
+            rows.extend((name, size, last) for name, size, _, last in batch)
+        expected = [(n, 4, "05") for n in names] + [("bus/large", 200, "06"), (names[0], 4, "07")]
+        assert sorted(rows) == sorted(expected)
+        frames = wire.frames(1, 2, 25, mark)
+        sizes = [len(p) for _, p in frames]
+        assert set(sizes) <= {84, 108, 132, 280} and 132 in sizes and 280 in sizes, sizes
+        assert frames[-1][0] - frames[0][0] > 0.075
+        assert wire.frames(1, 2, 26, mark)
+        print("PASS 128 kbit/s paced PUB, 3 x 4 B per slot, oversized single item and separate SET")
+    finally:
+        wire.close()
+
+
 if __name__ == "__main__":
     run(first_write, 3)
     run(bidirectional, 3)
     run(selective, 3)
     run(batch, 2)
+    run(shared_interest, 2)
+    run(pacing, 2)

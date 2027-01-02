@@ -1459,7 +1459,7 @@ static bool plxd_network_loop(plxd_net_t *n)
             fds[1].revents = 0;
         }
         if (n->demand) {
-            plxd_demand_tick(n, n->now >= send);
+            retry = plxd_demand_tick(n, n->now >= send);
             if (n->now >= send) {
                 send = n->now + n->cfg.sync_us;
             }
@@ -1492,7 +1492,7 @@ static bool plxd_network_loop(plxd_net_t *n)
         }
         if (fds[0].fd >= 0 && i < BURST) {
             delay = n->cfg.sync_us && send < tick ? send : tick;
-            if (plxd_any(&active) && retry < delay) {
+            if ((n->demand || plxd_any(&active)) && retry < delay) {
                 delay = retry;
             }
             if (n->filter_retry && n->filter_retry < delay) {

@@ -211,13 +211,27 @@ uint64_t plxd_flow_due(const plxd_flow_t *f, unsigned id, bool pub)
     return pub && due < f->pub_due[id] ? f->pub_due[id] : due;
 }
 
-/* Demand mode may spend at most one sync interval of unused link time
- * in a burst. Slow links still incur the full delay of a single frame. */
-static uint64_t debit(uint64_t due, uint64_t now, uint64_t cost, uint64_t window)
+/* UDP payload that fits in one sampling period, or zero when unmetered.
+ * A single large item may exceed this soft cap, never the wire MTU. */
+size_t plxd_flow_frame_limit(const plxd_flow_t *f, unsigned id)
 {
-    uint64_t credit = window > cost ? window - cost : 0u;
-    uint64_t earliest = now > credit ? now - credit : 0u;
-    return (due > earliest ? due : earliest) + cost;
+    const plxd_config_t *cfg = f->link->cfg;
+    unsigned hop = f->hop[id];
+    const plxd_path_t *path = &f->paths[id][hop != id];
+    unsigned rate = plxd_min_rate(cfg->kbps[hop], path->kbps);
+    if (!rate) {
+        return 0u;
+    }
+    uint64_t bytes = (cfg->sync_us * rate / 8000u) >> path->penalty;
+    if (bytes <= IP_UDP) {
+        return 1u;
+    }
+    return bytes - IP_UDP < PLXD_MTU ? (size_t)(bytes - IP_UDP) : PLXD_MTU;
+}
+
+static uint64_t debit(uint64_t due, uint64_t now, uint64_t cost)
+{
+    return (due > now ? due : now) + cost;
 }
 
 /* Source pacing is per physical egress and per end-to-end bottleneck.
@@ -248,11 +262,11 @@ bool plxd_flow_send(plxd_flow_t *f, unsigned id, uint8_t *buf, size_t size, uint
             f->paths[hop][DIRECT].sent++;
         }
         spacing = plxd_spacing(size, plxd_min_rate(cfg->kbps[hop], path->kbps));
-        uint64_t window = cfg->demand ? cfg->sync_us : 0u;
-        path->ready = debit(path->ready, now, spacing << path->penalty, window);
-        f->ready[hop] = debit(f->ready[hop], now, plxd_spacing(size, cfg->kbps[hop]), window);
+        path->ready = debit(path->ready, now, spacing << path->penalty);
+        f->ready[hop] = debit(f->ready[hop], now, plxd_spacing(size, cfg->kbps[hop]));
         if (buf[5] == EXT || buf[5] == SAMPLE) {
-            f->pub_due[id] = now + (cfg->sync_us << path->penalty);
+            uint64_t interval = cfg->demand && spacing ? spacing : cfg->sync_us;
+            f->pub_due[id] = now + (interval << path->penalty);
             f->set_burst[hop] = 0u;
             f->pub_turn &= ~PLXD_BIT(hop);
         } else if (spacing && cfg->sync_us) {

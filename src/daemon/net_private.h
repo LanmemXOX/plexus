@@ -111,7 +111,7 @@ int plxd_demand_plan(const plxd_net_t *n, const char *name, int *route, unsigned
                      unsigned index, uint64_t size);
 void plxd_demand_register(plxd_net_t *n, const char *name, int route, uint64_t size,
                           plx_meta_t *first_write);
-void plxd_demand_tick(plxd_net_t *n, bool sync);
+uint64_t plxd_demand_tick(plxd_net_t *n, bool sync);
 void plxd_demand_report(plxd_net_t *n);
 bool plxd_demand_input(plxd_net_t *n, unsigned peer, unsigned type, uint64_t seq,
                        const uint8_t *b, size_t len);
