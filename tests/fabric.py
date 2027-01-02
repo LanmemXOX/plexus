@@ -103,7 +103,7 @@ def run(lab, sources, width, hot, full, clients):
         assert time.monotonic() < deadline, [latest(lab, i, "demand ") for i in lab.nodes]
         time.sleep(0.25)
     assert all(r == [1] for r in call(rx, "0 0 0 0 0 0", 120))
-    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v24-{lab.tag}{i}").stat().st_size
+    arenas = [Path(f"/dev/shm/plx-{os.getuid()}-arena-v25-{lab.tag}{i}").stat().st_size
               for i in range(1, lab.count + 1)]
     page = os.sysconf("SC_PAGE_SIZE")
     assert arenas[-2:] == [page, page], arenas

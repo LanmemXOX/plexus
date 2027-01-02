@@ -659,8 +659,10 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
             plx_set_complete(meta, PLX_ERR_DELIVERY);
         }
         (void)atomic_fetch_and(&meta->subscribers[word_index], ~mask);
-        for (slot = 0u; slot < PLX_SHM_SLOT_COUNT; slot++) {
-            (void)atomic_fetch_and(&meta->readers[slot][word_index], ~mask);
+        if (record->large_fd >= 0) {
+            for (slot = 0u; slot < PLX_SHM_SLOT_COUNT; slot++) {
+                (void)atomic_fetch_and(&plx_extension(meta)->readers[slot][word_index], ~mask);
+            }
         }
         if ((atomic_load_explicit(&meta->waiter_bitmap[word_index],
                                   memory_order_acquire) & mask) != 0u) {
@@ -825,6 +827,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     int route = record->route;
 
     memset(meta, 0, sizeof(*meta));
+    meta->index = (uint32_t)(record - state->topics);
     meta->name_offset = (uint32_t)(record->topic - plx_names(state->meta));
     atomic_init(&meta->busy, 0u);
 
@@ -856,8 +859,10 @@ static void plxd_initialize_ring(plxd_state_t *state,
         atomic_init(&meta->waiter_bitmap[index], 0u);
         atomic_init(&meta->subscribers[index], 0u);
         atomic_init(&meta->set_pending[index], 0u);
-        for (word = 0u; word < PLX_SHM_SLOT_COUNT; word++) {
-            atomic_init(&meta->readers[word][index], 0u);
+        if (record->large_fd >= 0) {
+            for (word = 0u; word < PLX_SHM_SLOT_COUNT; word++) {
+                atomic_init(&plx_extension(meta)->readers[word][index], 0u);
+            }
         }
     }
     s_plxd_generation++;
@@ -870,17 +875,20 @@ static void plxd_initialize_ring(plxd_state_t *state,
         atomic_init(&ring->owner[index], 0u);
         atomic_init(&plx_slot(ring, index)->seq, 0u);
         atomic_init(&plx_slot(ring, index)->version, 0u);
-        atomic_init(&plx_slot(ring, index)->payload_len, 0u);
-        atomic_init(&plx_slot(ring, index)->age_ns, 0u);
+        atomic_init(&ring->lengths[index], 0u);
         atomic_init(&plx_slot(ring, index)->stamp_ns, 0u);
-        atomic_init(&plx_slot(ring, index)->source_version, 0u);
-        atomic_init(&plx_slot(ring, index)->source_boot, 0u);
+        if (ring->mirror) {
+            plx_origin_t *src = &plx_extension(meta)->origin[index];
+            atomic_init(&src->age_ns, 0u);
+            atomic_init(&src->version, 0u);
+            atomic_init(&src->boot, 0u);
+        }
         atomic_init(&plx_slot(ring, index)->inline_data, 0u);
         if (ring->payload_capacity <= 8u) {
             continue;
         }
         for (word = 0u; word < ring->payload_capacity / sizeof(uint64_t); word++) {
-            atomic_init(&plx_slot(ring, index)->payload[word], 0u);
+            atomic_init(&plx_slot(ring, index)->words[PLX_PAYLOAD_WORD + word], 0u);
         }
     }
     atomic_store_explicit(&ring->state, PLX_SHM_RING_READY, memory_order_release);
@@ -1085,6 +1093,8 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
         if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(size)) != 0 ||
+            ((route < 0 || size >= PLX_LARGE_THRESHOLD) &&
+             posix_fallocate(state->meta_fd, PLXD_EXT_OFFSET(record_index), sizeof(plx_extension_t))) ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
             (void)plxd_free_region(state, offset, region_size);
             result = PLX_ERR_NOMEM;
@@ -1389,6 +1399,11 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
     client->connection_id = (uint32_t)(client - state->clients);
     /* Reserved per-connection watch bell has no corresponding data ring. */
     plx_meta_t *bell = &state->meta[PLXD_WATCH_INDEX(client->connection_id)];
+    bell->index = PLXD_WATCH_INDEX(client->connection_id);
+    atomic_store(&bell->busy, 0u);
+    for (unsigned w = 0; w < PLX_DIRTY_WORDS; ++w) {
+        atomic_store(plx_dirty_word(bell, w), 0u);
+    }
     atomic_init(&bell->doorbell, 0u);
     atomic_init(&bell->watch_revision, 0u);
     for (size_t i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
@@ -1759,6 +1774,8 @@ int main(int argc, char **argv)
     state.mapping->max_size = state.arena_limit;
     state.meta_fd = memfd_create("plx-meta", MFD_CLOEXEC);
     if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0 ||
+        posix_fallocate(state.meta_fd, PLXD_EXT_OFFSET(PLXD_META_COUNT),
+                        PLX_SHM_MAX_CONNECTIONS * sizeof(plx_extension_t)) != 0 ||
         posix_fallocate(state.meta_fd, PLXD_META_COUNT * sizeof(plx_meta_t),
                         PLX_SHM_MAX_CONNECTIONS * sizeof(plx_meta_t)) != 0) {
         fprintf(stderr, "plexusd: cannot create notification table\n");

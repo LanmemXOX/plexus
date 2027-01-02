@@ -40,7 +40,7 @@ def compact(lab):
     tx, rx = lab.app(1), lab.app(1)
     for i in range(20000):
         assert tx("small", f"tiny/{i}", 64) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v24-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v25-{lab.tag}1").stat()
     page = os.sysconf("SC_PAGE_SIZE")
     assert arena.st_size == page * (1 + (20000 * 1024 + page - 1) // page)
     assert rx("subscribe", "tiny/*") > 0
@@ -75,14 +75,14 @@ def compact(lab):
 def flags(lab):
     page = os.sysconf("SC_PAGE_SIZE")
     count = 20000
-    expected = page * (1 + (count * 512 + page - 1) // page)
+    expected = page * (1 + (count * 256 + page - 1) // page)
     lab.start(1, client_topics=count, arena_bytes=expected)
     tx, rx = lab.app(1), lab.app(1)
     sub = rx("subscribe", "flags/*")
     assert sub > 0
     for i in range(count):
         assert tx("publish", f"flags/{i}", i % 256, 4) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v24-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v25-{lab.tag}1").stat()
     assert arena.st_size == expected
     seen = set()
     while len(seen) < count:
@@ -107,7 +107,7 @@ def reuse(lab):
     a, b, rx = [lab.app(1) for _ in range(3)]
     assert a("publish", "keep", 65, 4) == 0
     assert b("publish", "replace", 66, 4) == 0
-    for i in range(2, page // 512):
+    for i in range(2, page // 256):
         assert a("publish", f"pad/{i}", i % 256, 4) == 0
     keep = rx("subscribe", "keep")
     other = rx("subscribe", "replace")

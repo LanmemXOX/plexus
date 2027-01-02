@@ -668,11 +668,11 @@ static void plx_shm_copy_to_slot(plx_shm_slot_t *slot, const void *data, size_t 
         }
         memcpy(&word, (const uint8_t *)data + index * sizeof(uint64_t),
                      chunk); /* 返回值仅为目标地址。 */
-        atomic_store_explicit(&slot->payload[index], word, memory_order_relaxed);
+        atomic_store_explicit(&slot->words[PLX_PAYLOAD_WORD + index], word, memory_order_relaxed);
     }
 #else
     if (len > 0u) {
-        memcpy((void *)slot->payload, data, len);
+        memcpy((void *)(slot->words + PLX_PAYLOAD_WORD), data, len);
     }
 #endif
 }
@@ -689,7 +689,7 @@ static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
 
     words = (len + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
     for (index = 0u; index < words; index++) {
-        word = atomic_load_explicit(&slot->payload[index], memory_order_relaxed);
+        word = atomic_load_explicit(&slot->words[PLX_PAYLOAD_WORD + index], memory_order_relaxed);
         chunk = len - index * sizeof(uint64_t);
         if (chunk > sizeof(uint64_t)) {
             chunk = sizeof(uint64_t);
@@ -698,7 +698,7 @@ static void plx_shm_copy_from_slot(uint8_t *dst, const plx_shm_slot_t *slot,
     }
 #else
     if (len > 0u) {
-        memcpy(dst, (const void *)slot->payload, len);
+        memcpy(dst, (const void *)(slot->words + PLX_PAYLOAD_WORD), len);
     }
 #endif
 }
@@ -722,7 +722,7 @@ static bool plx_slot_pinned(const plx_shm_topic_t *entry, uint32_t idx)
 
     if (entry->large != NULL) {
         for (i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
-            if (atomic_load(&entry->meta->readers[idx][i]) != 0u) {
+            if (atomic_load(&plx_extension(entry->meta)->readers[idx][i]) != 0u) {
                 pinned = true;
                 break;
             }
@@ -829,12 +829,17 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
             continue;
         }
         info->version = atomic_load_explicit(&slot->version, memory_order_relaxed);
-        info->len = atomic_load_explicit(&slot->payload_len, memory_order_relaxed);
+        info->len = atomic_load_explicit(&ring->lengths[idx], memory_order_relaxed);
         info->remote = ring->mirror;
-        info->source_version = atomic_load_explicit(&slot->source_version, memory_order_relaxed);
-        boot = atomic_load_explicit(&slot->source_boot, memory_order_relaxed);
         stamp = atomic_load_explicit(&slot->stamp_ns, memory_order_relaxed);
-        age = atomic_load_explicit(&slot->age_ns, memory_order_relaxed);
+        info->source_version = info->version;
+        boot = age = 0u;
+        if (ring->mirror) {
+            plx_origin_t *src = &plx_extension(entry->meta)->origin[idx];
+            info->source_version = atomic_load_explicit(&src->version, memory_order_relaxed);
+            boot = atomic_load_explicit(&src->boot, memory_order_relaxed);
+            age = atomic_load_explicit(&src->age_ns, memory_order_relaxed);
+        }
         if (info->len <= capacity && info->len <= ring->payload_capacity) {
             if (ring->payload_capacity <= 8u) {
                 uint64_t value = atomic_load_explicit(&slot->inline_data, memory_order_relaxed);
@@ -861,7 +866,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
                 result = PLX_ERR_PROTO;
                 break;
             }
-            pins = &entry->meta->readers[idx][entry->connection_id / 64u];
+            pins = &plx_extension(entry->meta)->readers[idx][entry->connection_id / 64u];
             (void)atomic_fetch_or(pins, mask);
             if (atomic_load(&ring->ctrl) != ctrl) {
                 (void)atomic_fetch_and(pins, ~mask);
@@ -1683,14 +1688,14 @@ int plx_backend_publish_entry(plx_ctx_t *plx, plx_shm_topic_t *entry, const void
         plx_shm_copy_to_slot(slot, data, len);
     }
     atomic_store_explicit(&slot->stamp_ns, plx_now_ns(), memory_order_relaxed);
-    atomic_store_explicit(&slot->age_ns, state->age_ns, memory_order_relaxed);
     if (ring->mirror) {
-        atomic_store_explicit(&slot->source_boot, state->source_boot, memory_order_relaxed);
+        plx_origin_t *src = &plx_extension(entry->meta)->origin[slot_idx];
+        atomic_store_explicit(&src->age_ns, state->age_ns, memory_order_relaxed);
+        atomic_store_explicit(&src->boot, state->source_boot, memory_order_relaxed);
+        atomic_store_explicit(&src->version, state->source_version, memory_order_relaxed);
     }
-    atomic_store_explicit(&slot->source_version, ring->mirror ? state->source_version : my_version,
-                          memory_order_relaxed);
     atomic_store_explicit(&slot->version, my_version, memory_order_relaxed);
-    atomic_store_explicit(&slot->payload_len, (uint32_t)len, memory_order_relaxed);
+    atomic_store_explicit(&ring->lengths[slot_idx], (uint32_t)len, memory_order_relaxed);
     atomic_store_explicit(&slot->seq, seq + 1u, memory_order_release);
     PLX_TEST_HOOK(PLX_TEST_STAGE_SLOT_COMMITTED, my_version);
 
