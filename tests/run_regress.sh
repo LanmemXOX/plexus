@@ -63,6 +63,7 @@ run_case() {
 run_case mesh "$BIN/regress_mesh"
 run_case baseline "$BIN/regress_baseline"
 run_case loop "$BIN/regress_loop"
+run_case segments "$BIN/regress_segments"
 run_case review "$BIN/regress_review"
 run_case shutdown python3 -B "$TESTS_DIR/shutdown.py" "$BIN/plexusd"
 run_case writers_reserved_pause "$BIN/regress_writers" "rg.w.reserved" reserved_pause

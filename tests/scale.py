@@ -40,7 +40,7 @@ def compact(lab):
     tx, rx = lab.app(1), lab.app(1)
     for i in range(20000):
         assert tx("small", f"tiny/{i}", 64) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v25-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v26-{lab.tag}1").stat()
     page = os.sysconf("SC_PAGE_SIZE")
     assert arena.st_size == page * (1 + (20000 * 1024 + page - 1) // page)
     assert rx("subscribe", "tiny/*") > 0
@@ -82,7 +82,7 @@ def flags(lab):
     assert sub > 0
     for i in range(count):
         assert tx("publish", f"flags/{i}", i % 256, 4) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v25-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v26-{lab.tag}1").stat()
     assert arena.st_size == expected
     seen = set()
     while len(seen) < count:

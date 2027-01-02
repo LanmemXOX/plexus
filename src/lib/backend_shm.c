@@ -100,8 +100,9 @@ static uint32_t plx_shm_waiter_total(const plx_meta_t *ring)
     size_t index = 0u;
     uint64_t word = 0u;
 
-    for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
-        word = atomic_load_explicit(&ring->waiter_bitmap[index], memory_order_acquire);
+    for (uint64_t used = atomic_load(&ring->segments); used; used &= used - 1u) {
+        index = __builtin_ctzll(used);
+        word = atomic_load_explicit(&plx_segment(ring, index)->waiters, memory_order_acquire);
         while (word != 0u) {
             word &= word - 1u;
             total++;
@@ -117,7 +118,7 @@ static void plx_shm_waiter_enter(plx_shm_state_t *state, plx_meta_t *ring)
 
     /* 返回的旧位图仅用于诊断，置位本身即完成等待登记。 */
     (void)atomic_fetch_or_explicit(
-        &ring->waiter_bitmap[state->connection_id / 64u], mask,
+        &plx_segment(ring, state->connection_id / 64u)->waiters, mask,
         memory_order_seq_cst);
 }
 
@@ -128,7 +129,7 @@ static void plx_shm_waiter_leave(plx_shm_state_t *state, plx_meta_t *ring)
 
     /* 返回的旧位图仅用于诊断，清位本身即撤销等待登记。 */
     (void)atomic_fetch_and_explicit(
-        &ring->waiter_bitmap[state->connection_id / 64u], ~mask,
+        &plx_segment(ring, state->connection_id / 64u)->waiters, ~mask,
         memory_order_acq_rel);
 }
 
@@ -722,7 +723,7 @@ static bool plx_slot_pinned(const plx_shm_topic_t *entry, uint32_t idx)
 
     if (entry->large != NULL) {
         for (i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
-            if (atomic_load(&plx_extension(entry->meta)->readers[idx][i]) != 0u) {
+            if (atomic_load(&plx_pins(entry->meta)->readers[idx][i]) != 0u) {
                 pinned = true;
                 break;
             }
@@ -866,7 +867,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
                 result = PLX_ERR_PROTO;
                 break;
             }
-            pins = &plx_extension(entry->meta)->readers[idx][entry->connection_id / 64u];
+            pins = &plx_pins(entry->meta)->readers[idx][entry->connection_id / 64u];
             (void)atomic_fetch_or(pins, mask);
             if (atomic_load(&ring->ctrl) != ctrl) {
                 (void)atomic_fetch_and(pins, ~mask);
@@ -1078,7 +1079,7 @@ static int plx_shm_receive(plx_shm_state_t *state, plx_subscription_t *subscript
 
     *received = false;
     if (plx_shm_topic_ready(subscription->topic_entry)) {
-        if (atomic_load(&subscription->topic_entry->meta->set_pending[state->connection_id / 64u]) &
+        if (atomic_load(&plx_segment(subscription->topic_entry->meta, state->connection_id / 64u)->pending) &
             (UINT64_C(1) << (state->connection_id % 64u))) {
             result = plx_receive_set(state, subscription, received);
             if (*received || result != PLX_OK) {
@@ -1863,8 +1864,9 @@ bool plx_backend_interested(plx_ctx_t *plx, plx_shm_topic_t *entry)
     bool interested = false;
 
     if (!plx->shm.invalid && plx_shm_topic_ready(entry)) {
-        for (i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
-            if (atomic_load(&entry->meta->subscribers[i])) {
+        for (uint64_t used = atomic_load(&entry->meta->segments); used; used &= used - 1u) {
+            i = __builtin_ctzll(used);
+            if (atomic_load(&plx_segment(entry->meta, i)->subscribers)) {
                 interested = true;
                 break;
             }

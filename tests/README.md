@@ -57,7 +57,9 @@ sh tests/run_regress.sh      # 任一用例失败时以非零状态退出
 任一订阅进程非零退出、daemon 中途退出或 `FANOUT_N` 非法都会让脚本以非零状态结束。
 产物位于 `tests/build/`，由 `make -C tests clean` 清理，不属于提交内容。
 
-协议 v20 每个 topic 固定 4 槽 SeqLock 池，头部 256 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
+新增 `regress_segments`，默认 320 个独立上下文订阅一个 topic，验证多个位图区段、重叠 SET 确认和退订后稀疏成员。可在单独的本机 daemon 实例下运行 `tests/build/bin/regress_segments 1024`。
+
+协议 v26 每个 topic 固定 4 槽 SeqLock 池，头部 128 B，每槽 4160 B。另有 4100 B 的独立 SET 槽。最小申请仍为 17088 B，4 KiB 页上实际至少分配 24576 B。`regress_writers` 保留 20480 B 的申请值，验证旧调用方仍可使用。
 
 带 sanitizer 运行时（构建与运行使用同一组环境变量，避免脚本内 clean 后重编成默认配置）：
 

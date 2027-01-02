@@ -115,7 +115,8 @@ typedef struct plxd_state_s {
     size_t topic_index_capacity;
     size_t topic_index_tombstones;
     plxd_free_block_t *free_blocks;
-    plxd_client_t clients[PLXD_MAX_CLIENTS];
+    plxd_client_t *clients;
+    size_t client_capacity;
     char arena_name[64];
     char socket_path[PLXD_PATH_SIZE];
     char lock_path[PLXD_PATH_SIZE];
@@ -427,6 +428,26 @@ static void plxd_detach(plxd_client_t *c, size_t pos)
     }
 }
 
+/* The control thread initializes a 64-client segment before anyone
+ * can reference it. Segments remain stable until this generation ends. */
+static bool plxd_enable_segment(plxd_state_t *state, plx_meta_t *meta, unsigned id)
+{
+    unsigned w = id / 64u;
+    uint64_t bit = UINT64_C(1) << w;
+    if (atomic_load(&meta->segments) & bit) {
+        return true;
+    }
+    if (posix_fallocate(state->meta_fd, PLXD_SEG_OFFSET(meta->index, w), sizeof(plx_segment_t))) {
+        return false;
+    }
+    plx_segment_t *part = plx_segment(meta, w);
+    atomic_init(&part->waiters, 0u);
+    atomic_init(&part->subscribers, 0u);
+    atomic_init(&part->pending, 0u);
+    atomic_fetch_or(&meta->segments, bit);
+    return true;
+}
+
 /* 把 topic 记录加入客户端会话，并为每个会话只增加一次引用。 */
 static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
                                    size_t record_index, bool pin)
@@ -448,7 +469,8 @@ static int plxd_client_attach_topic(plxd_state_t *state, plxd_client_t *client,
         result = PLX_ERR_LIMIT;
         goto out;
     }
-    if (!plxd_grow_refs(client, record_index)) {
+    if (!plxd_grow_refs(client, record_index) ||
+        !plxd_enable_segment(state, &state->meta[record_index], client->connection_id)) {
         return PLX_ERR_NOMEM;
     }
     client->bytes += record->requested_size;
@@ -658,15 +680,15 @@ static void plxd_client_clear(plxd_state_t *state, plxd_client_t *client)
         if (atomic_load(&meta->set_state) == (int32_t)connection_id + 1) {
             plx_set_complete(meta, PLX_ERR_DELIVERY);
         }
-        (void)atomic_fetch_and(&meta->subscribers[word_index], ~mask);
+        (void)atomic_fetch_and(&plx_segment(meta, word_index)->subscribers, ~mask);
         if (record->large_fd >= 0) {
             for (slot = 0u; slot < PLX_SHM_SLOT_COUNT; slot++) {
-                (void)atomic_fetch_and(&plx_extension(meta)->readers[slot][word_index], ~mask);
+                (void)atomic_fetch_and(&plx_pins(meta)->readers[slot][word_index], ~mask);
             }
         }
-        if ((atomic_load_explicit(&meta->waiter_bitmap[word_index],
+        if ((atomic_load_explicit(&plx_segment(meta, word_index)->waiters,
                                   memory_order_acquire) & mask) != 0u) {
-            (void)atomic_fetch_and_explicit(&meta->waiter_bitmap[word_index], ~mask,
+            (void)atomic_fetch_and_explicit(&plx_segment(meta, word_index)->waiters, ~mask,
                                             memory_order_acq_rel);
         }
 
@@ -855,13 +877,11 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&meta->filter_floor, 0u);
     atomic_init(&meta->publish_count, 0u);
     atomic_init(&meta->wake_calls, 0u);
-    for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
-        atomic_init(&meta->waiter_bitmap[index], 0u);
-        atomic_init(&meta->subscribers[index], 0u);
-        atomic_init(&meta->set_pending[index], 0u);
-        if (record->large_fd >= 0) {
+    atomic_init(&meta->segments, 0u);
+    if (record->large_fd >= 0) {
+        for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
             for (word = 0u; word < PLX_SHM_SLOT_COUNT; word++) {
-                atomic_init(&plx_extension(meta)->readers[word][index], 0u);
+                atomic_init(&plx_pins(meta)->readers[word][index], 0u);
             }
         }
     }
@@ -1020,8 +1040,10 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         record_index = entry - 1u;
         record = &state->topics[record_index];
         if (request->operation == PLXD_OP_MAP &&
-            !(atomic_load(&state->meta[record_index].subscribers[client->connection_id / 64u]) &
-              (UINT64_C(1) << (client->connection_id % 64u)))) {
+            (!(atomic_load(&state->meta[record_index].segments) &
+               (UINT64_C(1) << (client->connection_id / 64u))) ||
+             !(atomic_load(&plx_segment(&state->meta[record_index], client->connection_id / 64u)->subscribers) &
+               (UINT64_C(1) << (client->connection_id % 64u))))) {
             return PLX_ERR_NOTFOUND;
         }
         /* 在控制线程内完成查找与创建，多个发布者只会获得一个规格。 */
@@ -1093,8 +1115,8 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         /* Reserve only pages we touch, even when /dev/shm is nearly full. */
         if (posix_fallocate(state->arena_fd, (off_t)offset, (off_t)plx_ring_bytes(size)) != 0 ||
-            ((route < 0 || size >= PLX_LARGE_THRESHOLD) &&
-             posix_fallocate(state->meta_fd, PLXD_EXT_OFFSET(record_index), sizeof(plx_extension_t))) ||
+            (route < 0 && posix_fallocate(state->meta_fd, PLXD_EXT_OFFSET(record_index), sizeof(plx_extension_t))) ||
+            (size >= PLX_LARGE_THRESHOLD && posix_fallocate(state->meta_fd, PLXD_PIN_OFFSET(record_index), sizeof(plx_pins_t))) ||
             posix_fallocate(state->meta_fd, (off_t)(record_index * sizeof(plx_meta_t)), sizeof(plx_meta_t)) != 0) {
             (void)plxd_free_region(state, offset, region_size);
             result = PLX_ERR_NOMEM;
@@ -1193,7 +1215,7 @@ static void plxd_prune(plxd_state_t *state, plxd_client_t *client)
         size_t index = client->refs[i].index;
         plxd_topic_record_t *record = &state->topics[index];
         if (client->refs[i].pinned ||
-            (atomic_load(&state->meta[index].subscribers[id / 64u]) & (UINT64_C(1) << (id % 64u)))) {
+            (atomic_load(&plx_segment(&state->meta[index], id / 64u)->subscribers) & (UINT64_C(1) << (id % 64u)))) {
             i++;
             continue;
         }
@@ -1359,16 +1381,26 @@ out:
 /* 查找空闲客户端槽。 */
 static plxd_client_t *plxd_client_find_free(plxd_state_t *state)
 {
-    plxd_client_t *client = NULL;
-    size_t index = 0u;
-
-    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
-        if (state->clients[index].fd < 0) {
-            client = &state->clients[index];
-            break;
+    for (size_t i = 0; i < state->client_capacity; ++i) {
+        if (state->clients[i].fd < 0) {
+            return &state->clients[i];
         }
     }
-    return client;
+    const size_t old = state->client_capacity;
+    if (old == PLXD_MAX_CLIENTS) {
+        return NULL;
+    }
+    size_t size = old ? old * 2u : 32u;
+    plxd_client_t *table = realloc(state->clients, size * sizeof(*table));
+    if (!table) {
+        return NULL;
+    }
+    for (size_t i = old; i < size; ++i) {
+        table[i] = (plxd_client_t){.fd = -1};
+    }
+    state->clients = table;
+    state->client_capacity = size;
+    return &table[old];
 }
 
 /* 接受一个新控制连接并登记 peer credentials。 */
@@ -1399,16 +1431,21 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
     client->connection_id = (uint32_t)(client - state->clients);
     /* Reserved per-connection watch bell has no corresponding data ring. */
     plx_meta_t *bell = &state->meta[PLXD_WATCH_INDEX(client->connection_id)];
-    bell->index = PLXD_WATCH_INDEX(client->connection_id);
+    if (!bell->index) {
+        bell->index = PLXD_WATCH_INDEX(client->connection_id);
+    }
+    if (!plxd_enable_segment(state, bell, client->connection_id)) {
+        client->fd = -1;
+        result = PLX_ERR_NOMEM;
+        goto close_fail;
+    }
     atomic_store(&bell->busy, 0u);
     for (unsigned w = 0; w < PLX_DIRTY_WORDS; ++w) {
         atomic_store(plx_dirty_word(bell, w), 0u);
     }
     atomic_init(&bell->doorbell, 0u);
     atomic_init(&bell->watch_revision, 0u);
-    for (size_t i = 0u; i < PLX_SHM_WAITER_WORDS; i++) {
-        atomic_init(&bell->waiter_bitmap[i], 0u);
-    }
+    atomic_store(&plx_segment(bell, client->connection_id / 64u)->waiters, 0u);
     client->topic_count = 0u;
     goto out;
 
@@ -1475,11 +1512,12 @@ static void plxd_log_stats(plxd_state_t *state)
         }
         busy += atomic_load(&state->meta[i].busy);
         wakes += atomic_load(&state->meta[i].wake_calls);
-        for (j = 0u; j < PLX_SHM_WAITER_WORDS; j++) {
-            subs += __builtin_popcountll(atomic_load(&state->meta[i].subscribers[j]));
+        for (uint64_t used = atomic_load(&state->meta[i].segments); used; used &= used - 1u) {
+            j = __builtin_ctzll(used);
+            subs += __builtin_popcountll(atomic_load(&plx_segment(&state->meta[i], j)->subscribers));
         }
     }
-    for (i = 0u; i < PLXD_MAX_CLIENTS; i++) {
+    for (i = 0u; i < state->client_capacity; i++) {
         if (state->clients[i].fd >= 0) {
             fprintf(stderr, "plexusd: client pid=%d topics=%zu requested=%llu\n",
                     state->clients[i].pid, state->clients[i].topic_count,
@@ -1516,7 +1554,7 @@ static int plxd_serve(plxd_state_t *state)
 
     while (!s_plxd_stop) {
         nfds = 0u;
-        memset(pfds, 0, sizeof(pfds));
+        memset(pfds, 0, (state->client_capacity + 2u) * sizeof(*pfds));
         pfds[nfds].fd = state->listen_fd;
         pfds[nfds].events = POLLIN;
         client_map[nfds] = PLXD_MAX_CLIENTS;
@@ -1524,7 +1562,7 @@ static int plxd_serve(plxd_state_t *state)
         pfds[nfds].fd = plxd_net_fd(state->net);
         pfds[nfds].events = POLLIN;
         nfds++;
-        for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+        for (index = 0u; index < state->client_capacity; index++) {
             if (state->clients[index].fd < 0) {
                 continue;
             }
@@ -1595,7 +1633,7 @@ out:
     if (state->net) {
         (void)close(state->listen_fd);
         state->listen_fd = -1;
-        for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+        for (index = 0u; index < state->client_capacity; index++) {
             client = &state->clients[index];
             if (client->fd >= 0 && client->pid == getpid()) {
                 (void)shutdown(client->fd, SHUT_RDWR);
@@ -1604,7 +1642,7 @@ out:
     }
     plxd_net_stop(state->net);
     state->net = NULL;
-    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
+    for (index = 0u; index < state->client_capacity; index++) {
         plxd_client_clear(state, &state->clients[index]);
     }
     (void)client_fd;
@@ -1629,7 +1667,6 @@ int main(int argc, char **argv)
     plxd_free_block_t *block = NULL;
     struct sockaddr_un address;
     long page_size = 0;
-    size_t index = 0u;
     int rv = 0;
     int result = 1;
     bool socket_bound = false;
@@ -1692,9 +1729,6 @@ int main(int argc, char **argv)
     }
     if (!state.client_topics) {
         state.client_topics = cfg.client_topics ? cfg.client_topics : PLXD_META_COUNT;
-    }
-    for (index = 0u; index < PLXD_MAX_CLIENTS; index++) {
-        state.clients[index].fd = -1;
     }
     (void)setvbuf(stdout, NULL, _IOLBF, 0); /* 行缓冲供脚本观察就绪状态。 */
     sig_prev = signal(SIGINT, plxd_handle_signal);
@@ -1864,6 +1898,7 @@ out:
     }
     free(state.topics);
     state.topics = NULL;
+    free(state.clients);
     free(state.topic_index);
     state.topic_index = NULL;
     while (state.free_blocks != NULL) {

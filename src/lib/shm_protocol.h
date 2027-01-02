@@ -24,6 +24,7 @@
  *   v23 自动初始化固定消息长度，微型状态内联，按页共享映射。
  *   v24 共享名称池、按代际绑定目录和轻量客户端引用。
  *   v25 微型状态压缩到 256 B，镜像、大对象和连接通知按需扩展。
+ *   v26 按需增长连接表、分段订阅位图和 SET 确认集合。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -36,13 +37,13 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 25u
+#define PLX_SHM_PROTOCOL_VERSION 26u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
 
-/* 连接上限与等待位图：每个控制连接一个 bit，覆盖 daemon 的 256 个连接槽。 */
-#define PLX_SHM_MAX_CONNECTIONS 256u
+/* 连接上限与等待位图：每个控制连接一个 bit，覆盖 daemon 的 4096 个连接槽。 */
+#define PLX_SHM_MAX_CONNECTIONS 4096u
 #define PLX_SHM_WAITER_WORDS (PLX_SHM_MAX_CONNECTIONS / 64u)
 
 /* Commit word, separate from slot ownership. */
@@ -57,9 +58,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v25"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v25.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v25.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v26"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v26.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v26.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -105,9 +106,9 @@ typedef struct plxd_init_response_s {
 /* SET_BEGIN 单向提交。共享状态为连接号 + 1、daemon 持有或上次结果 (<= 0)。 */
 #define PLXD_SET_INFLIGHT ((int32_t)PLX_SHM_MAX_CONNECTIONS + 1)
 /* 原子读取同一时刻的成员版本、本机订阅数和远端节点数。 */
-#define PLXD_SET_LOCAL(m) ((unsigned)((m) & UINT64_C(0xffff)))
-#define PLXD_SET_REMOTE(m) ((unsigned)(((m) >> 16u) & UINT64_C(0xff)))
-#define PLXD_SET_EPOCH(m) ((m) >> 24u)
+#define PLXD_SET_LOCAL(m) ((unsigned)((m) & UINT64_C(0xfffff)))
+#define PLXD_SET_REMOTE(m) ((unsigned)(((m) >> 20u) & UINT64_C(0xff)))
+#define PLXD_SET_EPOCH(m) ((m) >> 28u)
 #define PLXD_SET_MAGIC UINT32_C(0x504C5853)
 enum plxd_set_op {
     PLXD_SUB_ADD = 1, PLXD_SUB_REMOVE, PLXD_SET_BEGIN, PLXD_SET_READ, PLXD_SET_ACK,
@@ -176,7 +177,8 @@ typedef struct plx_meta_s {
     /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
     _Alignas(64) _Atomic uint32_t doorbell;
     _Atomic int32_t set_state;
-    _Atomic uint64_t set_pending[PLX_SHM_WAITER_WORDS];
+    _Atomic uint64_t segments; /* bit i: segment for connections [64i,64i+63] is initialized */
+    _Atomic uint64_t busy;
     _Atomic uint64_t set_members;
     _Atomic uint32_t filter_ack; /* 登记结果的顺序锁和 futex 等待字 */
     uint32_t discovery_ms;
@@ -193,10 +195,6 @@ typedef struct plx_meta_s {
     _Atomic uint64_t generation;
     uint32_t index;
 
-    /* 等待者连接位图（256 bit）。 */
-    _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
-    _Atomic uint64_t subscribers[PLX_SHM_WAITER_WORDS];
-    _Atomic uint64_t busy;
 } plx_meta_t;
 
 #define PLXD_META_COUNT 65536u
@@ -214,11 +212,32 @@ typedef struct plx_origin_s {
  * Ordinary local values never touch the extension pages. */
 typedef union plx_extension_u {
     plx_origin_t origin[PLX_SHM_SLOT_COUNT];
-    _Atomic uint64_t readers[PLX_SHM_SLOT_COUNT][PLX_SHM_WAITER_WORDS];
     _Atomic uint64_t dirty[PLXD_META_COUNT / (64u * 64u)];
 } plx_extension_t;
 #define PLXD_EXT_OFFSET(i) (PLXD_TABLE_BYTES + PLXD_NAME_BYTES + (i) * sizeof(plx_extension_t))
-#define PLXD_META_BYTES PLXD_EXT_OFFSET(PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS)
+/* Store each 64-connection segment as a separate sparse plane. Common
+ * low fanout touches only 24 B per topic. Pins exist only for large data. */
+typedef struct plx_segment_s {
+    _Atomic uint64_t waiters, subscribers, pending;
+} plx_segment_t;
+typedef struct plx_pins_s {
+    _Atomic uint64_t readers[PLX_SHM_SLOT_COUNT][PLX_SHM_WAITER_WORDS];
+} plx_pins_t;
+#define PLXD_ROWS (PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS)
+#define PLXD_SEG_OFFSET(i,w) (PLXD_EXT_OFFSET(PLXD_ROWS) + ((w) * PLXD_ROWS + (i)) * sizeof(plx_segment_t))
+#define PLXD_PIN_OFFSET(i) (PLXD_SEG_OFFSET(0u, PLX_SHM_WAITER_WORDS) + (i) * sizeof(plx_pins_t))
+#define PLXD_META_BYTES PLXD_PIN_OFFSET(PLXD_META_COUNT)
+_Static_assert(PLX_SHM_WAITER_WORDS <= 64u, "segment index");
+
+static inline plx_segment_t *plx_segment(const plx_meta_t *meta, unsigned w)
+{
+    return (plx_segment_t *)((uint8_t *)(meta - meta->index) + PLXD_SEG_OFFSET(meta->index, w));
+}
+
+static inline plx_pins_t *plx_pins(plx_meta_t *meta)
+{
+    return (plx_pins_t *)((uint8_t *)(meta - meta->index) + PLXD_PIN_OFFSET(meta->index));
+}
 
 static inline plx_extension_t *plx_extension(plx_meta_t *meta)
 {
@@ -246,8 +265,9 @@ static inline _Atomic uint64_t *plx_dirty_word(plx_meta_t *bell, unsigned word)
 static inline void plx_mark_dirty(plx_meta_t *meta, unsigned index)
 {
     const unsigned group = index / 64u;
-    for (unsigned w = 0; w < PLX_SHM_WAITER_WORDS; ++w) {
-        uint64_t clients = atomic_load(&meta[index].subscribers[w]);
+    for (uint64_t used = atomic_load(&meta[index].segments); used; used &= used - 1u) {
+        unsigned w = __builtin_ctzll(used);
+        uint64_t clients = atomic_load(&plx_segment(meta + index, w)->subscribers);
         while (clients) {
             unsigned id = w * 64u + __builtin_ctzll(clients);
             plx_meta_t *bell = &meta[PLXD_WATCH_INDEX(id)];
@@ -356,8 +376,9 @@ static inline bool plx_shm_has_waiters(const plx_meta_t *ring)
     size_t index = 0u;
     bool found = false;
 
-    for (index = 0u; index < PLX_SHM_WAITER_WORDS; index++) {
-        if (atomic_load_explicit(&ring->waiter_bitmap[index], memory_order_seq_cst) != 0u) {
+    for (uint64_t used = atomic_load(&ring->segments); used; used &= used - 1u) {
+        index = __builtin_ctzll(used);
+        if (atomic_load_explicit(&plx_segment(ring, index)->waiters, memory_order_seq_cst) != 0u) {
             found = true;
             break;
         }
@@ -373,8 +394,7 @@ _Static_assert((offsetof(plx_meta_t, doorbell) % 64u) == 0u,
                "doorbell cache-line alignment");
 _Static_assert((offsetof(plx_meta_t, publish_count) % 64u) == 0u,
                "stats cache-line alignment");
-_Static_assert((offsetof(plx_meta_t, waiter_bitmap) % 64u) == 0u,
-               "waiter bitmap cache-line alignment");
+_Static_assert(sizeof(plx_meta_t) == 128u, "compact directory entry");
 _Static_assert(offsetof(plx_shm_ring_t, pub_seq) > offsetof(plx_shm_ring_t, ctrl),
                "ctrl and pub_seq separated");
 #endif /* PLEXUS_SHM_PROTOCOL_H_ */

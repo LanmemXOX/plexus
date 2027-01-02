@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 _Static_assert(PLX_MAX_SUBSCRIPTIONS <= 64u, "one subscription bitmap per connection");
-_Static_assert(PLX_MAX_SUBSCRIPTIONS * PLX_SHM_MAX_CONNECTIONS <= UINT16_MAX, "SET subscriber count");
+_Static_assert(PLX_MAX_SUBSCRIPTIONS * PLX_SHM_MAX_CONNECTIONS < (1u << 20u), "SET subscriber count");
 _Static_assert(PLXD_IDS <= UINT8_MAX, "SET peer count");
 
 #define PLXD_INBOX_DEPTH 16u
@@ -29,13 +29,30 @@ typedef struct plxd_delivery_s {
     struct plxd_delivery_s *next;
     uint64_t id, targets;
     uint64_t revisions[PLXD_IDS + 1u]; /* immutable across SET retries */
-    uint64_t pending[PLX_SHM_MAX_CONNECTIONS];
+    uint64_t groups; /* Dense blocks for the occupied 64-connection ranges only. */
     unsigned index, route, remaining;
     bool inbound;
     int status;
     size_t len;
-    uint8_t data[];
+    uint8_t *data;
+    uint64_t pending[];
 } plxd_delivery_t;
+
+static uint64_t *plxd_mask(plxd_delivery_t *d, unsigned client)
+{
+    uint64_t group = UINT64_C(1) << (client / 64u);
+    if (!(d->groups & group)) {
+        return NULL;
+    }
+    unsigned offset = __builtin_popcountll(d->groups & (group - 1u)) * 64u;
+    return &d->pending[offset + client % 64u];
+}
+
+static bool plxd_waiting(plxd_delivery_t *d, unsigned client, uint64_t bits)
+{
+    uint64_t *mask = plxd_mask(d, client);
+    return mask && (*mask & bits);
+}
 
 /* Index each binding by both subscription (enumeration/removal) and
  * concrete topic (fanout). No string matching on the publish path. */
@@ -58,7 +75,8 @@ typedef struct plxd_subscription_s {
 struct plxd_sets_s {
     pthread_mutex_t lock;
     plx_meta_t *meta;
-    plxd_subscription_t *slots[PLX_SHM_MAX_CONNECTIONS][PLX_MAX_SUBSCRIPTIONS];
+    plxd_subscription_t **slots[PLX_SHM_MAX_CONNECTIONS];
+    unsigned registrations;
     plxd_subscription_t *watches;
     plxd_binding_t *bindings[PLXD_META_COUNT];
     uint32_t imports[PLXD_ROUTES + 1u], exports[PLXD_ROUTES + 1u];
@@ -111,7 +129,7 @@ static uint64_t plxd_membership(plx_meta_t *meta, int local_delta, int remote_de
     unsigned local = (unsigned)((int)PLXD_SET_LOCAL(old) + local_delta);
     unsigned remote = (unsigned)((int)PLXD_SET_REMOTE(old) + remote_delta);
 
-    atomic_store(&meta->set_members, (epoch << 24u) | (remote << 16u) | local);
+    atomic_store(&meta->set_members, (epoch << 28u) | (remote << 20u) | local);
     return epoch;
 }
 
@@ -119,10 +137,10 @@ static uint64_t plxd_membership(plx_meta_t *meta, int local_delta, int remote_de
 static void plxd_refresh_pending(plxd_sets_t *s, unsigned index, unsigned client)
 {
     plxd_delivery_t *d;
-    _Atomic uint64_t *word = &s->meta[index].set_pending[client / 64u];
+    _Atomic uint64_t *word = &plx_segment(&s->meta[index], client / 64u)->pending;
 
     for (d = s->head; d != NULL; d = d->next) {
-        if (d->index == index && d->pending[client]) {
+        if (d->index == index && plxd_waiting(d, client, UINT64_MAX)) {
             break;
         }
     }
@@ -143,9 +161,12 @@ static void plxd_finish(plxd_sets_t *s, plxd_delivery_t **link, int status)
             (void)atomic_fetch_and(&s->active[PAGE(d->route)], ~SLOT(d->route));
         }
     }
-    for (client = 0u; client < PLX_SHM_MAX_CONNECTIONS; client++) {
-        if (d->pending[client]) {
-            plxd_refresh_pending(s, d->index, client);
+    for (uint64_t bits = d->groups; bits; bits &= bits - 1u) {
+        unsigned base = __builtin_ctzll(bits) * 64u;
+        for (client = base; client < base + 64u; ++client) {
+            if (plxd_waiting(d, client, UINT64_MAX)) {
+                plxd_refresh_pending(s, d->index, client);
+            }
         }
     }
     if (d->inbound) {
@@ -236,6 +257,15 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
     unsigned slot;
     plxd_subscription_t *sub;
 
+    if (s->demand && s->registrations == UINT16_MAX) {
+        return PLX_ERR_LIMIT; /* Interest page count is a 16-bit wire field. */
+    }
+    if (!s->slots[client]) {
+        s->slots[client] = calloc(PLX_MAX_SUBSCRIPTIONS, sizeof(*s->slots[client]));
+        if (!s->slots[client]) {
+            return PLX_ERR_NOMEM;
+        }
+    }
     for (slot = 0u; slot < PLX_MAX_SUBSCRIPTIONS; slot++) {
         if (!s->slots[client][slot]) {
             sub = calloc(1u, sizeof(*sub));
@@ -248,6 +278,7 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
                 sub->serial = s->interest = plxd_changed(s);
             }
             s->slots[client][slot] = sub;
+            s->registrations++;
             *out = sub;
             return PLX_OK;
         }
@@ -288,7 +319,7 @@ static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_
     sub->last = b;
     b->peer = s->bindings[match->index];
     s->bindings[match->index] = b;
-    (void)atomic_fetch_or(&meta->subscribers[b->client / 64u], CLIENT_BIT(b->client));
+    (void)atomic_fetch_or(&plx_segment(meta, b->client / 64u)->subscribers, CLIENT_BIT(b->client));
     return PLX_OK;
 }
 
@@ -308,12 +339,13 @@ static void plxd_drop_slot(plxd_sets_t *s, unsigned client, unsigned slot)
         *link = sub->next;
     }
     s->slots[client][slot] = NULL;
+    s->registrations--;
     if (s->demand) {
         s->interest = plxd_changed(s);
     }
     for (d = s->head; d; d = d->next) {
-        if (d->pending[client] & SUB_BIT(slot)) {
-            d->pending[client] &= ~SUB_BIT(slot);
+        if (plxd_waiting(d, client, SUB_BIT(slot))) {
+            *plxd_mask(d, client) &= ~SUB_BIT(slot);
             d->remaining--;
             d->status = PLX_ERR_DELIVERY;
         }
@@ -336,7 +368,7 @@ static void plxd_drop_slot(plxd_sets_t *s, unsigned client, unsigned slot)
             other = other->peer;
         }
         if (!other) {
-            (void)atomic_fetch_and(&s->meta[index].subscribers[client / 64u], ~CLIENT_BIT(client));
+            (void)atomic_fetch_and(&plx_segment(&s->meta[index], client / 64u)->subscribers, ~CLIENT_BIT(client));
         }
         free(b);
     }
@@ -402,11 +434,13 @@ void plxd_sets_leave(plxd_sets_t *s, unsigned client)
     unsigned slot;
 
     (void)pthread_mutex_lock(&s->lock);
-    for (slot = 0u; slot < PLX_MAX_SUBSCRIPTIONS; slot++) {
+    for (slot = 0u; s->slots[client] && slot < PLX_MAX_SUBSCRIPTIONS; slot++) {
         if (s->slots[client][slot]) {
             plxd_drop_slot(s, client, slot);
         }
     }
+    free(s->slots[client]);
+    s->slots[client] = NULL;
     /* Submitted messages survive the publisher closing its context. */
     plxd_collect(s);
     (void)pthread_mutex_unlock(&s->lock);
@@ -463,14 +497,23 @@ static int plxd_enqueue(plxd_sets_t *s, unsigned index, unsigned route, bool inb
             goto out;
         }
     }
-    d = calloc(1u, sizeof(*d) + len);
+    uint64_t groups = 0u;
+    for (b = s->bindings[index]; b; b = b->peer) {
+        if (b->joined <= epoch) {
+            groups |= UINT64_C(1) << (b->client / 64u);
+        }
+    }
+    size_t words = (size_t)__builtin_popcountll(groups) * 64u;
+    d = calloc(1u, sizeof(*d) + words * sizeof(uint64_t) + len);
     if (!d) {
         result = PLX_ERR_NOMEM;
         goto out;
     }
+    d->groups = groups;
+    d->data = (uint8_t *)(d->pending + words);
     for (b = s->bindings[index]; b; b = b->peer) {
         if (b->joined <= epoch) {
-            d->pending[b->client] |= SUB_BIT(b->slot);
+            *plxd_mask(d, b->client) |= SUB_BIT(b->slot);
             d->remaining++;
         }
     }
@@ -503,10 +546,15 @@ static int plxd_enqueue(plxd_sets_t *s, unsigned index, unsigned route, bool inb
         (void)eventfd_write(s->event, 1u);
     }
     if (d->remaining) {
-        for (client = 0u; client < PLX_SHM_MAX_CONNECTIONS; client++) {
-            if (d->pending[client]) {
-                (void)atomic_fetch_or(&meta->set_pending[client / 64u], CLIENT_BIT(client));
+        for (uint64_t bits = d->groups; bits; bits &= bits - 1u) {
+            unsigned w = __builtin_ctzll(bits);
+            uint64_t pending = 0u;
+            for (client = 64u * w; client < 64u * (w + 1u); ++client) {
+                if (plxd_waiting(d, client, UINT64_MAX)) {
+                    pending |= CLIENT_BIT(client);
+                }
             }
+            atomic_fetch_or(&plx_segment(meta, w)->pending, pending);
         }
         plx_mark_dirty(s->meta, index);
         (void)atomic_fetch_add(&meta->doorbell, 1u);
@@ -546,7 +594,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
         }
         return result;
     }
-    if (slot >= PLX_MAX_SUBSCRIPTIONS || !(sub = s->slots[client][slot])) {
+    if (slot >= PLX_MAX_SUBSCRIPTIONS || !s->slots[client] || !(sub = s->slots[client][slot])) {
         return PLX_ERR_INVAL;
     }
     if (r->op == PLXD_SUB_ORIGIN) {
@@ -592,7 +640,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
         result = PLX_OK;
     } else if (r->op == PLXD_SET_READ || r->op == PLXD_SET_ACK) {
         for (d = s->head; d; d = d->next) {
-            if (d->index != r->index || !(d->pending[client] & SUB_BIT(slot))) {
+            if (d->index != r->index || !(plxd_waiting(d, client, SUB_BIT(slot)))) {
                 continue;
             }
             if (r->op == PLXD_SET_READ) {
@@ -601,7 +649,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
                 memcpy(reply->data, d->data, d->len);
                 result = PLX_OK;
             } else if (r->id == d->id) {
-                d->pending[client] &= ~SUB_BIT(slot);
+                *plxd_mask(d, client) &= ~SUB_BIT(slot);
                 d->remaining--;
                 plxd_refresh_pending(s, r->index, client);
                 result = PLX_OK;
@@ -1033,7 +1081,7 @@ int plxd_sets_patterns(plxd_sets_t *s, plxd_pattern_t **patterns, unsigned *coun
     (void)pthread_mutex_lock(&s->lock);
     if (*revision != s->interest) {
         for (unsigned c = 0; c < PLX_SHM_MAX_CONNECTIONS; c++) {
-            for (unsigned i = 0; i < PLX_MAX_SUBSCRIPTIONS; i++) {
+            for (unsigned i = 0; s->slots[c] && i < PLX_MAX_SUBSCRIPTIONS; i++) {
                 total += s->slots[c][i] != NULL;
             }
         }
@@ -1046,7 +1094,7 @@ int plxd_sets_patterns(plxd_sets_t *s, plxd_pattern_t **patterns, unsigned *coun
             *count = total;
             *revision = s->interest;
             for (unsigned c = 0; c < PLX_SHM_MAX_CONNECTIONS; c++) {
-                for (unsigned i = 0; i < PLX_MAX_SUBSCRIPTIONS; i++) {
+                for (unsigned i = 0; s->slots[c] && i < PLX_MAX_SUBSCRIPTIONS; i++) {
                     plxd_subscription_t *sub = s->slots[c][i];
                     if (sub) {
                         list->serial = sub->serial;
@@ -1066,7 +1114,7 @@ bool plxd_sets_wanted(plxd_sets_t *s, const char *name, uint64_t serial)
     bool found = false;
     (void)pthread_mutex_lock(&s->lock);
     for (unsigned c = 0; !found && c < PLX_SHM_MAX_CONNECTIONS; c++) {
-        for (unsigned i = 0; i < PLX_MAX_SUBSCRIPTIONS; i++) {
+        for (unsigned i = 0; s->slots[c] && i < PLX_MAX_SUBSCRIPTIONS; i++) {
             plxd_subscription_t *sub = s->slots[c][i];
             if (sub && sub->serial == serial && plxd_matches(plxd_pattern(s, sub), name)) {
                 found = true;

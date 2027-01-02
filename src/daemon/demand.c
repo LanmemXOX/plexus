@@ -16,7 +16,7 @@
 #define AGE_LIMIT UINT64_C(0xffffffffffff)
 #define SAMPLE_BURST 28u
 _Static_assert(BODY - SAMPLE_HEADER == PLX_SET_REMOTE_MAX, "maximum data payload");
-#define MAX_PATTERNS (PLX_MAX_SUBSCRIPTIONS * PLX_SHM_MAX_CONNECTIONS)
+#define MAX_PATTERNS UINT16_MAX
 
 typedef struct source_s {
     char name[PLX_MAX_TOPIC + 1u];
