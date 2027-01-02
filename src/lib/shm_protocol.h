@@ -22,6 +22,7 @@
  *   v21 区分显式初始化与订阅自动映射，退订释放自动映射。
  *   v22 小载荷分档与按需路由。
  *   v23 自动初始化固定消息长度，微型状态内联，按页共享映射。
+ *   v24 共享名称池、按代际绑定目录和轻量客户端引用。
  */
 #ifndef PLEXUS_SHM_PROTOCOL_H_
 #define PLEXUS_SHM_PROTOCOL_H_
@@ -34,7 +35,7 @@
 #include <stdint.h>
 
 #define PLX_SHM_PROTOCOL_MAGIC UINT32_C(0x504C5841)
-#define PLX_SHM_PROTOCOL_VERSION 23u
+#define PLX_SHM_PROTOCOL_VERSION 24u
 #define PLX_SHM_SLOT_COUNT 4u
 #define PLX_SHM_PAYLOAD_CAPACITY PLX_MAX_PAYLOAD
 #define PLX_SHM_PAYLOAD_WORDS (PLX_SHM_PAYLOAD_CAPACITY / sizeof(uint64_t))
@@ -55,9 +56,9 @@
 #define PLXD_OP_ENSURE_TOPIC 4u
 #define PLXD_MAX_ARENA_BYTES UINT64_C(1073741824)
 #define PLXD_CONTROL_TIMEOUT_SEC 3
-#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v23"
-#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v23.sock"
-#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v23.lock"
+#define PLXD_SHM_NAME_FORMAT "/plx-%lu-arena-v24"
+#define PLXD_SOCKET_PATH_FORMAT "/tmp/plx-%lu-daemon-v24.sock"
+#define PLXD_LOCK_PATH_FORMAT "/tmp/plx-%lu-daemon-v24.lock"
 
 enum {
     PLX_SHM_RING_READY = 1
@@ -164,8 +165,7 @@ typedef struct plx_shm_ring_s {
     uint64_t mapping_size;
     uint64_t topic_hash;
     _Atomic uint64_t generation;
-    char topic[PLX_MAX_TOPIC + 1u];
-    uint8_t reserved_meta[7];
+
 
     /* 高 62 位为已发布版本，低 2 位为当前槽号。 */
     _Alignas(64) _Atomic uint64_t ctrl;
@@ -179,8 +179,7 @@ typedef struct plx_shm_ring_s {
 
 /* memfd 中的独立通知表。索引与 daemon 目录一致。 */
 typedef struct plx_meta_s {
-    _Atomic uint64_t generation;
-    char topic[PLX_MAX_TOPIC + 1u];
+
     /* 通知门铃行：与 ctrl / pub_seq / stats 彻底隔离。 */
     _Alignas(64) _Atomic uint32_t doorbell;
     _Atomic int32_t set_state;
@@ -197,7 +196,9 @@ typedef struct plx_meta_s {
     _Atomic uint64_t filter_floor;
     _Atomic uint64_t watch_revision;
     _Atomic uint32_t fixed_length; /* 0 表示变长，否则为首次长度 + 1，含空消息。 */
-    uint8_t reserved_stats[20];
+    uint32_t name_offset;
+    _Atomic uint64_t generation;
+    uint8_t reserved_stats[8];
 
     /* 等待者连接位图（256 bit）。 */
     _Alignas(64) _Atomic uint64_t waiter_bitmap[PLX_SHM_WAITER_WORDS];
@@ -210,7 +211,21 @@ typedef struct plx_meta_s {
 /* Extra notification entries have no data ring. They wake a client even
  * when its pattern did not match any concrete topic at registration. */
 #define PLXD_WATCH_INDEX(id) (PLXD_META_COUNT + (id))
-#define PLXD_META_BYTES ((PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS) * sizeof(plx_meta_t))
+#define PLXD_TABLE_BYTES ((PLXD_META_COUNT + PLX_SHM_MAX_CONNECTIONS) * sizeof(plx_meta_t))
+/* Four sparse name classes. Offsets, unlike pointers, are valid in every process. */
+#define PLXD_NAME_BYTES (PLXD_META_COUNT * (8u + 16u + 32u + PLX_MAX_TOPIC + 1u))
+#define PLXD_META_BYTES (PLXD_TABLE_BYTES + PLXD_NAME_BYTES)
+
+static inline char *plx_names(plx_meta_t *meta)
+{
+    return (char *)meta + PLXD_TABLE_BYTES;
+}
+
+static inline const char *plx_name(plx_meta_t *meta, unsigned index)
+{
+    uint32_t off = meta[index].name_offset;
+    return off <= PLXD_NAME_BYTES - (PLX_MAX_TOPIC + 1u) ? plx_names(meta) + off : "";
+}
 /* Notification-only entries never pin payloads. One bit covers 64 indices. */
 #define PLX_GROUPS (PLXD_META_COUNT / 64u)
 #define PLX_DIRTY_WORDS (PLX_GROUPS / 64u)

@@ -40,7 +40,7 @@ def compact(lab):
     tx, rx = lab.app(1), lab.app(1)
     for i in range(20000):
         assert tx("small", f"tiny/{i}", 64) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v24-{lab.tag}1").stat()
     page = os.sysconf("SC_PAGE_SIZE")
     assert arena.st_size == page * (1 + (20000 * 1024 + page - 1) // page)
     assert rx("subscribe", "tiny/*") > 0
@@ -82,7 +82,7 @@ def flags(lab):
     assert sub > 0
     for i in range(count):
         assert tx("publish", f"flags/{i}", i % 256, 4) == 0
-    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v23-{lab.tag}1").stat()
+    arena = Path(f"/dev/shm/plx-{os.getuid()}-arena-v24-{lab.tag}1").stat()
     assert arena.st_size == expected
     seen = set()
     while len(seen) < count:
@@ -137,7 +137,29 @@ def quota(lab):
     print("PASS configured reference limit and wildcard rollback")
 
 
+def names(lab):
+    lab.start(1, client_topics=512)
+    rx = lab.app(1)
+    for prefix in ("x", "y"):
+        tx = lab.app(1)
+        watch = rx("subscribe", prefix + "*")
+        assert watch > 0
+        for n in range(1, 65):
+            assert tx("publish", prefix * n, n, 4) == 0
+        got = []
+        while len(got) < 64:
+            rc, rows = rx("poll", 500)
+            assert rc == 1
+            got.extend((item[0], int(item[3], 16)) for item in rows)
+        assert sorted(got) == [(prefix * n, n) for n in range(1, 65)]
+        tx.process.stdin.close()
+        assert tx.process.wait(timeout=3) == 0
+        assert rx("unsubscribe", watch) == 0
+    print("PASS pooled names at all lengths, wildcard references and reuse")
+
+
 if __name__ == "__main__":
+    run(names, 1)
     run(local, 1)
     run(quota, 1)
     run(compact, 1)

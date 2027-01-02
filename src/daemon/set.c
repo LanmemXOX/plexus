@@ -380,7 +380,7 @@ void plxd_sets_expand(plxd_sets_t *s, const plxd_match_t *match,
 
     (void)pthread_mutex_lock(&s->lock);
     for (sub = s->watches; sub; sub = sub->next) {
-        if (!plxd_matches(sub->pattern, s->meta[match->index].topic)) {
+        if (!plxd_matches(sub->pattern, plx_name(s->meta, match->index))) {
             continue;
         }
         result = plxd_bind(s, sub, match, attach, state);
@@ -1021,7 +1021,7 @@ unsigned plxd_sets_pending(plxd_sets_t *s, unsigned *routes, unsigned capacity, 
 
 static const char *plxd_pattern(const plxd_sets_t *s, const plxd_subscription_t *sub)
 {
-    return sub->pattern[0] ? sub->pattern : s->meta[sub->first->match.index].topic;
+    return sub->pattern[0] ? sub->pattern : plx_name(s->meta, sub->first->match.index);
 }
 
 /* Snapshot logical registrations, never expand a wildcard into a network

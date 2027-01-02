@@ -57,7 +57,6 @@ struct plx_subscription_s {
     uint32_t matches;
     uint64_t watch_revision;
     uint32_t set_slot; /* daemon 的连接内订阅槽，支持同名多订阅。 */
-    char topic[PLX_MAX_TOPIC + 1u];
     plx_cb_t callback;
     void *user_data;
     plx_shm_topic_t *topic_entry; /* 借用上下文持有的 topic 映射。 */
@@ -124,7 +123,7 @@ int plx_set_control(plx_shm_state_t *state, plxd_set_request_t *request, plxd_se
 int plx_set_submit(plx_shm_state_t *state, plx_meta_t *meta, plxd_set_request_t *request,
                    plx_set_slot_t *slot, const void *data, int timeout_ms);
 void plx_set_complete(plx_meta_t *meta, int status);
-int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
+int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription, const char *pattern);
 int plx_backend_unsubscribe(plx_ctx_t *plx, plx_subscription_t *subscription);
 /* Stable until plx_close. For the daemon's single-threaded mirror context. */
 plx_shm_topic_t *plx_backend_bind(plx_ctx_t *plx, const char *topic);

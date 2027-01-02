@@ -76,7 +76,8 @@ typedef struct plx_page_s {
 } plx_page_t;
 
 struct plx_shm_topic_s {
-    char topic[PLX_MAX_TOPIC + 1u];
+    const char *topic;
+    uint64_t hash; /* 可在 daemon 撤销目录引用后独立移除索引 */
     uint64_t requested_size;
     uint64_t region_size;
     uint64_t generation;
@@ -87,9 +88,9 @@ struct plx_shm_topic_s {
     int large_fd;
     uint8_t *large;
     bool explicit_init;
-    size_t reserved[PLX_SHM_SLOT_COUNT];
     bool watched;
     plx_shm_topic_t *next, *collision;
+    size_t reserved[]; /* Only large mappings allocate per-slot file lengths. */
 };
 
 /* 统计位图中的等待者数量。 */
@@ -159,8 +160,6 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
                             uint64_t capacity, const char *topic, size_t size)
 {
     uint64_t topic_hash = 0u;
-    const void *nul = NULL;
-    int cmp = 0;
     uint32_t ring_state = 0u;
     bool atomics_lock_free = false;
     int result = PLX_OK;
@@ -186,12 +185,8 @@ static int plx_shm_validate(const plx_shm_ring_t *ring, uint64_t region_size,
     }
     /* topic 标识必须匹配，且 ring 已由 daemon 发布为就绪。 */
     topic_hash = plx_internal_topic_hash(topic);
-    nul = memchr(ring->topic, '\0', sizeof(ring->topic));
-    if (nul != NULL) {
-        cmp = strcmp(ring->topic, topic);
-    }
     ring_state = atomic_load_explicit(&ring->state, memory_order_acquire);
-    if (ring->topic_hash != topic_hash || nul == NULL || cmp != 0 ||
+    if (ring->topic_hash != topic_hash ||
         ring_state != PLX_SHM_RING_READY) {
         result = PLX_ERR_PROTO;
     }
@@ -227,7 +222,7 @@ static bool plx_index_add(plx_shm_state_t *s, plx_shm_topic_t *entry)
             return false;
         }
         for (plx_shm_topic_t *p = s->topics; p; p = p->next) {
-            b = plx_bucket(p->topic, count);
+            b = p->hash & (count - 1u);
             p->collision = table[b];
             table[b] = p;
         }
@@ -235,7 +230,7 @@ static bool plx_index_add(plx_shm_state_t *s, plx_shm_topic_t *entry)
         s->buckets = table;
         s->bucket_count = count;
     }
-    b = plx_bucket(entry->topic, s->bucket_count);
+    b = (entry->hash & (s->bucket_count - 1u));
     entry->collision = s->buckets[b];
     s->buckets[b] = entry;
     s->topic_count++;
@@ -244,7 +239,7 @@ static bool plx_index_add(plx_shm_state_t *s, plx_shm_topic_t *entry)
 
 static void plx_index_remove(plx_shm_state_t *s, plx_shm_topic_t *entry)
 {
-    plx_shm_topic_t **link = &s->buckets[plx_bucket(entry->topic, s->bucket_count)];
+    plx_shm_topic_t **link = &s->buckets[(entry->hash & (s->bucket_count - 1u))];
     while (*link != entry) {
         link = &(*link)->collision;
     }
@@ -591,7 +586,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         goto map_fail;
     }
     if (state->meta[response.meta_index].generation != atomic_load(&ring->generation) ||
-        strncmp(state->meta[response.meta_index].topic, topic, PLX_MAX_TOPIC + 1u) != 0) {
+        strncmp(plx_name(state->meta, response.meta_index), topic, PLX_MAX_TOPIC + 1u) != 0) {
         result = PLX_ERR_PROTO;
         goto map_fail;
     }
@@ -607,12 +602,13 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
             goto map_fail;
         }
     }
-    entry = calloc(1u, sizeof(*entry));
+    entry = calloc(1u, sizeof(*entry) + (large ? PLX_SHM_SLOT_COUNT * sizeof(size_t) : 0u));
     if (entry == NULL) {
         result = PLX_ERR_NOMEM;
         goto map_fail;
     }
-    memcpy(entry->topic, topic, strlen(topic) + 1u);
+    entry->topic = plx_name(state->meta, response.meta_index);
+    entry->hash = ring->topic_hash;
     if (!plx_index_add(state, entry)) {
         free(entry);
         result = PLX_ERR_NOMEM;
@@ -882,7 +878,7 @@ static int plx_read_latest(plx_shm_topic_t *entry, uint64_t cursor, void *data, 
         info->age_ns = elapsed > UINT64_MAX - age ? UINT64_MAX : age + elapsed;
         if (subscription != NULL) {
             subscription->cursor = info->version;
-            msg.topic = subscription->topic;
+            msg.topic = subscription->topic_entry->topic;
             msg.len = info->len;
             msg.kind = PLX_MSG_PUB;
             msg.remote = info->remote;
@@ -1028,7 +1024,7 @@ static int plx_receive_set(plx_shm_state_t *state, plx_subscription_t *subscript
     result = plx_set_control(state, &request, &reply);
     if (result == PLX_OK) {
         request.id = reply.id;
-        msg.topic = subscription->topic;
+        msg.topic = subscription->topic_entry->topic;
         msg.data = reply.data;
         msg.len = reply.len;
         msg.kind = PLX_MSG_SET;
@@ -1135,7 +1131,10 @@ static int plx_add_match(plx_shm_state_t *state, plx_subscription_t *watch,
     if (match->index >= PLXD_META_COUNT || !match->size) {
         return PLX_ERR_PROTO;
     }
-    topic = state->meta[match->index].topic;
+    topic = plx_name(state->meta, match->index);
+    if (!plx_internal_valid_topic(topic, NULL)) {
+        return PLX_ERR_PROTO;
+    }
     entry = plx_shm_find_topic(state, topic);
     if (!entry) {
         result = plx_shm_map_topic(state, topic, match->size, NULL, PLXD_OP_MAP);
@@ -1158,7 +1157,6 @@ static int plx_add_match(plx_shm_state_t *state, plx_subscription_t *watch,
     sub->topic_entry = entry;
     sub->cursor = match->cursor;
     sub->filter_revision = match->revision;
-    memcpy(sub->topic, entry->topic, sizeof(sub->topic));
     sub->next = watch->next;
     watch->next = sub;
     watch->matches++;
@@ -1716,7 +1714,7 @@ out:
  * 入参 subscription：公共订阅节点，不得为空。
  * 返回值：PLX_OK 表示成功；其余为 PLX_ERR_* 错误码。
  */
-int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
+int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription, const char *pattern)
 {
     plx_shm_state_t *state = &plx->shm;
     plx_shm_topic_t *topic_entry = NULL;
@@ -1736,7 +1734,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
     /* An unmapped exact name uses the same discovery path as a wildcard.
      * Only the publisher needs to know the size of a future topic. */
     if (!subscription->watch) {
-        topic_entry = plx_shm_find_topic(state, subscription->topic);
+        topic_entry = plx_shm_find_topic(state, pattern);
         subscription->watch = topic_entry == NULL;
     }
     if (subscription->watch) {
@@ -1747,7 +1745,7 @@ int plx_backend_subscribe(plx_ctx_t *plx, plx_subscription_t *subscription)
             return PLX_ERR_PROTO;
         }
         subscription->set_slot = UINT32_MAX;
-        result = plx_shm_map_topic(state, subscription->topic, 0u, subscription, PLXD_OP_WATCH);
+        result = plx_shm_map_topic(state, pattern, 0u, subscription, PLXD_OP_WATCH);
         if (result == PLX_OK) {
             result = plx_refresh_watch(state, subscription);
         }

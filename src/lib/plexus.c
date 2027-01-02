@@ -296,10 +296,9 @@ plx_sub_id_t plx_subscribe(plx_ctx_t *plx, const char *pattern, plx_cb_t cb,
     }
     subscription->id = plx->next_sub_id;
     subscription->watch = strchr(pattern, '*') != NULL;
-    memcpy(subscription->topic, pattern, topic_len + 1u);
     subscription->callback = cb;
     subscription->user_data = ud;
-    result = plx_backend_subscribe(plx, subscription);
+    result = plx_backend_subscribe(plx, subscription, pattern);
     if (result != PLX_OK) {
         plx_backend_prune(plx);
         goto out;

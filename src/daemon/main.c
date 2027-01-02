@@ -64,7 +64,7 @@ typedef struct plxd_free_block_s {
 } plxd_free_block_t;
 
 typedef struct plxd_topic_record_s {
-    char topic[PLX_MAX_TOPIC + 1u];
+    const char *topic;
     uint64_t requested_size;
     uint64_t offset;
     uint64_t region_size;
@@ -106,6 +106,8 @@ typedef struct plxd_state_s {
     uint64_t mapped_size, view_size;
     plxd_arena_header_t *mapping;
     plxd_topic_record_t *topics;
+    uint64_t names[4][PLXD_META_COUNT / 64u];
+    unsigned name_hint[4];
     size_t topic_count;
     size_t active_topic_count;
     size_t topic_capacity;
@@ -515,6 +517,42 @@ out:
     return result;
 }
 
+static const unsigned name_width[] = {8u, 16u, 32u, PLX_MAX_TOPIC + 1u};
+static const unsigned name_start[] = {0u, 8u * PLXD_META_COUNT, 24u * PLXD_META_COUNT, 56u * PLXD_META_COUNT};
+
+/* Only the control thread changes ownership. Every reference pins the name
+ * through its final callback. Releasing a slot never moves another string. */
+static const char *plxd_store_name(plxd_state_t *state, const char *name, size_t bytes)
+{
+    unsigned k = 0u;
+    while (bytes > name_width[k]) {
+        ++k;
+    }
+    unsigned w = state->name_hint[k];
+    while (state->names[k][w] == UINT64_MAX) {
+        w = (w + 1u) % (PLXD_META_COUNT / 64u);
+    }
+    unsigned bit = __builtin_ctzll(~state->names[k][w]);
+    unsigned off = name_start[k] + (64u * w + bit) * name_width[k];
+    if (posix_fallocate(state->meta_fd, PLXD_TABLE_BYTES + off, bytes)) {
+        return NULL;
+    }
+    state->names[k][w] |= UINT64_C(1) << bit;
+    state->name_hint[k] = w;
+    return memcpy(plx_names(state->meta) + off, name, bytes);
+}
+
+static void plxd_release_name(plxd_state_t *state, const char *name)
+{
+    unsigned off = (unsigned)(name - plx_names(state->meta)), k = 3u;
+    while (off < name_start[k]) {
+        --k;
+    }
+    unsigned id = (off - name_start[k]) / name_width[k];
+    state->names[k][id / 64u] &= ~(UINT64_C(1) << (id % 64u));
+    state->name_hint[k] = id / 64u;
+}
+
 /* 逻辑销毁 topic：移除索引和记录，并把区域加入空闲链表。 */
 static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
 {
@@ -542,7 +580,8 @@ static void plxd_topic_destroy(plxd_state_t *state, size_t record_index)
         state->first_free = record_index;
     }
     record->refcount = 0u;
-    record->topic[0] = '\0';
+    plxd_release_name(state, record->topic);
+    record->topic = NULL;
     if (state->active_topic_count > 0u) {
         state->active_topic_count--;
     }
@@ -786,7 +825,7 @@ static void plxd_initialize_ring(plxd_state_t *state,
     int route = record->route;
 
     memset(meta, 0, sizeof(*meta));
-    memcpy(meta->topic, record->topic, sizeof(meta->topic));
+    meta->name_offset = (uint32_t)(record->topic - plx_names(state->meta));
     atomic_init(&meta->busy, 0u);
 
     ring = (plx_shm_ring_t *)((uint8_t *)state->mapping + record->offset);
@@ -800,7 +839,6 @@ static void plxd_initialize_ring(plxd_state_t *state,
     atomic_init(&meta->fixed_length, 0u);
     ring->mapping_size = record->region_size;
     ring->topic_hash = plx_internal_topic_hash(record->topic);
-    memcpy(ring->topic, record->topic, strlen(record->topic) + 1u);
     atomic_init(&ring->state, 0u);
     atomic_init(&ring->ctrl, 0u);
     atomic_init(&ring->pub_seq, 0u);
@@ -1054,7 +1092,6 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
         }
         record = &state->topics[record_index];
         memset(record, 0, sizeof(*record));
-        memcpy(record->topic, request->topic, topic_len + 1u);
         record->large_fd = -1;
         if (size >= PLX_LARGE_THRESHOLD) {
             record->large_fd = memfd_create("plx-large", MFD_CLOEXEC);
@@ -1068,6 +1105,16 @@ static int plxd_allocate_topic(plxd_state_t *state, plxd_client_t *client,
                 result = PLX_ERR_NOMEM;
                 goto out;
             }
+        }
+        record->topic = plxd_store_name(state, request->topic, topic_len + 1u);
+        if (!record->topic) {
+            if (record->large_fd >= 0) {
+                (void)close(record->large_fd);
+                record->large_fd = -1;
+            }
+            (void)plxd_free_region(state, offset, region_size);
+            result = PLX_ERR_NOMEM;
+            goto out;
         }
         record->route = route;
         record->requested_size = size;
