@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from cluster import BUILD, ROOT, Lab
+from footprint import sample
 
 
 def emit(**values):
@@ -58,11 +59,14 @@ def run(lab, sources, width, hot, full, clients, tiny):
             "-I", ROOT / "inc", ROOT / "tests/fabric_client.c", "-L", BUILD / "lib",
             f"-Wl,-rpath,{BUILD / 'lib'}", "-lplexus", "-o", program], check=True)
 
+    endpoints = {}
+
     def app(node, source, first, count, limit):
         args = [int(source), first, count, limit, width, hot]
         p = sp.Popen([program, *map(str, args)], env=lab.env(node),
                      stdin=sp.PIPE, stdout=sp.PIPE, text=True)
         clients.append(p)
+        endpoints[node] = p
         return p
 
     ends = {}
@@ -158,6 +162,18 @@ def run(lab, sources, width, hot, full, clients, tiny):
     emit(stage="links", elapsed_s=round(elapsed, 2), frames=frames, bytes=volume,
          control_pct=round(100 * sum(r["control_bytes"] for r in links.values()) / volume, 2),
          mean_pps={f"{a}->{b}": round(row["frames"] / elapsed) for (a, b), row in links.items()})
+    # All endpoints are still connected. Sum each daemon and its local
+    # native client once, excluding the external Python test runner.
+    roles = {}
+    for node in range(1, lab.count + 1):
+        pids = [lab.nodes[node].pid]
+        if node in endpoints:
+            pids.append(endpoints[node].pid)
+        role = "source" if node <= sources else "relay" if node in relays else "sink"
+        roles.setdefault((role, counts[node - 1]), []).append(sample(pids, None))
+    for (role, names), samples in roles.items():
+        emit(stage="footprint", role=role, names=names, nodes=len(samples),
+             pss_kib=[row["Pss"] for row in samples], page_table_kib=[row["VmPTE"] for row in samples])
     print(f"PASS {lab.count} daemon fabric, {width * sources} unique topics, {total} remote relationships")
 
 

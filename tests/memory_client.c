@@ -1,4 +1,5 @@
 /* Native counterpart of memory.py. No per-topic Python state in measured processes. */
+#define _POSIX_C_SOURCE 200809L
 #include <plexus/plexus.h>
 
 #include <assert.h>
@@ -6,6 +7,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef PLX_FOOTPRINT_TIMING
+#include <time.h>
+
+static uint64_t cpu_ns(void)
+{
+    struct timespec ts;
+    assert(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts));
+    return (uint64_t)ts.tv_sec * 1000000000u + ts.tv_nsec;
+}
+#endif
 
 #ifdef PLX_TEST_FULL_DIRECTORY
 #define TOPICS 65536u
@@ -47,6 +59,9 @@ int main(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     puts("ok");
     while (scanf(" %c", &cmd) == 1) {
+#ifdef PLX_FOOTPRINT_TIMING
+        uint64_t start = cpu_ns();
+#endif
         if (cmd == 's' || cmd == 'l') {
             if (cmd == 'l') {
                 memset(seen, 1, sizeof(seen)); /* Late join expects only version 2. */
@@ -64,6 +79,7 @@ int main(void)
 #endif
             round++;
         } else if (cmd == 'r') {
+            received = 0u;
             while (received < TOPICS) {
                 assert(plx_poll(ctx, 2000) > 0);
             }
@@ -78,7 +94,11 @@ int main(void)
         } else {
             return 1;
         }
+#ifdef PLX_FOOTPRINT_TIMING
+        printf("ok %llu\n", (unsigned long long)(cpu_ns() - start));
+#else
         puts("ok");
+#endif
     }
     plx_close(ctx);
     return 0;

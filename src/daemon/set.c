@@ -61,21 +61,27 @@ typedef struct plxd_origin_s {
 } plxd_origin_t;
 
 typedef struct plxd_binding_s {
-    struct plxd_binding_s *next, *peer;
-    plxd_match_t match;
-    uint64_t joined;
-    unsigned client, slot;
-    plxd_origin_t origin[]; /* Only mirrors (nonzero match.revision). */
+    struct plxd_binding_s *peer;
+    uint64_t cursor, joined; /* Mirrors use their registration revision as joined. */
+    uint32_t size;
+    uint16_t index, client;
+    uint8_t slot;
+    bool mirror;
+    plxd_origin_t origin[]; /* Only mirrors. */
 } plxd_binding_t;
 
 typedef struct plxd_subscription_s {
-    plxd_binding_t *first, *last;
+    plxd_binding_t *single, **items;
+    unsigned count, capacity;
     struct plxd_subscription_s *next;
     char pattern[PLX_MAX_TOPIC + 1u];
     unsigned client, slot;
     uint64_t serial;
     int error;
 } plxd_subscription_t;
+
+_Static_assert(PLXD_META_COUNT <= UINT16_MAX + 1u, "binding index width");
+_Static_assert(PLX_SHM_MAX_CONNECTIONS <= UINT16_MAX + 1u, "binding client width");
 
 struct plxd_sets_s {
     pthread_mutex_t lock;
@@ -277,6 +283,8 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
             if (!sub) {
                 return PLX_ERR_NOMEM;
             }
+            sub->items = &sub->single;
+            sub->capacity = 1u;
             sub->client = client;
             sub->slot = slot;
             if (s->demand) {
@@ -291,11 +299,42 @@ static int plxd_new_subscription(plxd_sets_t *s, unsigned client, plxd_subscript
     return PLX_ERR_LIMIT;
 }
 
+/* Keep one match inline. Only the pointer array moves on growth, so
+ * the per-topic peer lists and all previously issued offsets stay valid. */
+static int plxd_reserve_match(plxd_subscription_t *sub)
+{
+    if (sub->count < sub->capacity) {
+        return PLX_OK;
+    }
+    if (sub->count >= PLXD_META_COUNT) {
+        return PLX_ERR_LIMIT;
+    }
+    unsigned count = sub->capacity * 2u;
+    bool single = sub->items == &sub->single;
+    plxd_binding_t **items = realloc(single ? NULL : sub->items, count * sizeof(*items));
+    if (!items) {
+        return PLX_ERR_NOMEM;
+    }
+    if (single) {
+        items[0] = sub->single;
+    }
+    sub->items = items;
+    sub->capacity = count;
+    return PLX_OK;
+}
+
 /* On input, a nonzero revision denotes a mirror. Assign the actual
  * registration revision while holding the same lock as FILTER generation. */
 static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_t *match,
                      plxd_attach_fn attach, void *state)
 {
+    if (match->index >= PLXD_META_COUNT) {
+        return PLX_ERR_INVAL;
+    }
+    int result = plxd_reserve_match(sub);
+    if (result != PLX_OK) {
+        return result;
+    }
     plxd_binding_t *b = calloc(1u, sizeof(*b) + (match->revision ? sizeof(*b->origin) : 0u));
     plx_meta_t *meta = &s->meta[match->index];
 
@@ -303,7 +342,7 @@ static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_
         return PLX_ERR_NOMEM;
     }
     if (attach) {
-        int result = attach(state, sub->client, match->index);
+        result = attach(state, sub->client, match->index);
         if (result != PLX_OK) {
             free(b);
             return result;
@@ -311,17 +350,15 @@ static int plxd_bind(plxd_sets_t *s, plxd_subscription_t *sub, const plxd_match_
     }
     b->client = sub->client;
     b->slot = sub->slot;
-    b->match = *match;
+    b->index = (uint16_t)match->index;
+    b->size = match->size;
+    b->cursor = match->cursor;
+    b->mirror = match->revision != 0u;
     b->joined = plxd_membership(meta, 1, 0);
-    if (match->revision) {
-        b->match.revision = b->joined = s->demand ? sub->serial : plxd_changed(s);
+    if (b->mirror) {
+        b->joined = s->demand ? sub->serial : plxd_changed(s);
     }
-    if (sub->last) {
-        sub->last->next = b;
-    } else {
-        sub->first = b;
-    }
-    sub->last = b;
+    sub->items[sub->count++] = b;
     b->peer = s->bindings[match->index];
     s->bindings[match->index] = b;
     uint64_t bit = CLIENT_BIT(b->client);
@@ -358,16 +395,16 @@ static void plxd_drop_slot(plxd_sets_t *s, unsigned client, unsigned slot)
             d->status = PLX_ERR_DELIVERY;
         }
     }
-    while ((b = sub->first) != NULL) {
-        index = b->match.index;
-        sub->first = b->next;
+    for (unsigned i = 0u; i < sub->count; i++) {
+        b = sub->items[i];
+        index = b->index;
         entry = &s->bindings[index];
         while (*entry != b) {
             entry = &(*entry)->peer;
         }
         *entry = b->peer;
         (void)plxd_membership(&s->meta[index], -1, 0);
-        if (b->match.revision && !s->demand) {
+        if (b->mirror && !s->demand) {
             (void)plxd_changed(s);
         }
         plxd_refresh_pending(s, index, client);
@@ -382,6 +419,9 @@ static void plxd_drop_slot(plxd_sets_t *s, unsigned client, unsigned slot)
             }
         }
         free(b);
+    }
+    if (sub->items != &sub->single) {
+        free(sub->items);
     }
     free(sub);
 }
@@ -587,7 +627,6 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
     unsigned slot = r->slot;
     plxd_subscription_t *sub = NULL;
     plxd_binding_t *b;
-    uint64_t skip;
     int result = PLX_ERR_NOTFOUND;
 
     if (r->op == PLXD_SUB_ADD) {
@@ -600,7 +639,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
                 plxd_drop_slot(s, client, sub->slot);
             } else {
                 reply->id = sub->slot;
-                reply->revision = sub->first->match.revision;
+                reply->revision = sub->single->mirror ? sub->single->joined : 0u;
             }
         }
         return result;
@@ -610,7 +649,7 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
     }
     if (r->op == PLXD_SUB_ORIGIN) {
         for (b = s->bindings[r->index]; b; b = b->peer) {
-            if (b->client == client && b->slot == slot && b->match.revision && b->origin->boot) {
+            if (b->client == client && b->slot == slot && b->mirror && b->origin->boot) {
                 reply->id = b->origin->boot;
                 reply->revision = b->origin->floor;
                 return PLX_OK;
@@ -629,22 +668,19 @@ static int plxd_subscription(plxd_sets_t *s, unsigned client, const plxd_set_req
             sub->error = PLX_OK;
             return result;
         }
-        skip = r->id;
-        b = sub->first;
-        while (b && skip) {
-            skip--;
-            b = b->next;
-        }
-        while (b && reply->len + sizeof(b->match) <= sizeof(reply->data)) {
-            memcpy(reply->data + reply->len, &b->match, sizeof(b->match));
-            reply->len += sizeof(b->match);
-            b = b->next;
+        /* The client cursor is an absolute offset in this append-only list. */
+        for (uint64_t i = r->id; i < sub->count && reply->len + sizeof(plxd_match_t) <= sizeof(reply->data); i++) {
+            b = sub->items[i];
+            plxd_match_t match = {.index = b->index, .size = b->size, .cursor = b->cursor,
+                                  .revision = b->mirror ? b->joined : 0u};
+            memcpy(reply->data + reply->len, &match, sizeof(match));
+            reply->len += sizeof(match);
         }
         reply->revision = atomic_load(&s->meta[r->index].watch_revision);
         return PLX_OK;
     }
     if (r->op == PLXD_SUB_REMOVE) {
-        if (r->index != (sub->pattern[0] ? PLXD_WATCH_INDEX(client) : sub->first->match.index)) {
+        if (r->index != (sub->pattern[0] ? PLXD_WATCH_INDEX(client) : sub->single->index)) {
             return PLX_ERR_INVAL;
         }
         plxd_drop_slot(s, client, slot);
@@ -804,7 +840,7 @@ plxd_map_t plxd_sets_interest(plxd_sets_t *s, uint64_t *revision, uint64_t *join
         if (s->requested[route] > atomic_load(&plx_receipt(&s->meta[index])->revision)) {
             for (pending = head; pending && pending->joined > s->requested[route]; pending = pending->peer) {
             }
-            if (pending && pending->match.revision && pending->origin->boot) {
+            if (pending && pending->mirror && pending->origin->boot) {
                 pending = NULL;
             }
         }
@@ -881,7 +917,7 @@ void plxd_sets_confirm(plxd_sets_t *s, unsigned route, uint64_t revision,
      * earlier reader ever polls. Preserve the first confirmed cutoff for
      * that binding, including when its mapping has not yet been fetched. */
     for (b = s->bindings[index]; b; b = b->peer) {
-        if (b->match.revision && b->match.revision <= revision && !b->origin->boot) {
+        if (b->mirror && b->joined <= revision && !b->origin->boot) {
             b->origin->boot = boot;
             b->origin->floor = floor;
         }
@@ -1081,7 +1117,7 @@ unsigned plxd_sets_pending(plxd_sets_t *s, unsigned *routes, unsigned capacity, 
 
 static const char *plxd_pattern(const plxd_sets_t *s, const plxd_subscription_t *sub)
 {
-    return sub->pattern[0] ? sub->pattern : plx_name(s->meta, sub->first->match.index);
+    return sub->pattern[0] ? sub->pattern : plx_name(s->meta, sub->single->index);
 }
 
 static int compare_patterns(const void *a, const void *b)

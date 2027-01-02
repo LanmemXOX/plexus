@@ -87,22 +87,22 @@ typedef struct plx_large_mapping_s {
 struct plx_shm_topic_s {
     plx_shm_ring_t *ring;
     plx_meta_t *meta;
-    plx_shm_topic_t *next, *collision;
     union {
         plx_page_t *page;
         size_t region_size;
     };
     uint64_t generation;
     uint32_t requested_size;
-    uint16_t hash;
-    bool explicit_init : 1;
-    bool watched : 1;
-    bool packed : 1;
-    bool mirror : 1;
+    uint32_t hash : 28;
+    uint32_t explicit_init : 1;
+    uint32_t watched : 1;
+    uint32_t packed : 1;
+    uint32_t mirror : 1;
     plx_large_mapping_t large[];
 };
 
-_Static_assert(PLXD_META_COUNT <= UINT16_MAX + 1u, "bucket hash width");
+#define PLX_HASH_MASK UINT32_C(0x0fffffff)
+_Static_assert(PLXD_META_COUNT * 2u <= PLX_HASH_MASK + 1u, "bucket hash width");
 _Static_assert(PLX_LARGE_MAX <= UINT32_MAX, "mapping size width");
 
 static const char *plx_entry_name(const plx_shm_topic_t *entry)
@@ -229,49 +229,50 @@ static bool plx_shm_topic_ready(const plx_shm_topic_t *entry)
                entry->generation;
 }
 
-/* The name index borrows entries from the mapping list. Growing the
- * buckets never moves a mapping or invalidates a subscription handle. */
-static size_t plx_bucket(const char *topic, size_t count)
+/* The table owns each mapping once. Rehashing only moves pointers, so
+ * subscriptions and last_topic keep stable addresses. A removed slot
+ * cannot end a probe until the next rebuild. */
+static plx_shm_topic_t plx_removed;
+
+static void plx_index_place(plx_shm_state_t *s, plx_shm_topic_t *entry)
 {
-    return plx_internal_topic_hash(topic) & (count - 1u);
+    size_t mask = s->bucket_count - 1u;
+    size_t pos = entry->hash & mask;
+    while (s->buckets[pos] && s->buckets[pos] != &plx_removed) {
+        pos = (pos + 1u) & mask;
+    }
+    s->occupied += s->buckets[pos] == NULL;
+    s->buckets[pos] = entry;
 }
 
+/* At least a quarter of the buckets remain empty. If churn filled the
+ * table with removed slots, rehash without growing it. */
 static bool plx_index_add(plx_shm_state_t *s, plx_shm_topic_t *entry)
 {
-    size_t b;
-    if (s->topic_count >= s->bucket_count) {
-        size_t count = s->bucket_count ? s->bucket_count * 2u : 32u;
+    size_t old_count = s->bucket_count;
+    if (s->occupied >= old_count * 3u / 4u) {
+        size_t count = s->topic_count < old_count / 2u ? old_count : old_count * 2u;
+        plx_shm_topic_t **old = s->buckets;
+        if (!count) {
+            count = 32u;
+        }
         plx_shm_topic_t **table = calloc(count, sizeof(*table));
         if (!table) {
             return false;
         }
-        for (plx_shm_topic_t *p = s->topics; p; p = p->next) {
-            b = p->hash & (count - 1u);
-            p->collision = table[b];
-            table[b] = p;
-        }
-        free(s->buckets);
         s->buckets = table;
         s->bucket_count = count;
+        s->occupied = 0u;
+        for (size_t i = 0; i < old_count; i++) {
+            if (old[i] && old[i] != &plx_removed) {
+                plx_index_place(s, old[i]);
+            }
+        }
+        free(old);
     }
-    b = (entry->hash & (s->bucket_count - 1u));
-    entry->collision = s->buckets[b];
-    s->buckets[b] = entry;
+    plx_index_place(s, entry);
     s->topic_count++;
     return true;
-}
-
-static void plx_index_remove(plx_shm_state_t *s, plx_shm_topic_t *entry)
-{
-    plx_shm_topic_t **link = &s->buckets[(entry->hash & (s->bucket_count - 1u))];
-    while (*link != entry) {
-        link = &(*link)->collision;
-    }
-    *link = entry->collision;
-    s->topic_count--;
-    if (s->last_topic == entry) {
-        s->last_topic = NULL;
-    }
 }
 
 static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state, const char *topic)
@@ -280,9 +281,11 @@ static plx_shm_topic_t *plx_shm_find_topic(plx_shm_state_t *state, const char *t
         return state->last_topic;
     }
     if (state->bucket_count) {
-        size_t b = plx_bucket(topic, state->bucket_count);
-        for (plx_shm_topic_t *p = state->buckets[b]; p; p = p->collision) {
-            if (!strcmp(plx_entry_name(p), topic)) {
+        size_t mask = state->bucket_count - 1u;
+        uint32_t hash = plx_internal_topic_hash(topic) & PLX_HASH_MASK;
+        for (size_t pos = hash & mask; state->buckets[pos]; pos = (pos + 1u) & mask) {
+            plx_shm_topic_t *p = state->buckets[pos];
+            if (p != &plx_removed && p->hash == hash && !strcmp(plx_entry_name(p), topic)) {
                 state->last_topic = p;
                 return p;
             }
@@ -634,7 +637,7 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         result = PLX_ERR_NOMEM;
         goto map_fail;
     }
-    entry->hash = (uint16_t)ring->topic_hash;
+    entry->hash = ring->topic_hash & PLX_HASH_MASK;
     if (!plx_index_add(state, entry)) {
         free(entry);
         result = PLX_ERR_NOMEM;
@@ -659,8 +662,6 @@ static int plx_shm_map_topic(plx_shm_state_t *state, const char *topic,
         entry->large->base = large;
         fds[2] = -1;
     }
-    entry->next = state->topics;
-    state->topics = entry;
     state->last_topic = entry;
     goto out;
 
@@ -1474,47 +1475,52 @@ static void plx_unmap_entry(plx_shm_state_t *state, plx_shm_topic_t *entry)
     free(entry);
 }
 
+/* A released directory row may already have a new generation. Use only
+ * private mapping fields when dropping old entries. */
+static void plx_release_topics(plx_shm_state_t *state, bool close_all)
+{
+    for (size_t i = 0; i < state->bucket_count; i++) {
+        plx_shm_topic_t *entry = state->buckets[i];
+        if (!entry || entry == &plx_removed) {
+            continue;
+        }
+        if (!close_all && (entry->explicit_init || entry->watched)) {
+            entry->watched = false;
+            continue;
+        }
+        if (state->last_topic == entry) {
+            state->last_topic = NULL;
+        }
+        state->buckets[i] = &plx_removed;
+        state->topic_count--;
+        plx_unmap_entry(state, entry);
+    }
+    if (!state->topic_count) {
+        free(state->buckets);
+        state->buckets = NULL;
+        state->occupied = state->bucket_count = 0u;
+    }
+}
+
 /* No reader can be inside a callback during unsubscribe. A later watch
  * page can map the same name again if that binding was not fetched yet. */
 void plx_backend_prune(plx_ctx_t *plx)
 {
-    plx_shm_state_t *state = &plx->shm;
-    plx_shm_topic_t **link = &state->topics;
-    plx_subscription_t *sub;
-
-    for (sub = plx->subscriptions; sub; sub = sub->next) {
+    for (plx_subscription_t *sub = plx->subscriptions; sub; sub = sub->next) {
         if (sub->topic_entry) {
             sub->topic_entry->watched = true;
         }
     }
-    while (*link) {
-        plx_shm_topic_t *entry = *link;
-        if (entry->explicit_init || entry->watched) {
-            entry->watched = false;
-            link = &entry->next;
-        } else {
-            *link = entry->next;
-            plx_index_remove(state, entry);
-            plx_unmap_entry(state, entry);
-        }
-    }
+    plx_release_topics(&plx->shm, false);
 }
 
 void plx_backend_destroy(plx_ctx_t *plx)
 {
     plx_shm_state_t *state = &plx->shm;
-    while (state->topics) {
-        plx_shm_topic_t *entry = state->topics;
-        state->topics = entry->next;
-        plx_unmap_entry(state, entry);
-    }
+    plx_release_topics(state, true);
     free(state->groups);
     free(state->pages);
     state->pages = NULL;
-    free(state->buckets);
-    state->buckets = NULL;
-    state->topic_count = state->bucket_count = 0u;
-    state->last_topic = NULL;
     plx_shm_control_close(state);
     if (state->meta != NULL) {
         (void)munmap(state->meta, PLXD_META_BYTES);

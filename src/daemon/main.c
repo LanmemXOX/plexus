@@ -1464,8 +1464,16 @@ static int plxd_client_accept(plxd_state_t *state, int fd)
     client->bytes = 0u;
     client->pid = cred.pid;
     client->connection_id = (uint32_t)(client - state->clients);
-    /* Reserved per-connection watch bell has no corresponding data ring. */
-    plx_meta_t *bell = &state->meta[PLXD_WATCH_INDEX(client->connection_id)];
+    /* Back the bell and its dirty bits before their first access. Most
+     * nodes only need a handful of the 4096 possible connections. */
+    unsigned index = PLXD_WATCH_INDEX(client->connection_id);
+    if (posix_fallocate(state->meta_fd, index * sizeof(plx_meta_t), sizeof(plx_meta_t)) ||
+        posix_fallocate(state->meta_fd, PLXD_EXT_OFFSET(index), sizeof(plx_extension_t))) {
+        client->fd = -1;
+        result = PLX_ERR_NOMEM;
+        goto close_fail;
+    }
+    plx_meta_t *bell = &state->meta[index];
     if (!bell->index) {
         bell->index = PLXD_WATCH_INDEX(client->connection_id);
     }
@@ -1849,11 +1857,7 @@ int main(int argc, char **argv)
     state.mapping->mapped_size = state.mapped_size;
     state.mapping->max_size = state.arena_limit;
     state.meta_fd = memfd_create("plx-meta", MFD_CLOEXEC);
-    if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0 ||
-        posix_fallocate(state.meta_fd, PLXD_EXT_OFFSET(PLXD_META_COUNT),
-                        PLX_SHM_MAX_CONNECTIONS * sizeof(plx_extension_t)) != 0 ||
-        posix_fallocate(state.meta_fd, PLXD_META_COUNT * sizeof(plx_meta_t),
-                        PLX_SHM_MAX_CONNECTIONS * sizeof(plx_meta_t)) != 0) {
+    if (state.meta_fd < 0 || ftruncate(state.meta_fd, PLXD_META_BYTES) < 0) {
         fprintf(stderr, "plexusd: cannot create notification table\n");
         goto out;
     }

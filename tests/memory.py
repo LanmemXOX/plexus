@@ -46,6 +46,9 @@ def run(directory, program, late, topics):
             step(proc)
         tx, rx = lab.clients
         baseline = snapshot(lab, late, "open")
+        # No client has requested a mapping. The 4096 reserved connection
+        # indices must not imply physical allocation for idle connections.
+        assert baseline[1] <= 4 * os.sysconf("SC_PAGE_SIZE"), baseline
         if late:
             step(tx, "p")
             snapshot(lab, late, "pub only", baseline)

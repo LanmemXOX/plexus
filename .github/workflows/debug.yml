@@ -42,7 +42,7 @@ jobs:
       - name: Verify Debug artifacts
         if: steps.trigger.outputs.enabled == 'true'
         run: |
-          test -f build/lib/libplexus.so.0.32.0
+          test -f build/lib/libplexus.so.0.33.0
           test -L build/lib/libplexus.so.0
           test -L build/lib/libplexus.so
           test -x build/bin/plexusd
@@ -102,6 +102,7 @@ jobs:
         run: |
           timeout 120 python3 tests/scale.py
           PLX_BUILD=release-build timeout 90 python3 tests/memory.py
+          timeout 45 python3 tests/footprint.py --dense --mib 0 --rounds 2
           timeout 120 python3 tests/demand.py
           timeout 90 python3 tests/fabric.py
           PLX_BUILD=release-build timeout 90 python3 tests/fabric.py --tiny

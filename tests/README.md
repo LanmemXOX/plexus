@@ -1,5 +1,7 @@
 # 回归测试
 
+`PLX_BUILD=release-build python3 -Bu tests/footprint.py --mib 64 --rounds 51` 在 systemd 用户级 cgroup v2 下测量原生收发、页表和峰值，关闭交换。加 `--dense` 对照独立的固定目录实验程序。可用 `--mib 0` 跳过 systemd 和内存限制，仅做收发验证。详见[测量条件](../doc/scale.md#v0330-受限内存实验)。
+
 `PLX_BUILD=release-build python3 -Bu tests/fabric.py --tiny` 在 11 个回环节点上检查 4 B 状态和命令。加 `--full` 扩至 56 个节点、12 万个名称，验证发布端与镜像端的数据区页数、纯中继不建数据区、全量和热点投递。去掉 `--tiny` 使用带时间戳和校验字段的 32 B 消息。详见[大规模收发](../doc/scale.md)。
 
 `python3 -Bu tests/demand.py` 覆盖按需模式的多源投递、同名订阅去重、带宽调度和重叠订阅者重启。运行 `make -j4 release BUILD_DIR=release-build` 后用 `PLX_BUILD=release-build python3 -Bu tests/memory.py` 复验 2 万个 4 B 自动定长状态。加 `--full` 可检查 65536 个名称、下标边界、超限处理和最后一项 SET。读取 Linux 的 `smaps_rollup`，输出的 `per_process` 依次对应 daemon、发布端、订阅端，每行各项依次为 PSS、匿名页、共享内存页和文件页的 KiB 数。`arena` 和 `meta` 为文件实占字节数。测量方法与多跳试验见[大规模收发](../doc/scale.md)。

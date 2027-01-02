@@ -41,8 +41,8 @@ typedef struct plx_shm_state_s {
     bool invalid;                /* 控制面失败后上下文失效，必须重新 plx_open */
     bool waitv_supported;        /* futex_waitv 可用性持久缓存 */
     plx_shm_topic_t *last_topic; /* 1-entry topic 查找缓存 */
-    plx_shm_topic_t *topics, **buckets;
-    size_t topic_count, bucket_count;
+    plx_shm_topic_t **buckets;
+    size_t topic_count, bucket_count, occupied; /* occupied 包含已删除的探测位置。 */
     struct plx_page_s **pages; /* 小区域共享的页映射，按文件页号索引。 */
     struct plx_subscription_s **groups;
     uint64_t indexed_revision, rescan_at;

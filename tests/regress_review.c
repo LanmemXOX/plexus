@@ -48,7 +48,46 @@ static void contexts(void)
     assert(plx_poll(rx, 2000) == 1 && callbacks == 2u);
     assert(plx_set_wait(tx, name, 500) == PLX_OK);
     assert(plx_unsubscribe(rx, id) == PLX_OK);
-    assert(!rx->shm.topics && !rx->shm.last_topic);
+    assert(!rx->shm.buckets && !rx->shm.topic_count && !rx->shm.last_topic);
+    plx_close(tx);
+    plx_close(rx);
+}
+
+/* Probe across the end of the table, remove the head, rebuild at the
+ * same size, then grow. Every surviving mapping must keep its identity. */
+static void index_churn(void)
+{
+    plx_ctx_t *tx = plx_open(NULL), *rx = plx_open(NULL);
+    char names[48][32];
+    int ids[48];
+    unsigned suffix = 0u;
+    plx_topic_stats_t stats = {.size = sizeof(stats)};
+
+    assert(tx && rx);
+    for (unsigned i = 0u; i < 48u; i++) {
+        do {
+            snprintf(names[i], sizeof(names[i]), "review.bucket.%u", suffix++);
+        } while ((plx_internal_topic_hash(names[i]) & 31u) != 31u);
+        assert(plx_pub(tx, names[i], &i, sizeof(i)) == PLX_OK);
+        ids[i] = plx_subscribe(rx, names[i], receive, NULL);
+        assert(ids[i] > 0);
+        if (i == 23u) {
+            assert(rx->shm.occupied == 24u && rx->shm.bucket_count == 32u);
+            for (unsigned j = 0u; j < 16u; j++) {
+                assert(plx_unsubscribe(rx, ids[j]) == PLX_OK);
+            }
+            assert(plx_topic_stats(rx, names[0], &stats) == PLX_ERR_NOTFOUND);
+            assert(plx_topic_stats(rx, names[16], &stats) == PLX_OK);
+        } else if (i == 24u) {
+            assert(rx->shm.occupied == 9u && rx->shm.bucket_count == 32u);
+        }
+    }
+    assert(rx->shm.bucket_count == 64u && rx->shm.topic_count == 32u);
+    for (unsigned i = 16u; i < 48u; i++) {
+        assert(plx_topic_stats(rx, names[i], &stats) == PLX_OK && stats.publishes == 1u);
+        assert(plx_unsubscribe(rx, ids[i]) == PLX_OK);
+    }
+    assert(!rx->shm.buckets && !rx->shm.last_topic && !rx->shm.occupied);
     plx_close(tx);
     plx_close(rx);
 }
@@ -95,6 +134,7 @@ int main(void)
 {
     receipts();
     contexts();
-    puts("unbound confirmations, SET reservation, threaded contexts, callback metadata, mapping release");
+    index_churn();
+    puts("unbound confirmations, SET reservation, threaded contexts, callback metadata, mapping release and index churn");
     return 0;
 }
